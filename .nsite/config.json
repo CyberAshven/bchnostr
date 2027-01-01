@@ -1,0 +1,15 @@
+{
+  "relays": [
+    "wss://relay.nsite.lol",
+    "wss://relay.primal.net"
+  ],
+  "servers": [
+    "https://blossom.primal.net"
+  ],
+  "id": "bchnostr",
+  "fallback": "/index.html",
+  "gatewayHostnames": [
+    "nsite.lol"
+  ],
+  "title": "bchnostr"
+}

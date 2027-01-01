@@ -1,0 +1,11 @@
+# ── Netlify configuration ──────────────────────────────────────────
+# Static SPA + serverless functions for Web Push notifications.
+
+[build]
+  publish = "dist"
+  functions = "netlify/functions"
+
+# The push-dispatch schedule is declared INSIDE the function via
+# `export const config = { schedule }` (matching the site's working
+# verify-claims.mjs), not here. Routing for /api/push-setup and
+# /api/push-subscribe is handled in public/_redirects.

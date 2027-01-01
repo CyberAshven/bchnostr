@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+        <meta http-equiv="content-security-policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' https://esm.sh https://cdn.jsdelivr.net; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' https:; font-src 'self' data:; base-uri 'self'; manifest-src 'self'; connect-src 'self' blob: data: https: wss:; img-src 'self' data: blob: https:; media-src 'self' blob: data: https:">
+
+        <title>BCHNostr — Freedom to Connect. Power to Reward.</title>
+        <meta name="description" content="A decentralized social network where you own your identity, your content, and your money. Built on Nostr and Bitcoin Cash.">
+        <meta name="theme-color" content="#7CC00B">
+        <meta name="apple-mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+        <meta name="apple-mobile-web-app-title" content="BCHNostr">
+
+        <meta property="og:type" content="website">
+        <meta property="og:site_name" content="BCHNostr">
+        <meta property="og:url" content="https://bchnostr.com/">
+        <meta property="og:title" content="BCHNostr — Freedom to Connect. Power to Reward.">
+        <meta property="og:description" content="A decentralized social network where you own your identity, your content, and your money. Built on Nostr and Bitcoin Cash.">
+        <meta property="og:image" content="https://bchnostr.com/icons/icon-512x512.png">
+        <meta property="og:image:width" content="512">
+        <meta property="og:image:height" content="512">
+        <meta property="og:image:alt" content="BCHNostr logo">
+
+        <meta name="twitter:card" content="summary">
+        <meta name="twitter:title" content="BCHNostr — Freedom to Connect. Power to Reward.">
+        <meta name="twitter:description" content="A decentralized social network where you own your identity, your content, and your money. Built on Nostr and Bitcoin Cash.">
+        <meta name="twitter:image" content="https://bchnostr.com/icons/icon-512x512.png">
+
+        <link rel="icon" type="image/png" href="/icons/icon-512x512.png">
+        <link rel="apple-touch-icon" href="/icons/icon-512x512.png">
+        <link rel="manifest" href="/manifest.webmanifest">
+        <style>
+            /* Instant, zero-JS loading splash shown until React mounts and
+               replaces #root. Prevents a blank screen while the app bundle
+               downloads. Colors match the BCHNostr emerald theme + dark bg. */
+            #boot-splash {
+                position: fixed; inset: 0; z-index: 2147483647;
+                display: flex; align-items: center; justify-content: center;
+                background: #0f0f0f;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            @media (prefers-color-scheme: light) { #boot-splash { background: #ffffff; } }
+            #boot-splash .bs-inner { text-align: center; }
+            #boot-splash .bs-logo {
+                font-size: 1.9rem; font-weight: 800; letter-spacing: -0.02em;
+                background: linear-gradient(135deg, #10b981, #0d9488);
+                -webkit-background-clip: text; background-clip: text;
+                -webkit-text-fill-color: transparent; color: #10b981;
+            }
+            #boot-splash .bs-spin {
+                width: 2rem; height: 2rem; margin: 1.1rem auto 0;
+                border: 3px solid rgba(16,185,129,0.25);
+                border-top-color: #10b981; border-radius: 50%;
+                animation: bs-rot 0.8s linear infinite;
+            }
+            @keyframes bs-rot { to { transform: rotate(360deg); } }
+        </style>
+    </head>
+    <body>
+        <div id="root">
+            <div id="boot-splash">
+                <div class="bs-inner">
+                    <div class="bs-logo">BCHNostr</div>
+                    <div class="bs-spin"></div>
+                </div>
+            </div>
+        </div>
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

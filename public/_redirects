@@ -1,0 +1,40 @@
+# ── NIP-05 directory ─────────────────────────────────────────────
+#
+# DIRECTORY IS SERVED AS A STATIC FILE.
+#
+# The function-based directory (/.netlify/functions/nostr-json) was
+# 502ing on every request on this host — its top-level `await import(...)`
+# and `node:crypto` usage failed at module load — which took the whole
+# directory offline and stripped every verified badge.
+#
+# The static file public/.well-known/nostr.json holds the full, authoritative
+# directory (produced by the recovery tool in Settings). Serving it directly
+# is crash-proof: no imports, no relays, no self-fetch. Granting a new
+# verification means updating that file and redeploying.
+#
+# To re-enable the function later (once it's proven stable), restore this
+# forced rule:
+#   /.well-known/nostr.json   /.netlify/functions/nostr-json   200!
+# The catch-all below must NOT rewrite these paths, so they are pinned here.
+/.well-known/nostr.json            /.well-known/nostr.json            200
+/.well-known/nostr-baseline.json   /.well-known/nostr-baseline.json   200
+
+# ── Web Push API endpoints ───────────────────────────────────────
+# Map friendly /api/* paths to the functions' default invocation URL.
+# The legacy Netlify runtime (which this site uses for .mjs functions)
+# does not honour `export const config.path`, so we route explicitly
+# here. Must precede the SPA catch-all. Forced (200!) so nothing else
+# rewrites them to index.html.
+/api/push-setup       /.netlify/functions/push-setup       200!
+/api/push-subscribe   /.netlify/functions/push-subscribe   200!
+/api/push-run         /.netlify/functions/push-dispatch    200!
+
+/assets/*   /assets/:splat   200
+
+# ── Isolated THORChain swap widget ───────────────────────────────
+# Standalone page that runs THORChain's widget.js with our affiliate API
+# key (THORName "Bch"), embedded by /swap in a sandboxed iframe. Pinned so
+# the SPA catch-all never rewrites it to index.html.
+/thorchain-widget.html   /thorchain-widget.html   200
+
+/*          /index.html      200

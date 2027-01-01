@@ -1,0 +1,33 @@
+{
+  "name": "BCHNostr",
+  "short_name": "BCHNostr",
+  "description": "A decentralized social network where you own your identity, your content, and your money. Built on Nostr and Bitcoin Cash.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#7CC00B",
+  "categories": ["social", "finance"],
+  "icons": [
+    {
+      "src": "/icons/icon-512x512.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

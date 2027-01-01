@@ -1,0 +1,1018 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* Promoted-post gold, exposed as Tailwind utilities
+     (text-boost-gold, border-boost-gold, bg-boost-gold, …) */
+  --color-boost-gold: var(--boost-gold);
+  --color-boost-gold-bright: var(--boost-gold-bright);
+  --color-boost-gold-deep: var(--boost-gold-deep);
+  --color-boost-gold-ink: var(--boost-gold-ink);
+
+  --animate-accordion-down: accordion-down 0.2s ease-out;
+  --animate-accordion-up: accordion-up 0.2s ease-out;
+
+  /* App-specific named animations (used via animate-* utilities) */
+  --animate-boost-border: boost-border 3s ease-in-out infinite;
+  --animate-boost-glow: boost-glow 3s ease-in-out infinite;
+  --animate-bounce-in: bounce-in 0.3s ease-out;
+  --animate-slide-down: slide-down 0.25s ease-out;
+  --animate-shake: shake 0.5s ease-in-out;
+  --animate-speaking: speaking 1.2s ease-in-out infinite;
+
+  @keyframes accordion-down {
+    from {
+      height: 0;
+    }
+    to {
+      height: var(--radix-accordion-content-height);
+    }
+  }
+
+  @keyframes accordion-up {
+    from {
+      height: var(--radix-accordion-content-height);
+    }
+    to {
+      height: 0;
+    }
+  }
+}
+
+/* Container utility replacement for v4 (previously configured in tailwind.config) */
+@utility container {
+  margin-inline: auto;
+  padding-inline: 2rem;
+  @media (width >= 1400px) {
+    max-width: 1400px;
+  }
+}
+
+:root {
+  --radius: 0.75rem;
+
+  /* Bitcoin Cash green accent palette */
+  --background: hsl(0 0% 100%);
+  --foreground: hsl(160 25% 8%);
+
+  --card: hsl(0 0% 100%);
+  --card-foreground: hsl(160 25% 8%);
+
+  --popover: hsl(0 0% 100%);
+  --popover-foreground: hsl(160 25% 8%);
+
+  --primary: hsl(160 84% 39%);
+  --primary-foreground: hsl(0 0% 100%);
+
+  --secondary: hsl(160 20% 96%);
+  --secondary-foreground: hsl(160 30% 14%);
+
+  --muted: hsl(160 16% 96%);
+  --muted-foreground: hsl(160 8% 42%);
+
+  --accent: hsl(160 25% 94%);
+  --accent-foreground: hsl(160 30% 14%);
+
+  --destructive: hsl(0 84.2% 60.2%);
+  --destructive-foreground: hsl(0 0% 100%);
+
+  --border: hsl(160 12% 89%);
+  --input: hsl(160 12% 89%);
+  --ring: hsl(160 84% 39%);
+
+  --chart-1: hsl(160 84% 39%);
+  --chart-2: hsl(173 58% 39%);
+  --chart-3: hsl(43 74% 66%);
+  --chart-4: hsl(197 37% 44%);
+  --chart-5: hsl(27 87% 67%);
+
+  --sidebar: hsl(160 20% 98%);
+  --sidebar-foreground: hsl(160 20% 26%);
+  --sidebar-primary: hsl(160 84% 39%);
+  --sidebar-primary-foreground: hsl(0 0% 100%);
+  --sidebar-accent: hsl(160 20% 94%);
+  --sidebar-accent-foreground: hsl(160 30% 14%);
+  --sidebar-border: hsl(160 13% 90%);
+  --sidebar-ring: hsl(160 84% 39%);
+
+  /* Runtime-adjustable text scale (Settings > Appearance) */
+  --text-scale: 1;
+
+  /* Boosted / promoted post gold. Kept separate from --primary so the
+     promoted treatment contrasts against the emerald brand colour. */
+  --boost-gold: hsl(43 96% 56%);
+  --boost-gold-bright: hsl(48 98% 64%);
+  --boost-gold-deep: hsl(38 95% 50%);
+  /* Gold dark enough to pass AA as text on the page background */
+  --boost-gold-ink: hsl(32 80% 34%);
+}
+
+.dark {
+  --background: hsl(160 15% 6%);
+  --foreground: hsl(150 20% 96%);
+
+  --card: hsl(160 14% 9%);
+  --card-foreground: hsl(150 20% 96%);
+
+  --popover: hsl(160 14% 9%);
+  --popover-foreground: hsl(150 20% 96%);
+
+  --primary: hsl(158 74% 45%);
+  --primary-foreground: hsl(160 30% 6%);
+
+  --secondary: hsl(160 12% 15%);
+  --secondary-foreground: hsl(150 20% 96%);
+
+  --muted: hsl(160 12% 15%);
+  --muted-foreground: hsl(155 10% 64%);
+
+  --accent: hsl(160 12% 18%);
+  --accent-foreground: hsl(150 20% 96%);
+
+  --destructive: hsl(0 62.8% 45%);
+  --destructive-foreground: hsl(0 0% 100%);
+
+  --border: hsl(160 10% 18%);
+  --input: hsl(160 10% 18%);
+  --ring: hsl(158 74% 45%);
+
+  --chart-1: hsl(158 74% 45%);
+  --chart-2: hsl(160 60% 45%);
+  --chart-3: hsl(30 80% 55%);
+  --chart-4: hsl(280 65% 60%);
+  --chart-5: hsl(340 75% 55%);
+
+  --sidebar: hsl(160 15% 8%);
+  --sidebar-foreground: hsl(150 16% 92%);
+  --sidebar-primary: hsl(158 74% 45%);
+  --sidebar-primary-foreground: hsl(160 30% 6%);
+  --sidebar-accent: hsl(160 12% 15%);
+  --sidebar-accent-foreground: hsl(150 16% 92%);
+  --sidebar-border: hsl(160 10% 18%);
+  --sidebar-ring: hsl(158 74% 45%);
+
+  /* Slightly brighter gold on dark so the outline stays punchy, and a
+     light gold ink for text on the dark page background. */
+  --boost-gold: hsl(45 97% 60%);
+  --boost-gold-bright: hsl(50 100% 70%);
+  --boost-gold-deep: hsl(40 96% 54%);
+  --boost-gold-ink: hsl(45 95% 68%);
+}
+
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-border, currentcolor);
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-size: calc(1rem * var(--text-scale, 1));
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Keep long unbroken strings (npubs, URLs) from blowing out layout */
+  body {
+    overflow-wrap: break-word;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Brand helpers
+   ───────────────────────────────────────────────────────────── */
+
+/* Gradient wordmark used for the BCHNostr logotype and headings */
+.text-bch-gradient {
+  background-image: linear-gradient(
+    135deg,
+    hsl(160 84% 39%) 0%,
+    hsl(168 76% 42%) 50%,
+    hsl(43 90% 55%) 100%
+  );
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.dark .text-bch-gradient {
+  background-image: linear-gradient(
+    135deg,
+    hsl(158 74% 50%) 0%,
+    hsl(168 70% 52%) 50%,
+    hsl(45 92% 62%) 100%
+  );
+}
+
+/* Frosted panel used across settings / wizard / directory cards */
+.glass-card {
+  background-color: color-mix(in oklab, var(--card) 72%, transparent);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+  border-radius: var(--radius-xl);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px -12px rgb(0 0 0 / 0.12);
+}
+
+/* Soft pulse for the hero logo */
+.bch-pulse {
+  animation: bch-pulse 3s ease-in-out infinite;
+}
+
+@keyframes bch-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--primary) 40%, transparent);
+  }
+  50% {
+    transform: scale(1.03);
+    box-shadow: 0 0 0 14px color-mix(in oklab, var(--primary) 0%, transparent);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Scrollbar utilities
+   ───────────────────────────────────────────────────────────── */
+
+.scrollbar-hide,
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-hide::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Mobile safe areas (notch / home indicator)
+   ───────────────────────────────────────────────────────────── */
+
+.safe-area-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Boosted post treatment (promoted posts in the feed)
+   ───────────────────────────────────────────────────────────── */
+
+/* Solid gold border — always fully opaque so the promoted post reads as
+   clearly outlined; only the surrounding glow pulses. */
+.animate-boost-border {
+  border-color: var(--boost-gold);
+  animation: boost-border 3s ease-in-out infinite;
+}
+
+@keyframes boost-border {
+  0%,
+  100% {
+    border-color: var(--boost-gold);
+  }
+  50% {
+    border-color: var(--boost-gold-bright);
+  }
+}
+
+.animate-boost-glow {
+  animation: boost-glow 3s ease-in-out infinite;
+}
+
+@keyframes boost-glow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px color-mix(in oklab, var(--boost-gold) 35%, transparent),
+      0 0 10px -2px color-mix(in oklab, var(--boost-gold) 30%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px color-mix(in oklab, var(--boost-gold) 55%, transparent),
+      0 0 24px -2px color-mix(in oklab, var(--boost-gold) 60%, transparent);
+  }
+}
+
+/* Gold header bar. Carries dark amber text (text-amber-900), so the
+   background must stay a genuinely light/saturated gold for contrast. */
+.boost-badge {
+  background-image: linear-gradient(
+    95deg,
+    var(--boost-gold-bright) 0%,
+    var(--boost-gold) 55%,
+    var(--boost-gold-deep) 100%
+  );
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+/* Countdown pill — carries its own background so "2h 14m left" stays
+   legible on the gold bar and on the plain card background alike. */
+.boost-countdown {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  border-radius: 9999px;
+  padding: 0.125rem 0.4rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+/* On the gold bar: dark ink on a translucent dark pill. */
+.boost-countdown-on-gold {
+  background-color: rgb(69 26 3 / 0.16);
+  color: #451a03;
+}
+
+/* On a plain background: gold ink on a gold-tinted pill. */
+.boost-countdown-plain {
+  background-color: color-mix(in oklab, var(--boost-gold) 16%, transparent);
+  color: var(--boost-gold-ink);
+}
+
+.boost-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.boost-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in oklab, var(--boost-gold) 18%, transparent) 50%,
+    transparent 70%
+  );
+  transform: translateX(-100%);
+  animation: bchpay-shimmer 4s ease-in-out infinite;
+}
+
+@keyframes bchpay-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  60%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Feed layout / scroll anchoring
+   ───────────────────────────────────────────────────────────── */
+
+/* Keeps the reading position stable while older posts stream in above */
+.feed-scroll-anchor {
+  overflow-anchor: auto;
+}
+
+.feed-widget-no-anchor {
+  overflow-anchor: none;
+}
+
+.feed-post-anchor {
+  overflow-anchor: none;
+}
+
+/* Limits layout/paint work for long feeds without clipping popovers,
+   which are portaled to <body> (see BCHTipButton). */
+.feed-post-contain {
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Trending feed
+   ───────────────────────────────────────────────────────────── */
+
+.trending-hero {
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--primary) 8%, transparent),
+    transparent
+  );
+}
+
+.trending-slide-in {
+  animation: trending-slide-in 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes trending-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.trending-score-bar {
+  transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Live stream: superchats & pinned tips
+   ───────────────────────────────────────────────────────────── */
+
+.sc-enter {
+  animation: sc-enter 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sc-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sc-glow {
+  box-shadow: 0 0 16px -4px color-mix(in oklab, var(--primary) 40%, transparent);
+}
+
+.sc-glow-big {
+  box-shadow: 0 0 26px -2px color-mix(in oklab, var(--primary) 65%, transparent);
+}
+
+.sc-pin-out {
+  animation: sc-pin-out 0.6s ease-in forwards;
+}
+
+@keyframes sc-pin-out {
+  to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.sc-modal-enter {
+  animation: sc-modal-enter 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sc-modal-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   BCH Live: player, chat & overlays
+   ───────────────────────────────────────────────────────────── */
+
+/* Chat scroller. `overflow-anchor` keeps the browser from fighting our
+   own auto-scroll logic when new messages are appended. */
+.live-chat-scroll {
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 35%, transparent)
+    transparent;
+}
+
+.live-chat-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.live-chat-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.live-chat-scroll::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--muted-foreground) 30%, transparent);
+}
+
+.live-chat-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--muted-foreground) 50%, transparent);
+}
+
+/* Theater mode: the player fills the viewport width and the page below
+   it scrolls normally. Applied to <html> so it can escape page padding. */
+.theater-lock {
+  overflow: hidden;
+}
+
+/* Donation ticker — a duplicated track scrolled by exactly -50% gives a
+   seamless loop regardless of item count. */
+.ticker-track {
+  animation: ticker-scroll 26s linear infinite;
+  will-change: transform;
+}
+
+.ticker-track:hover {
+  animation-play-state: paused;
+}
+
+@keyframes ticker-scroll {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* Tip flash — a brief pulse on the player when BCH lands. */
+.tip-flash {
+  animation: tip-flash 0.9s ease-out both;
+}
+
+@keyframes tip-flash {
+  0% {
+    box-shadow: inset 0 0 0 0 color-mix(in oklab, var(--primary) 0%, transparent);
+  }
+  35% {
+    box-shadow: inset 0 0 60px -10px
+      color-mix(in oklab, var(--primary) 75%, transparent);
+  }
+  100% {
+    box-shadow: inset 0 0 0 0 color-mix(in oklab, var(--primary) 0%, transparent);
+  }
+}
+
+/* Coin burst used by the tip animation. */
+.coin-rise {
+  animation: coin-rise 1.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes coin-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.6);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-14px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-70px) scale(0.85);
+  }
+}
+
+/* Section reveal for the discovery page. */
+.live-reveal {
+  animation: live-reveal 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes live-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Horizontal rails (categories, creator rows). */
+.live-rail {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  scroll-snap-type: x proximity;
+  overscroll-behavior-x: contain;
+}
+
+.live-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.live-rail > * {
+  scroll-snap-align: start;
+}
+
+/* Skeleton shimmer — calmer than a plain opacity pulse on large blocks. */
+.live-skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--muted);
+}
+
+.live-skeleton::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, var(--foreground) 7%, transparent),
+    transparent
+  );
+  animation: live-shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes live-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticker-track,
+  .live-skeleton::after,
+  .coin-rise {
+    animation: none;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Spaces (audio rooms) + chat
+   ───────────────────────────────────────────────────────────── */
+
+.animate-speaking {
+  animation: speaking 1.2s ease-in-out infinite;
+}
+
+@keyframes speaking {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--primary) 55%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in oklab, var(--primary) 0%, transparent);
+  }
+}
+
+.chat-msg-enter {
+  animation: chat-msg-enter 0.2s ease-out both;
+}
+
+@keyframes chat-msg-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Tip dropdown (portaled) */
+.tip-dropdown-enter {
+  animation: tip-dropdown-enter 0.14s ease-out both;
+}
+
+@keyframes tip-dropdown-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Wordle / games
+   ───────────────────────────────────────────────────────────── */
+
+.animate-bounce-in {
+  animation: bounce-in 0.3s ease-out both;
+}
+
+@keyframes bounce-in {
+  0% {
+    transform: scale(0.8);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-shake {
+  animation: shake 0.5s ease-in-out;
+}
+
+@keyframes shake {
+  10%,
+  90% {
+    transform: translateX(-2px);
+  }
+  20%,
+  80% {
+    transform: translateX(4px);
+  }
+  30%,
+  50%,
+  70% {
+    transform: translateX(-6px);
+  }
+  40%,
+  60% {
+    transform: translateX(6px);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Toasts / banners
+   ───────────────────────────────────────────────────────────── */
+
+.animate-slide-down {
+  animation: slide-down 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes slide-down {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -12px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* Generic keyframes referenced through arbitrary animate-[…] utilities */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Cash Clips (vertical video feed)
+   ───────────────────────────────────────────────────────────── */
+
+.clips-page {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.clips-feed {
+  flex: 1 1 auto;
+  height: var(--clips-feed-h, auto);
+  overflow-y: auto;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  overscroll-behavior-y: contain;
+}
+
+.clips-feed::-webkit-scrollbar {
+  display: none;
+}
+
+.clips-item {
+  height: var(--clips-feed-h, 100dvh);
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  /* Consistent black backdrop so mount/unmount of the <video> element and
+     letterboxed (object-contain) clips never flash the page background.
+     This is the main fix for the desktop scroll flicker. */
+  background-color: #000;
+  overflow: hidden;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Long-form article typography (kind 30023 rendering)
+   ───────────────────────────────────────────────────────────── */
+
+.prose-bch {
+  color: var(--foreground);
+  line-height: 1.7;
+  font-size: 1.0625rem;
+  overflow-wrap: break-word;
+}
+
+.prose-bch > * + * {
+  margin-top: 1rem;
+}
+
+.prose-bch h1,
+.prose-bch h2,
+.prose-bch h3,
+.prose-bch h4 {
+  font-weight: 700;
+  line-height: 1.25;
+  margin-top: 2rem;
+  margin-bottom: 0.5rem;
+}
+
+.prose-bch h1 {
+  font-size: 1.875rem;
+}
+
+.prose-bch h2 {
+  font-size: 1.5rem;
+}
+
+.prose-bch h3 {
+  font-size: 1.25rem;
+}
+
+.prose-bch h4 {
+  font-size: 1.0625rem;
+}
+
+.prose-bch p {
+  margin-block: 1rem;
+}
+
+.prose-bch a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.prose-bch strong {
+  font-weight: 700;
+}
+
+.prose-bch em {
+  font-style: italic;
+}
+
+.prose-bch ul,
+.prose-bch ol {
+  margin-block: 1rem;
+  padding-inline-start: 1.5rem;
+}
+
+.prose-bch ul {
+  list-style: disc;
+}
+
+.prose-bch ol {
+  list-style: decimal;
+}
+
+.prose-bch li + li {
+  margin-top: 0.375rem;
+}
+
+.prose-bch blockquote {
+  margin-block: 1.25rem;
+  padding-inline-start: 1rem;
+  border-inline-start: 3px solid color-mix(in oklab, var(--primary) 55%, transparent);
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+
+.prose-bch code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.875em;
+  background-color: var(--muted);
+  padding: 0.125rem 0.375rem;
+  border-radius: var(--radius-sm);
+}
+
+.prose-bch pre {
+  margin-block: 1.25rem;
+  padding: 1rem;
+  border-radius: var(--radius-lg);
+  background-color: var(--muted);
+  overflow-x: auto;
+}
+
+.prose-bch pre code {
+  background: none;
+  padding: 0;
+  font-size: 0.8125rem;
+}
+
+.prose-bch img,
+.prose-bch video {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-lg);
+  margin-block: 1.25rem;
+}
+
+.prose-bch hr {
+  margin-block: 2rem;
+  border-color: var(--border);
+}
+
+.prose-bch table {
+  width: 100%;
+  margin-block: 1.25rem;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.prose-bch th,
+.prose-bch td {
+  border: 1px solid var(--border);
+  padding: 0.5rem 0.75rem;
+  text-align: start;
+}
+
+.prose-bch th {
+  background-color: var(--muted);
+  font-weight: 600;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Accessibility: honour reduced-motion preferences
+   ───────────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
