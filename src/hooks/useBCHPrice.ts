@@ -15,7 +15,6 @@ import { useState, useEffect } from 'react';
 //      of null.
 
 const PRICE_CACHE_KEY = 'bchnostr:bch-price';
-const CORS_PROXY = 'https://proxy.shakespeare.diy/?url=';
 
 /** Seed from the last known good price so we're never null on a cold start. */
 function loadPersistedPrice(): { price: number | null; change24h: number } {
@@ -44,11 +43,11 @@ let _priceFetchPromise: Promise<void> | null = null;
 let _priceInterval: ReturnType<typeof setInterval> | null = null;
 
 function proxied(url: string): string {
-  return CORS_PROXY + encodeURIComponent(url);
+  return url;
 }
 
 // Each source returns { price, change24h } or null. Tried in order until one
-// works. Routed through the CORS proxy for reliability across browsers.
+// works. Direct requests keep user IPs away from a third-party proxy.
 const PRICE_SOURCES: Array<() => Promise<{ price: number; change24h: number } | null>> = [
   // 1) CoinGecko (has 24h change)
   async () => {

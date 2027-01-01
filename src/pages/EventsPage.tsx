@@ -12,6 +12,7 @@ import { useNostrQuery, useNostrProfile } from '../hooks/useNostrQuery';
 import { useNostrPublish } from '../hooks/useNostrPublish';
 import { uploadImage } from '../lib/imageUpload';
 import { timeAgo } from '../lib/utils';
+import { qrDataUrl } from '../lib/qr';
 
 // ── NIP-52 Calendar Event Kinds ─────────────────────────────────────
 const DATE_EVENT_KIND = 31922;
@@ -126,9 +127,9 @@ function generateEventId(): string {
 
 // ── QR Code generation (simple SVG) ─────────────────────────────────
 // Lightweight QR code using a basic encoding approach
-function generateQRCodeSVG(text: string, size: number = 200): string {
-  // Use a simple QR code API via image tag instead of generating SVG
-  return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(text)}&bgcolor=ffffff&color=000000&format=svg`;
+function generateQRCodeSVG(text: string, _size: number = 200): string {
+  // Local data URL keeps event links out of third-party QR services.
+  return qrDataUrl(text, { cellSize: 5, margin: 4, ecc: 'M' });
 }
 
 // ── Main Page ───────────────────────────────────────────────────────

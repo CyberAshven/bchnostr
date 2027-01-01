@@ -4,7 +4,6 @@ import './index.css';
 import App from './App';
 import { preconnectRelays } from './hooks/useNostrQuery';
 import { loadEventCache } from './lib/eventCache';
-import { preloadWallet } from './hooks/useTipWallet';
 import { initBCHPrice } from './hooks/useBCHPrice';
 import { captureReferral } from './lib/referral';
 import { initNip05Verification } from './lib/nip05verify';
@@ -74,9 +73,6 @@ try { preconnectRelays(); } catch {}
 // in any previous session or view appear immediately in feeds and threads
 // — the local-DB approach that keeps content consistent across relays.
 try { void loadEventCache(); } catch {}
-
-// Preload mainnet-js in background so tip wallet is instant when needed
-setTimeout(() => { try { preloadWallet(); } catch {} }, 2000);
 
 // Start fetching BCH price immediately so tip dropdown has it cached
 try { initBCHPrice(); } catch {}

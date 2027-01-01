@@ -765,7 +765,7 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
     try {
       const tags: string[][] = [];
       // Add client tag for BCHNostr identification
-      tags.push(['client', 'BCHNostr', '31990:df5bcaba9e74cc1764c9773ae160299dde5acf79416e2c96758dba225e6707cc:bchstr24-1', 'wss://relay.bchnostr.com']);
+      tags.push(['client', 'BCHNostr']);
       // Community tag on original posts (not replies). BCH Nostr is about more
       // than Bitcoin Cash, so we no longer force #bch/#bitcoincash topic tags on
       // every post — the client:BCHNostr tag already surfaces it in the feed.

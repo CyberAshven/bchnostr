@@ -99,7 +99,6 @@ function useCreatorLiveStatus(userPubkey: string | undefined) {
 // ══════════════════════════════════════════════════════════════════
 
 const HEARTBEAT_RELAYS = [
-  'wss://relay.bchnostr.com',
   'wss://nos.lol', 'wss://relay.primal.net',
   'wss://relay.nostr.band', 'wss://purplepag.es',
 ];

@@ -7,7 +7,7 @@
 //
 // Translations are cached in memory so repeated views don't re-fetch.
 
-const CORS_PROXY = 'https://proxy.shakespeare.diy/?url=';
+
 
 // LibreTranslate public instances (tried in order, fall back on failure)
 const LIBRETRANSLATE_INSTANCES = [
@@ -163,7 +163,7 @@ async function translateViaLibreTranslate(
         format: 'text',
       });
 
-      const res = await fetch(CORS_PROXY + encodeURIComponent(apiUrl), {
+      const res = await fetch(apiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body,
@@ -197,7 +197,7 @@ async function translateViaMyMemory(
   const langPair = `${source === 'auto' ? 'autodetect' : source}|${target}`;
   const apiUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(cleanText)}&langpair=${encodeURIComponent(langPair)}`;
 
-  const res = await fetch(CORS_PROXY + encodeURIComponent(apiUrl));
+  const res = await fetch(apiUrl);
   if (!res.ok) throw new Error(`Translation failed: ${res.status}`);
 
   const data = await res.json();

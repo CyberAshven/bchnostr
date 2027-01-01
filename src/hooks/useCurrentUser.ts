@@ -1,12 +1,16 @@
 import { useEffect, useState, useCallback } from 'react';
 import {
   decodeNsec, pubkeyFromSecret, storeNsec, loadStoredNsec,
-  clearStoredNsec, installNsecSigner, releaseAppSigner,
+  clearStoredNsec, installNsecSigner, releaseAppSigner, installAppSigner,
   connectBunker, loadBunkerConfig, clearBunkerConfig, installBunkerSigner,
   isNsecEncrypted, isNsecUnlocked, unlockNsec,
   type BunkerConfig,
 } from '../lib/nsecSigner';
 import { loadBusinessSecret, getBusinessIdentity } from '../lib/identities';
+import {
+  wizardConnectNip06,
+  createWizardConnectNip06Signer,
+} from '../lib/wizardconnect/nip06';
 import { fetchProfile } from './useNostrQuery';
 
 // When the user switches INTO a business Page, we stash the personal login
@@ -15,7 +19,7 @@ const OWNER_STASH_KEY = 'bchnostr:owner-session';
 
 interface OwnerStash {
   pubkey: string;
-  method: 'extension' | 'nsec' | 'bunker';
+  method: 'extension' | 'nsec' | 'bunker' | 'wizardconnect';
 }
 
 export interface NostrUser {
@@ -27,7 +31,7 @@ export interface NostrUser {
   banner?: string;
   lud16?: string;
   bchAddress?: string;
-  loginMethod?: 'extension' | 'nsec' | 'bunker' | 'business';
+  loginMethod?: 'extension' | 'nsec' | 'bunker' | 'wizardconnect' | 'business';
   /** True when the active identity is a business Page (app-held key). */
   isBusiness?: boolean;
   /** For a business Page, the personal pubkey that operates it. */
@@ -141,6 +145,22 @@ export function useCurrentUser() {
     }
   }, [finishLogin]);
 
+  // ── WizardConnect NIP-06 login ───────────────────────────────
+  // The wallet already stored the pairing session when its wallet_ready
+  // arrived. Install the remote signer for this page and reload so the
+  // normal restore path reconnects the relay.
+  const loginWithWizardConnect = useCallback(async (pubkey: string) => {
+    try {
+      installAppSigner(createWizardConnectNip06Signer(wizardConnectNip06));
+      localStorage.setItem('bchnostr:current-user', pubkey);
+      localStorage.setItem('bchnostr:login-method', 'wizardconnect');
+      finishLogin();
+    } catch (e) {
+      console.error('WizardConnect login failed:', e);
+      throw e;
+    }
+  }, [finishLogin]);
+
   // ── Switch INTO a business Page ──────────────────────────────
   // Installs the business's app-held signer, stashes the current personal
   // session so we can return to it, points bchnostr:current-user at the
@@ -161,7 +181,13 @@ export function useCurrentUser() {
       const curPubkey = localStorage.getItem('bchnostr:current-user') || '';
       const stash: OwnerStash = {
         pubkey: curPubkey,
-        method: curMethod === 'nsec' ? 'nsec' : curMethod === 'bunker' ? 'bunker' : 'extension',
+        method: curMethod === 'nsec'
+          ? 'nsec'
+          : curMethod === 'bunker'
+            ? 'bunker'
+            : curMethod === 'wizardconnect'
+              ? 'wizardconnect'
+              : 'extension',
       };
       localStorage.setItem(OWNER_STASH_KEY, JSON.stringify(stash));
     }
@@ -210,6 +236,11 @@ export function useCurrentUser() {
     if (method === 'bunker') {
       clearBunkerConfig();
       sessionStorage.removeItem('bchnostr:bunker-session-key');
+      releaseAppSigner();
+      delete (window as any).nostr;
+    }
+    if (method === 'wizardconnect') {
+      void wizardConnectNip06.disconnect();
       releaseAppSigner();
       delete (window as any).nostr;
     }
@@ -351,6 +382,23 @@ export function useCurrentUser() {
         localStorage.removeItem('bchnostr:current-user');
         localStorage.removeItem('bchnostr:login-method');
       }
+    } else if (savedMethod === 'wizardconnect') {
+      // Restore the NIP-06 remote signer. The pairing credentials are local;
+      // the wallet reconnects over the encrypted WizardConnect relay.
+      let cancelled = false;
+      void (async () => {
+        const restored = await wizardConnectNip06.restore();
+        if (cancelled) return;
+        if (!restored || restored.pubkey !== savedPubkey) {
+          localStorage.removeItem('bchnostr:current-user');
+          localStorage.removeItem('bchnostr:login-method');
+          return;
+        }
+        installAppSigner(createWizardConnectNip06Signer(wizardConnectNip06));
+        setUser({ pubkey: savedPubkey, ...profile, loginMethod: 'wizardconnect' });
+        if (!profile.name && !profile.picture) hydrateFromRelay(savedPubkey, 'extension');
+      })();
+      return () => { cancelled = true; };
     } else {
       setUser({ pubkey: savedPubkey, ...profile, loginMethod: 'extension' });
       if (!profile.name && !profile.picture) hydrateFromRelay(savedPubkey, 'extension');
@@ -391,6 +439,7 @@ export function useCurrentUser() {
     loginWithExtension,
     loginWithNsec,
     loginWithBunker,
+    loginWithWizardConnect,
     logout,
     updateProfile,
     switchToBusiness,

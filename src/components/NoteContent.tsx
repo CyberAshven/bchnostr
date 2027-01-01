@@ -1097,8 +1097,9 @@ function LinkPreview({ url }: { url: string }) {
     // Fetch the page HTML and parse OG tags
     (async () => {
       try {
-        const proxyUrl = `https://proxy.shakespeare.diy/?url=${encodeURIComponent(url)}`;
-        const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(6000) });
+        // Direct request only: a third-party proxy would disclose every link
+        // shown in the feed to that proxy.
+        const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
         if (!res.ok) throw new Error('fetch failed');
         const html = await res.text();
 

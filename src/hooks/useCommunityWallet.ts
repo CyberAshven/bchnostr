@@ -95,9 +95,7 @@ export function prefetchCommunityWalletInfo(pubkey: string): Promise<CommunityWa
   if (_fetchInFlight.has(pubkey)) return _fetchInFlight.get(pubkey)!;
 
   const promise = new Promise<CommunityWalletInfo>((resolve) => {
-    const baseRelays = getReadRelays();
-    const BCH_RELAY = 'wss://relay.bchnostr.com';
-    const relays = baseRelays.includes(BCH_RELAY) ? baseRelays : [BCH_RELAY, ...baseRelays];
+    const relays = getReadRelays();
 
     let bestEvent: any = null;
     let responded = 0;

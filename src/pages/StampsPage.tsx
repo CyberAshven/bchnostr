@@ -11,6 +11,7 @@ import {
   CircleCheck, UserCheck, History, User, ChevronDown, ChevronUp,
 } from 'lucide-react';
 import { nip19 } from 'nostr-tools';
+import { qrDataUrl } from '../lib/qr';
 
 // ── Types ────────────────────────────────────────────────────────
 interface Stamp {
@@ -62,8 +63,7 @@ function saveStamps(stamps: Stamp[]) {
 async function checkBalance(address: string): Promise<number> {
   const naked = address.replace(/^bitcoincash:/i, '');
   try {
-    const target = encodeURIComponent(`https://bchexplorer.cash/api/v1/address/${naked}`);
-    const res = await fetch(`https://proxy.shakespeare.diy/?url=${target}`, {
+    const res = await fetch(`https://bchexplorer.cash/api/v1/address/${naked}`, {
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
@@ -75,8 +75,7 @@ async function checkBalance(address: string): Promise<number> {
   } catch {}
   // Fallback
   try {
-    const target2 = encodeURIComponent(`https://api.blockchair.com/bitcoin-cash/dashboards/address/${naked}?limit=0`);
-    const res2 = await fetch(`https://proxy.shakespeare.diy/?url=${target2}`, {
+    const res2 = await fetch(`https://api.blockchair.com/bitcoin-cash/dashboards/address/${naked}?limit=0`, {
       signal: AbortSignal.timeout(8000),
     });
     if (res2.ok) {
@@ -96,8 +95,7 @@ async function findSweepDestination(address: string): Promise<{ toAddress: strin
   const naked = address.replace(/^bitcoincash:/i, '');
   try {
     // bchexplorer.cash — get spending transactions for this address
-    const target = encodeURIComponent(`https://bchexplorer.cash/api/v1/address/${naked}/txs?limit=5`);
-    const res = await fetch(`https://proxy.shakespeare.diy/?url=${target}`, {
+    const res = await fetch(`https://bchexplorer.cash/api/v1/address/${naked}/txs?limit=5`, {
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
@@ -147,7 +145,7 @@ async function findSweepDestination(address: string): Promise<{ toAddress: strin
 //   the sweep goes to the claimer's internal tip wallet address, not their
 //   public BCH address — but it's kept as a fallback.
 
-const LOOKUP_RELAYS = ['wss://relay.bchnostr.com', 'wss://nos.lol', 'wss://relay.primal.net'];
+const LOOKUP_RELAYS = ['wss://nos.lol', 'wss://relay.primal.net'];
 
 /**
  * Look up who claimed a stamp by finding referral events that point to the
@@ -665,8 +663,8 @@ function StampCard({ stamp, userPubkey, onDelete, onBalanceUpdate, onStatusChang
   const isFunded = stamp.balanceSats > 0 && !isClaimed;
   const isUnfunded = stamp.balanceSats === 0 && !isClaimed;
   const stampUrl = `${site.url}/?ref=${userPubkey}&stamp=${stamp.wif}`;
-  const stampQrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(stampUrl)}&ecc=M&margin=8&format=png`;
-  const depositQrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(stamp.address)}&ecc=H&margin=4&format=png`;
+  const stampQrUrl = qrDataUrl(stampUrl, { cellSize: 6, margin: 8, ecc: 'M' });
+  const depositQrUrl = qrDataUrl(stamp.address, { cellSize: 5, margin: 4, ecc: 'H' });
 
   const usdValue = price && stamp.balanceSats > 0
     ? (stamp.balanceSats / 1e8 * price).toFixed(2)

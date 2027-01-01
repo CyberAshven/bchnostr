@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Key, Puzzle, X, AlertTriangle, Eye, EyeOff, LogIn, UserPlus, Copy, Check, Download, Sparkles, Smartphone, Radio, ExternalLink } from 'lucide-react';
+import { Key, Puzzle, X, AlertTriangle, Eye, EyeOff, LogIn, UserPlus, Copy, Check, Download, Sparkles, Smartphone, Radio, ExternalLink, Wallet } from 'lucide-react';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { useAppContext } from '../hooks/useAppContext';
 import { BCHLogo } from './Layout';
+import WizardConnectLogin from './WizardConnectLogin';
 
-type Tab = 'extension' | 'amber' | 'bunker' | 'nsec' | 'signup';
+type Tab = 'wizard' | 'extension' | 'amber' | 'bunker' | 'nsec' | 'signup';
 
 // Detect Android
 const isAndroid = () => /android/i.test(navigator.userAgent);
@@ -14,9 +15,9 @@ const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 const isMobile = () => isAndroid() || isIOS();
 
 export default function LoginDialog() {
-  const { showLoginDialog, setShowLoginDialog, loginWithExtension, loginWithNsec, loginWithBunker } = useAppContext();
+  const { showLoginDialog, setShowLoginDialog, loginWithExtension, loginWithNsec, loginWithBunker, loginWithWizardConnect } = useAppContext();
 
-  const [tab, setTab] = useState<Tab>('extension');
+  const [tab, setTab] = useState<Tab>('wizard');
   const [hideAdvancedTabs, setHideAdvancedTabs] = useState(false);
 
   const [nsecInput, setNsecInput] = useState('');
@@ -31,24 +32,16 @@ export default function LoginDialog() {
   const [backedUp, setBackedUp] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
-  // Read flags fresh every time the dialog opens
+  // Read flags fresh every time the dialog opens. WizardConnect is the
+  // default entry point for both login and account creation so the BCH
+  // wallet can create the NIP-06 identity before any Nostr sign-up step.
   React.useEffect(() => {
     if (!showLoginDialog) return;
-    const wantsSignup = (window as any).__bchnostr_signup;
-    const signupOnly = (window as any).__bchnostr_signup_only;
     delete (window as any).__bchnostr_signup;
     delete (window as any).__bchnostr_signup_only;
 
-    if (signupOnly) {
-      setTab('signup');
-      setHideAdvancedTabs(true);
-    } else if (wantsSignup) {
-      setTab('signup');
-      setHideAdvancedTabs(false);
-    } else {
-      setTab(isAndroid() ? 'amber' : isIOS() ? 'bunker' : 'extension');
-      setHideAdvancedTabs(false);
-    }
+    setTab('wizard');
+    setHideAdvancedTabs(false);
     setError(null);
     setProgress(null);
     setGeneratedKeys(null);
@@ -126,6 +119,7 @@ export default function LoginDialog() {
   };
 
   const tabs: { id: Tab; label: string; icon: React.ReactNode; level: 'beginner' | 'intermediate' | 'advanced' }[] = [
+    { id: 'wizard' as Tab, label: 'BCH Wallet', icon: <Wallet className="w-3.5 h-3.5" />, level: 'beginner' as const },
     ...(isAndroid() ? [{ id: 'amber' as Tab, label: 'Amber', icon: <Smartphone className="w-3.5 h-3.5" />, level: 'beginner' as const }] : []),
     ...(!isAndroid() ? [{ id: 'extension' as Tab, label: 'Extension', icon: <Puzzle className="w-3.5 h-3.5" />, level: 'intermediate' as const }] : []),
     { id: 'bunker' as Tab, label: isIOS() ? 'Signer App' : 'Bunker', icon: <Radio className="w-3.5 h-3.5" />, level: 'intermediate' as const },
@@ -178,6 +172,11 @@ export default function LoginDialog() {
         )}
 
         <div className="p-5">
+
+          {/* ══ BCH Wallet / WizardConnect NIP-06 Tab ══ */}
+          {tab === 'wizard' && (
+            <WizardConnectLogin onLogin={loginWithWizardConnect} />
+          )}
 
           {/* ══ Amber Tab (Android) ══ */}
           {tab === 'amber' && (

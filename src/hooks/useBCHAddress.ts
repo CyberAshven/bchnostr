@@ -57,10 +57,8 @@ export function prefetchBCHAddress(pubkey: string): Promise<string | null> {
   if (_prefetchInFlight.has(pubkey)) return _prefetchInFlight.get(pubkey)!;
 
   const promise = new Promise<string | null>((resolve) => {
-    // Query ALL read relays + always include relay.bchnostr.com (authoritative)
-    const baseRelays = getReadRelays();
-    const BCH_RELAY = 'wss://relay.bchnostr.com';
-    const relays = baseRelays.includes(BCH_RELAY) ? baseRelays : [BCH_RELAY, ...baseRelays];
+    // Query the user's read relays (public defaults plus any configured).
+    const relays = getReadRelays();
 
     let bestKind30078: any = null;   // Dedicated BCH address event
     let bestKind0Addr: string | null = null; // Fallback from profile metadata

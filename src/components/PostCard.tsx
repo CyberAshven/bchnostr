@@ -12,6 +12,7 @@ import { useAppContext } from '../hooks/useAppContext';
 import { useNostrPublish, getRelays } from '../hooks/useNostrPublish';
 import { useNostrProfile, useNostrEvent, useNostrQuery, getCachedProfile } from '../hooks/useNostrQuery';
 import { timeAgo } from '../lib/utils';
+import { qrDataUrl } from '../lib/qr';
 import BCHTipButton from './BCHTipButton';
 import BoostPostModal from './BoostPostModal';
 import FlagButton from './FlagButton';
@@ -1912,7 +1913,7 @@ function PostTipQRModal({ pubkey, profile, onClose }: {
   const displayName = useDisplayName(pubkey, profile, pubkey.slice(0, 10) + '…');
   const displayAddr = address?.replace(/^bitcoincash:/i, '') ?? null;
   const qrUrl = address
-    ? `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=10&format=png&data=${encodeURIComponent(address)}`
+    ? qrDataUrl(address, { cellSize: 5, margin: 10, ecc: 'M' })
     : null;
 
   // Lock background scroll

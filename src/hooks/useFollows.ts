@@ -9,7 +9,7 @@ import { useNostrPublish, getReadRelays } from './useNostrPublish';
 //  a single publish with an incomplete list WIPES the entire contact
 //  list on all relays. We protect against this with:
 //
-//  1. Priority relay — relay.bchnostr.com is queried FIRST for the
+//  1. Priority relay — purplepag.es is queried FIRST for the
 //     current user's kind 3. It's authoritative, fast, never truncates.
 //  2. Global singleton — all components share one authoritative list
 //  3. localStorage backup — survives page reloads
@@ -28,10 +28,8 @@ import { useNostrPublish, getReadRelays } from './useNostrPublish';
 
 // ── Priority relays for kind 3 ───────────────────────────────────
 // Queried first and separately from the general relay pool.
-// relay.bchnostr.com = our own relay (authoritative for BCHNostr users)
 // purplepag.es = specialized contact-list relay (good fallback)
 const PRIORITY_RELAYS = [
-  'wss://relay.bchnostr.com',
   'wss://purplepag.es',
 ];
 
@@ -390,8 +388,7 @@ export function useFollows(pubkey: string | undefined) {
  * Safe follow/unfollow mutation.
  *
  * Publishes the updated kind 3 to:
- * 1. relay.bchnostr.com (priority — authoritative)
- * 2. purplepag.es (contact-list relay)
+ * 1. purplepag.es (contact-list relay)
  * 3. All the user's configured write relays
  *
  * Safety checks:

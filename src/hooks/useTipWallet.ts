@@ -170,10 +170,10 @@ async function _fetchBalanceRaw(wallet: any): Promise<bigint> {
   // Try multiple APIs for resilience — a single API going down
   // should never cause the balance to disappear.
 
-  // 1) bchexplorer.cash (Blockstream-style API)
+  // 1) bchexplorer.cash (Blockstream-style API), direct so the address
+  // is not disclosed to a third-party CORS proxy.
   try {
-    const target = encodeURIComponent(`https://bchexplorer.cash/api/v1/address/${addrNaked}`);
-    const res = await fetch(`https://proxy.shakespeare.diy/?url=${target}`, {
+    const res = await fetch(`https://bchexplorer.cash/api/v1/address/${addrNaked}`, {
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
@@ -187,8 +187,7 @@ async function _fetchBalanceRaw(wallet: any): Promise<bigint> {
 
   // 2) Fallback: api.blockchair.com
   try {
-    const target2 = encodeURIComponent(`https://api.blockchair.com/bitcoin-cash/dashboards/address/${addrNaked}?limit=0`);
-    const res2 = await fetch(`https://proxy.shakespeare.diy/?url=${target2}`, {
+    const res2 = await fetch(`https://api.blockchair.com/bitcoin-cash/dashboards/address/${addrNaked}?limit=0`, {
       signal: AbortSignal.timeout(8000),
     });
     if (res2.ok) {
@@ -682,8 +681,7 @@ async function fetchStampBalance(address: string): Promise<bigint> {
 
   // 1) bchexplorer.cash
   try {
-    const target = encodeURIComponent(`https://bchexplorer.cash/api/v1/address/${naked}`);
-    const res = await fetch(`https://proxy.shakespeare.diy/?url=${target}`, {
+    const res = await fetch(`https://bchexplorer.cash/api/v1/address/${naked}`, {
       signal: AbortSignal.timeout(10000),
     });
     if (res.ok) {
@@ -697,8 +695,7 @@ async function fetchStampBalance(address: string): Promise<bigint> {
 
   // 2) Fallback: blockchair
   try {
-    const target2 = encodeURIComponent(`https://api.blockchair.com/bitcoin-cash/dashboards/address/${naked}?limit=0`);
-    const res2 = await fetch(`https://proxy.shakespeare.diy/?url=${target2}`, {
+    const res2 = await fetch(`https://api.blockchair.com/bitcoin-cash/dashboards/address/${naked}?limit=0`, {
       signal: AbortSignal.timeout(10000),
     });
     if (res2.ok) {

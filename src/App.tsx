@@ -14,8 +14,6 @@ import {
   hasConfirmedReferral, markReferralConfirmed,
   REFERRAL_KIND, REFERRAL_DRTAG,
 } from './lib/referral';
-import { initPush } from './lib/pushNotifications';
-import { startPushHeartbeat } from './lib/pushHeartbeat';
 import { fetchDeletionsForUser } from './components/PostCard';
 import { RadioPlayerProvider } from './contexts/RadioPlayerContext';
 import { initBanSystem, processBanEvents, FLAG_KIND, BAN_TAG, UNBAN_TAG } from './lib/communityFlag';
@@ -568,21 +566,9 @@ function ScrollRestorer() {
 }
 
 export default function App() {
-  const { user, login, loginWithExtension, loginWithNsec, loginWithBunker, logout, updateProfile, switchToBusiness, switchToPersonal, showLoginDialog, setShowLoginDialog, nsecLocked, lockedPubkey, unlockWithPin } = useCurrentUser();
+  const { user, login, loginWithExtension, loginWithNsec, loginWithBunker, loginWithWizardConnect, logout, updateProfile, switchToBusiness, switchToPersonal, showLoginDialog, setShowLoginDialog, nsecLocked, lockedPubkey, unlockWithPin } = useCurrentUser();
   const { theme, toggleTheme } = useTheme();
   const { mutedPubkeys, mute, unmute, isMuted } = useMuteList();
-
-  // Register push service worker for returning users
-  useEffect(() => {
-    initPush();
-  }, []);
-
-  // Drive the push dispatcher while the app is open (client heartbeat).
-  // Netlify cron registration is unreliable via our deploy path, so this
-  // guarantees notifications flow whenever anyone is using the site.
-  useEffect(() => {
-    startPushHeartbeat();
-  }, []);
 
   // Fetch user's deletion events so deleted posts stay hidden across reloads
   useEffect(() => {
@@ -593,7 +579,7 @@ export default function App() {
     <ErrorBoundary level="app">
     <QueryClientProvider client={queryClient}>
       <AppContext.Provider value={{
-        user, login, loginWithExtension, loginWithNsec, loginWithBunker, logout, updateProfile,
+        user, login, loginWithExtension, loginWithNsec, loginWithBunker, loginWithWizardConnect, logout, updateProfile,
         switchToBusiness, switchToPersonal,
         showLoginDialog, setShowLoginDialog,
         nsecLocked, lockedPubkey, unlockWithPin,

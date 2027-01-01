@@ -96,7 +96,6 @@ export default function CommunitiesPage() {
   // Relays known to index community events — query broadly so posts
   // don't "disappear" when a single relay misses them
   const communityRelays = [
-    'wss://relay.bchnostr.com',
     'wss://nos.lol',
     'wss://relay.primal.net',
     'wss://relay.nostr.net',

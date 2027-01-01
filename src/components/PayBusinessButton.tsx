@@ -21,6 +21,7 @@ import { useTipWallet } from '../hooks/useTipWallet';
 import { useNostrPublish } from '../hooks/useNostrPublish';
 import { getBCHPrice } from '../hooks/useBCHPrice';
 import { feeBreakdown } from '../lib/platform';
+import { qrDataUrl } from '../lib/qr';
 
 /** Receipt kind — same as tips, distinguished by the `bch-payment` tag. */
 const PAYMENT_RECEIPT_KIND = 9735;
@@ -88,7 +89,7 @@ export default function PayBusinessButton({
     [address, bchAmount, businessName],
   );
 
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=10&format=png&ecc=M&data=${encodeURIComponent(uri)}`;
+  const qrUrl = qrDataUrl(uri, { cellSize: 5, margin: 10, ecc: 'M' });
 
   const openSheet = useCallback(() => {
     setOpen(true);

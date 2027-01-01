@@ -25,8 +25,6 @@ export interface AddressStats {
   balance: number;
 }
 
-const PROXY = 'https://proxy.shakespeare.diy/?url=';
-
 function nakedAddr(address: string): string {
   return address.replace(/^bitcoincash:/i, '').trim();
 }
@@ -34,8 +32,7 @@ function nakedAddr(address: string): string {
 /** bchexplorer.cash — Blockstream/Esplora-style shape. */
 async function fromBchExplorer(addr: string, signal: AbortSignal): Promise<AddressStats | null> {
   try {
-    const target = encodeURIComponent(`https://bchexplorer.cash/api/v1/address/${addr}`);
-    const res = await fetch(`${PROXY}${target}`, { signal });
+    const res = await fetch(`https://bchexplorer.cash/api/v1/address/${addr}`, { signal });
     if (!res.ok) return null;
     const json = await res.json();
     const cs = json?.chain_stats;
@@ -57,8 +54,7 @@ async function fromBchExplorer(addr: string, signal: AbortSignal): Promise<Addre
 /** api.blockchair.com — dashboard shape. */
 async function fromBlockchair(addr: string, signal: AbortSignal): Promise<AddressStats | null> {
   try {
-    const target = encodeURIComponent(`https://api.blockchair.com/bitcoin-cash/dashboards/address/${addr}?limit=0`);
-    const res = await fetch(`${PROXY}${target}`, { signal });
+    const res = await fetch(`https://api.blockchair.com/bitcoin-cash/dashboards/address/${addr}?limit=0`, { signal });
     if (!res.ok) return null;
     const json = await res.json();
     const addrData = json?.data?.[addr] || json?.data?.['bitcoincash:' + addr];
@@ -79,8 +75,7 @@ async function fromBlockchair(addr: string, signal: AbortSignal): Promise<Addres
 /** fullstack.cash electrumx — balance only (no lifetime received), used as last resort. */
 async function fromFullstack(addr: string, signal: AbortSignal): Promise<AddressStats | null> {
   try {
-    const target = encodeURIComponent(`https://api.fullstack.cash/v5/electrumx/balance/bitcoincash:${addr}`);
-    const res = await fetch(`${PROXY}${target}`, { signal });
+    const res = await fetch(`https://api.fullstack.cash/v5/electrumx/balance/bitcoincash:${addr}`, { signal });
     if (!res.ok) return null;
     const json = await res.json();
     const b = json?.balance;

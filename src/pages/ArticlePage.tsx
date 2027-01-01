@@ -12,6 +12,7 @@ import { useBookmarks } from '../hooks/useBookmarks';
 import { useBCHPrice } from '../hooks/useBCHPrice';
 import { useBCHAddress } from '../hooks/useBCHAddress';
 import { timeAgo } from '../lib/utils';
+import { qrDataUrl } from '../lib/qr';
 import BCHTipButton from '../components/BCHTipButton';
 import { BCHLogo } from '../components/Layout';
 import { INK_NAME, INK_MARK, inkArticleUrl, inkBaseFor } from '../lib/ink';
@@ -901,7 +902,7 @@ interface BCHQRPayModalProps {
 function BCHQRPayModal({ address, authorName, authorAvatar, articleTitle, onClose, copied, onCopy }: BCHQRPayModalProps) {
   const displayAddress = address.replace(/^bitcoincash:/i, '');
   const qrValue = address; // full URI with prefix for wallet compatibility
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=12&format=png&data=${encodeURIComponent(qrValue)}`;
+  const qrUrl = qrDataUrl(qrValue, { cellSize: 5, margin: 8, ecc: 'M' });
   const [qrLoaded, setQrLoaded] = useState(false);
   const [qrError, setQrError] = useState(false);
 
