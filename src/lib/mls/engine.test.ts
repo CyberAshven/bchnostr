@@ -212,4 +212,45 @@ describe('MLS Marmot engine', () => {
     } as unknown as Parameters<typeof policy>[0];
     expect(policy(updateInput)).toBe('reject');
   });
+
+  it('rejects an update-path leaf colliding with an added key package signature key', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const aKp = await generateMlsKeyPackage(A);
+    const bKp = await generateMlsKeyPackage(B);
+    const cKp = await generateMlsKeyPackage('c'.repeat(64));
+    const state = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(51),
+      keyPackage: aKp.publicPackage,
+      privateKeyPackage: aKp.privatePackage,
+    });
+    const withB = await commitAddMember(state, bKp.publicPackage);
+    const tree = withB.newState.ratchetTree.slice();
+    const addedLeafNode = {
+      nodeType: nodeTypes.leaf,
+      leaf: cKp.publicPackage.leafNode,
+    };
+    // Replace leaf 0 (A) with B's credential but C's added signature key, and
+    // also place C's added leaf in the tree (duplicate signature key).
+    const firstLeafIndex = tree.findIndex((n) => n?.nodeType === nodeTypes.leaf);
+    const bLeafIndex = tree.findIndex(
+      (n) => n?.nodeType === nodeTypes.leaf &&
+        n.leaf.signaturePublicKey.every((b, i) => b === bKp.publicPackage.leafNode.signaturePublicKey[i]),
+    );
+    if (firstLeafIndex >= 0 && bLeafIndex >= 0) {
+      const bLeaf = tree[bLeafIndex];
+      if (bLeaf?.nodeType === nodeTypes.leaf) {
+        tree[firstLeafIndex] = {
+          ...addedLeafNode,
+          leaf: {
+            ...cKp.publicPackage.leafNode,
+            credential: bLeaf.leaf.credential,
+          },
+        };
+      }
+    }
+    tree.push(addedLeafNode);
+    const crafted = { ...withB.newState, ratchetTree: tree };
+    expect(leafIdentityContinuity(withB.newState, crafted, [cKp.publicPackage])).toBe(false);
+  });
 });

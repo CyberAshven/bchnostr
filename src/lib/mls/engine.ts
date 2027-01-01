@@ -932,20 +932,32 @@ export function leafIdentityContinuity(
   newState: ClientState,
   addedKeyPackages: KeyPackage[],
 ): boolean {
-  const expectedKeys = new Set(
-    addedKeyPackages.map((kp) => bytesToHex(kp.leafNode.signaturePublicKey)),
-  );
+  const expectedCredentials = new Map<string, string>();
+  for (const kp of addedKeyPackages) {
+    const sigKey = bytesToHex(kp.leafNode.signaturePublicKey);
+    const pubkey = credentialPubkeyHex(kp.leafNode.credential);
+    if (!pubkey || expectedCredentials.has(sigKey)) return false;
+    expectedCredentials.set(sigKey, pubkey);
+  }
+  const seenSigKeys = new Set<string>();
   const total = Math.max(oldState.ratchetTree.length, newState.ratchetTree.length);
   for (let nodeIndex = 0; nodeIndex < total; nodeIndex += 2) {
     const oldNode = oldState.ratchetTree[nodeIndex];
     const newNode = newState.ratchetTree[nodeIndex];
     if (!newNode || newNode.nodeType !== nodeTypes.leaf) continue;
     const newSigKey = bytesToHex(newNode.leaf.signaturePublicKey);
-    if (expectedKeys.has(newSigKey)) continue;
+    if (seenSigKeys.has(newSigKey)) return false;
+    seenSigKeys.add(newSigKey);
+    const newPubkey = credentialPubkeyHex(newNode.leaf.credential);
+    if (!newPubkey) return false;
+    const expected = expectedCredentials.get(newSigKey);
+    if (expected !== undefined) {
+      if (newPubkey !== expected) return false;
+      continue;
+    }
     if (!oldNode || oldNode.nodeType !== nodeTypes.leaf) return false;
     const oldPubkey = credentialPubkeyHex(oldNode.leaf.credential);
-    const newPubkey = credentialPubkeyHex(newNode.leaf.credential);
-    if (!oldPubkey || !newPubkey || oldPubkey !== newPubkey) return false;
+    if (!oldPubkey || oldPubkey !== newPubkey) return false;
   }
   return true;
 }
@@ -961,15 +973,21 @@ async function verifyAddedKeyPackages(
       .map((leaf) => credentialPubkeyHex(leaf.credential))
       .filter((pk): pk is string => typeof pk === 'string'),
   );
-  const newLeaves = new Map(
-    getGroupMembers(newState).map((leaf) => [bytesToHex(leaf.signaturePublicKey), leaf]),
-  );
+  const leaves = getGroupMembers(newState);
+  const newLeaves = new Map<string, typeof leaves[number][]>();
+  for (const leaf of leaves) {
+    const sigKey = bytesToHex(leaf.signaturePublicKey);
+    const list = newLeaves.get(sigKey) ?? [];
+    list.push(leaf);
+    newLeaves.set(sigKey, list);
+  }
   for (const kp of addedKeyPackages) {
     const pubkey = credentialPubkeyHex(kp.leafNode.credential);
     if (!pubkey || oldPubkeys.has(pubkey)) return false;
     const sigKey = bytesToHex(kp.leafNode.signaturePublicKey);
-    const leaf = newLeaves.get(sigKey);
-    if (!leaf) return false;
+    const matching = newLeaves.get(sigKey) ?? [];
+    if (matching.length !== 1) return false;
+    const leaf = matching[0]!;
     if (credentialPubkeyHex(leaf.credential) !== pubkey) return false;
     if (!(await keyPackageSignedBy(pubkey, leaf.signaturePublicKey))) return false;
   }
