@@ -2116,13 +2116,13 @@ client implements in this repository.
 | --- | --- | --- |
 | NIP-01 | Yes | Events, filters, subscriptions, OK/CLOSE/EOSE handling; `useNostrQuery`, `useNostrPublish`. |
 | NIP-02 | Yes | Kind 3 follow lists. |
-| NIP-04 | Legacy | Kind 4 direct messages and room signals; new private messages use NIP-17 / NIP-44 where available. |
+| NIP-04 | Legacy | Kind 4 direct messages and room signals; the Messages page still uses legacy NIP-04 for 1:1 chat until NIP-17 is implemented. |
 | NIP-05 | Yes | Local directory verification, signed live grants, directory-only badge (`nip05verify.ts`). |
 | NIP-06 | Yes | WizardConnect `nostr_nip06` derives at `m/44'/1237'/0'/0/0`; the key stays in the wallet. |
 | NIP-07 | Yes | `window.nostr` signer interface for nsec, extensions and business identities. |
 | NIP-09 | Yes | Kind 5 deletion requests. |
 | NIP-10 | Yes | Reply/root `e` tags and thread views. |
-| NIP-17 | Yes | Private gift-wrapped messages (kind 14 rumors) over NIP-59. |
+| NIP-17 | Partial | Gift-wrap helpers and BCH Missions trade chat use kind 14 rumors over NIP-59, but the Messages page still sends and reads legacy kind 4; 1:1 NIP-17 sends/reads and kind 10050 DM relay lists are pending. |
 | NIP-18 | Yes | Kind 6 / 16 reposts. |
 | NIP-19 | Yes | `npub`, `nsec`, `note`, `nevent`, `nprofile`, `naddr` and cashaddr handling through nostr-tools. |
 | NIP-21 | Yes | `nostr:` URI references in note content. |
@@ -2157,6 +2157,6 @@ client implements in this repository.
 | NIP-98 | Yes | Kind 27235 HTTP auth for uploads. |
 | NIP-99 | Yes | Kind 30402 classified listings. |
 | NIP-B7 | Yes | Blossom uploads and blob URLs (BUD-02 kind 24242 auth). |
-| NIP-EE / Marmot | Yes | MLS group chat in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events and unsigned kind 9/15 payloads; see `src/lib/mls/engine.ts`. |
+| NIP-EE / Marmot | Partial | Open MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events and unsigned kind 9/15 payloads; see `src/lib/mls/engine.ts`. Private gift-wrapped groups, Paytaca kind 30078 envelope, 0xF2F1 identity proof and live client interoperability are pending. |
 
 Not implemented in this client: NIP-11 relay info UI, NIP-13 proof of work, NIP-14 subject, NIP-30 custom emoji, NIP-36 content warning, NIP-37 draft wraps, NIP-45 COUNT requests, NIP-47 Nostr Wallet Connect, NIP-49 `ncryptsec` export, NIP-60/61 Cashu, NIP-62 request to vanish, NIP-64 chess PGN events, NIP-67 EOSE hints, NIP-68 picture-first feeds, NIP-69 P2P order events, NIP-70 protected events, NIP-75 zap goals, NIP-77 negentropy, NIP-82 software applications, NIP-84 highlights, NIP-85 trusted assertions, NIP-87 Cashu/Fedimint discovery, NIP-A0 voice messages, NIP-A3 payto, NIP-A4 public messages, NIP-C0 code snippets, NIP-C7 chats and NIP-F4 podcasts.
