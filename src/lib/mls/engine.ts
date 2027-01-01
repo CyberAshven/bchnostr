@@ -87,7 +87,6 @@ import { encodeNostrGroupData, decodeNostrGroupData, MARMOT_GROUP_DATA_EXT } fro
 import {
   APP_DATA_DICTIONARY_EXT,
   LAST_RESORT_EXT,
-  makeMarmotAppDataExtension,
 } from './marmot';
 
 export const KIND_KEY_PACKAGE_LEGACY = 443;
@@ -586,14 +585,19 @@ function loadKeyPackage(pubkey: string): KeyPackageBundle | null {
 async function loadOrCreateKeyPackage(pubkey: string): Promise<KeyPackageBundle> {
   const existing = loadKeyPackage(pubkey);
   if (existing) {
-    const signer = getOptionalSigner();
-    if (!hasAccountIdentityProof(existing.publicPackage.leafNode) && signer?.signSchnorrDigest) {
-      const signerPubkey = await signer.getPublicKey().catch(() => '');
-      if (signerPubkey.toLowerCase() === pubkey.toLowerCase()) {
-        const generated = await generateMlsKeyPackage(pubkey);
-        saveKeyPackage(pubkey, generated);
-        return generated;
+    let needsRegeneration = !existing.publicPackage.leafNode.capabilities.proposals
+      .includes(defaultProposalTypes.update);
+    if (!needsRegeneration && !hasAccountIdentityProof(existing.publicPackage.leafNode)) {
+      const signer = getOptionalSigner();
+      if (signer?.signSchnorrDigest) {
+        const signerPubkey = await signer.getPublicKey().catch(() => '');
+        if (signerPubkey.toLowerCase() === pubkey.toLowerCase()) needsRegeneration = true;
       }
+    }
+    if (needsRegeneration) {
+      const generated = await generateMlsKeyPackage(pubkey);
+      saveKeyPackage(pubkey, generated);
+      return generated;
     }
     return existing;
   }
@@ -617,7 +621,10 @@ function keyPackageFromWrappedBytes(bytes: Uint8Array): KeyPackage | null {
   }
 }
 
+const MAX_KEY_PACKAGE_CONTENT_CHARS = 128 * 1024;
+
 function keyPackageFromPaytacaContent(content: string): KeyPackage | null {
+  if (typeof content !== 'string' || content.length > MAX_KEY_PACKAGE_CONTENT_CHARS) return null;
   const trimmed = content.trim();
   if (/^[0-9a-f]+$/i.test(trimmed)) {
     try {
@@ -643,6 +650,14 @@ function keyPackageFromPaytacaContent(content: string): KeyPackage | null {
 }
 
 export function keyPackageFromEvent(event: { content: string; tags: string[][] }): KeyPackage | null {
+  if (
+    typeof event.content !== 'string'
+    || event.content.length > MAX_KEY_PACKAGE_CONTENT_CHARS
+    || !Array.isArray(event.tags)
+    || event.tags.length > 128
+  ) {
+    return null;
+  }
   const encoding = event.tags.find((t) => t[0] === 'encoding')?.[1];
   try {
     if (encoding === 'base64') {
@@ -666,6 +681,55 @@ export function keyPackageFromEvent(event: { content: string; tags: string[][] }
 function tagValues(tags: string[][], name: string): string[] {
   const tag = tags.find((t) => t[0] === name);
   return tag ? tag.slice(1).filter((v) => typeof v === 'string') : [];
+}
+
+/** OPTN writes kind 10051 relay tags as `relay`; Paytaca writes `relays`. */
+export function keyPackageRelayUrls(tags: string[][]): string[] {
+  const urls: string[] = [];
+  for (const tag of tags) {
+    if ((tag[0] === 'relay' || tag[0] === 'relays') && typeof tag[1] === 'string' && tag[1]) {
+      urls.push(tag[1]);
+    }
+  }
+  return [...new Set(urls)];
+}
+
+export const MLS_KEY_PACKAGE_QUERY_LIMIT = 100;
+export const PAYTACA_KEY_PACKAGE_QUERY_LIMIT = 20;
+export const PAYTACA_ENVELOPE_INBOX_LIMIT = 200;
+export const PAYTACA_ENVELOPE_GROUP_LIMIT = 500;
+
+export function keyPackageEventsFilter(pubkey: string) {
+  return {
+    kinds: [KIND_KEY_PACKAGE, KIND_KEY_PACKAGE_LEGACY],
+    authors: [pubkey],
+    limit: MLS_KEY_PACKAGE_QUERY_LIMIT,
+  };
+}
+
+export function paytacaKeyPackageFilter(pubkey: string) {
+  return {
+    kinds: [KIND_PAYTACA_ENVELOPE],
+    authors: [pubkey],
+    '#d': [PAYTACA_MLS_KEY_PACKAGE_D, PAYTACA_MLS_KEY_PACKAGE_ALT_D],
+    limit: PAYTACA_KEY_PACKAGE_QUERY_LIMIT,
+  };
+}
+
+export function paytacaEnvelopeInboxFilter(pubkey: string) {
+  return {
+    kinds: [KIND_PAYTACA_ENVELOPE],
+    '#p': [pubkey],
+    limit: PAYTACA_ENVELOPE_INBOX_LIMIT,
+  };
+}
+
+export function paytacaEnvelopeGroupFilter(mlsGroupIds: string[]) {
+  return {
+    kinds: [KIND_PAYTACA_ENVELOPE],
+    '#h': mlsGroupIds,
+    limit: PAYTACA_ENVELOPE_GROUP_LIMIT,
+  };
 }
 
 export async function ensureMlsKeyPackagePublished(pubkey: string): Promise<boolean> {
@@ -769,14 +833,10 @@ async function fetchPeerKeyPackage(
   const list = await getPool()
     .get(base, { kinds: [KIND_KEY_PACKAGE_RELAYS], authors: [pubkey] }, queryAuthParams(5000))
     .catch(() => null);
-  const memberRelays = list ? tagValues(list.tags, 'relay') : [];
+  const memberRelays = list ? keyPackageRelayUrls(list.tags) : [];
   const lookup = allowedRelays([...extraRelays, ...memberRelays]);
   const events = await getPool()
-    .querySync(
-      lookup,
-      { kinds: [KIND_KEY_PACKAGE, KIND_KEY_PACKAGE_LEGACY], authors: [pubkey], limit: 100 },
-      queryAuthParams(6000),
-    )
+    .querySync(lookup, keyPackageEventsFilter(pubkey), queryAuthParams(6000))
     .catch(() => [] as Event[]);
   events.sort((a, b) => b.created_at - a.created_at);
   for (const event of events) {
@@ -788,16 +848,7 @@ async function fetchPeerKeyPackage(
     return { keyPackage: kp, source: 'nip-ee', eventId: event.id, relays: tagValues(event.tags, 'relays') };
   }
   const paytaca = await getPool()
-    .get(
-      lookup,
-      {
-        kinds: [KIND_PAYTACA_ENVELOPE],
-        authors: [pubkey],
-        '#d': [PAYTACA_MLS_KEY_PACKAGE_D, PAYTACA_MLS_KEY_PACKAGE_ALT_D],
-        limit: 20,
-      },
-      queryAuthParams(5000),
-    )
+    .get(lookup, paytacaKeyPackageFilter(pubkey), queryAuthParams(5000))
     .catch(() => null);
   if (paytaca) {
     const kp = keyPackageFromEvent(paytaca);
@@ -1206,14 +1257,10 @@ async function keyPackageSignedBy(pubkey: string, signaturePublicKey: Uint8Array
   const list = await getPool()
     .get(base, { kinds: [KIND_KEY_PACKAGE_RELAYS], authors: [normalized] }, queryAuthParams(4000))
     .catch(() => null);
-  const memberRelays = list ? tagValues(list.tags, 'relay') : [];
+  const memberRelays = list ? keyPackageRelayUrls(list.tags) : [];
   const lookup = allowedRelays([...memberRelays]);
   const events = await getPool()
-    .querySync(
-      lookup,
-      { kinds: [KIND_KEY_PACKAGE, KIND_KEY_PACKAGE_LEGACY], authors: [normalized] },
-      queryAuthParams(6000),
-    )
+    .querySync(lookup, keyPackageEventsFilter(normalized), queryAuthParams(6000))
     .catch(() => [] as Event[]);
   for (const event of events) {
     if (event.pubkey !== normalized) continue;
@@ -1366,14 +1413,11 @@ export async function createMlsGroup(
     groupId,
     keyPackage: bundle.publicPackage,
     privateKeyPackage: bundle.privatePackage,
+    // Only the 0xF2EE group data extension: OPTN and Paytaca both advertise it,
+    // while Paytaca key packages do not advertise 0x0006 (app data dictionary).
+    // A group context extension that a key package does not list makes ts-mls
+    // reject adding that member.
     extensions: [
-      makeMarmotAppDataExtension({
-        name: name || 'MLS Group',
-        description,
-        adminPubKey: pubkey,
-        nostrGroupId,
-        relays: targets,
-      }),
       makeCustomExtension({
         extensionType: MARMOT_GROUP_DATA_EXT,
         extensionData: groupData,
@@ -1999,7 +2043,16 @@ export async function handlePaytacaEnvelope(
   pubkey: string,
   evt: Event,
 ): Promise<MlsIngestResult> {
-  if (evt.kind !== KIND_PAYTACA_ENVELOPE || !verifyEvent(evt)) return {};
+  if (evt.kind !== KIND_PAYTACA_ENVELOPE) return {};
+  if (
+    typeof evt.content !== 'string'
+    || evt.content.length > MAX_PAYTACA_ENVELOPE_CHARS
+    || !Array.isArray(evt.tags)
+    || evt.tags.length > 256
+  ) {
+    return {};
+  }
+  if (!verifyEvent(evt)) return {};
   const decoded = decodeMlsEventContent(evt.content);
   if (!decoded.bytes) return {};
   const mlsMsg = decodeMlsBytes(decoded.bytes);
@@ -2069,11 +2122,7 @@ export async function refetchMlsInbox(
     .map((g) => g.mlsGroupIdHex);
   const envelopeQueries: Promise<Event[]>[] = [
     pool
-      .querySync(
-        relays,
-        { kinds: [KIND_PAYTACA_ENVELOPE], '#p': [pubkey], limit: 200 },
-        queryAuthParams(6000),
-      )
+      .querySync(relays, paytacaEnvelopeInboxFilter(pubkey), queryAuthParams(6000))
       .catch(() => [] as Event[]),
   ];
   if (paytacaGroupMlsIds.length > 0) {
@@ -2081,7 +2130,7 @@ export async function refetchMlsInbox(
       pool
         .querySync(
           relays,
-          { kinds: [KIND_PAYTACA_ENVELOPE], '#h': paytacaGroupMlsIds, limit: 500 },
+          paytacaEnvelopeGroupFilter(paytacaGroupMlsIds),
           queryAuthParams(6000),
         )
         .catch(() => [] as Event[]),

@@ -1,10 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
   acceptAll,
+  clientStateDecoder,
   createGroup,
+  decode,
   encode,
   joinGroup,
+  mlsMessageDecoder,
   mlsMessageEncoder,
+  privateKeyPackageEncoder,
   processMessage,
   protocolVersions,
   wireformats,
@@ -17,6 +21,16 @@ import {
   buildKind445Nip44Exporter,
   buildPaytacaMlsEvent,
   commitAddMember,
+  createMlsGroup,
+  keyPackageEventsFilter,
+  keyPackageRelayUrls,
+  MLS_KEY_PACKAGE_QUERY_LIMIT,
+  PAYTACA_ENVELOPE_GROUP_LIMIT,
+  PAYTACA_ENVELOPE_INBOX_LIMIT,
+  PAYTACA_KEY_PACKAGE_QUERY_LIMIT,
+  paytacaEnvelopeGroupFilter,
+  paytacaEnvelopeInboxFilter,
+  paytacaKeyPackageFilter,
   decodeMlsBytes,
   decodeMlsEventContent,
   decryptKind445Content,
@@ -103,6 +117,81 @@ describe('Paytaca legacy MLS envelope (kind 30078)', () => {
     });
     expect(decodeMlsEventContent('not json')).toEqual({ kind: null, bytes: null });
     expect(keyPackageFromEvent({ tags: [], content: 'not json or hex' })).toBeNull();
+  });
+
+  it('reads OPTN relay and Paytaca relays tags from kind 10051', () => {
+    expect(keyPackageRelayUrls([
+      ['relay', 'wss://a.example'],
+      ['relays', 'wss://b.example'],
+      ['relays', 'wss://c.example'],
+      ['relay', 'wss://a.example'],
+      ['client', 'BCHNostr'],
+    ])).toEqual(['wss://a.example', 'wss://b.example', 'wss://c.example']);
+  });
+
+  it('caps key package parsing and pins query limits for worst-case input', async () => {
+    expect(keyPackageFromEvent({ tags: [], content: 'x'.repeat(200 * 1024) })).toBeNull();
+    expect(keyPackageFromEvent({
+      tags: Array.from({ length: 200 }, () => ['p', 'a'.repeat(64)]),
+      content: 'ab'.repeat(16),
+    })).toBeNull();
+
+    const pk = 'cd'.repeat(32);
+    expect(keyPackageEventsFilter(pk)).toEqual({
+      kinds: [30443, 443],
+      authors: [pk],
+      limit: MLS_KEY_PACKAGE_QUERY_LIMIT,
+    });
+    expect(paytacaKeyPackageFilter(pk)).toEqual({
+      kinds: [KIND_PAYTACA_ENVELOPE],
+      authors: [pk],
+      '#d': [PAYTACA_MLS_KEY_PACKAGE_D, 'paytaca:mls-kp'],
+      limit: PAYTACA_KEY_PACKAGE_QUERY_LIMIT,
+    });
+    expect(paytacaEnvelopeInboxFilter(pk)).toEqual({
+      kinds: [KIND_PAYTACA_ENVELOPE],
+      '#p': [pk],
+      limit: PAYTACA_ENVELOPE_INBOX_LIMIT,
+    });
+    expect(paytacaEnvelopeGroupFilter(['cc'.repeat(32)])).toEqual({
+      kinds: [KIND_PAYTACA_ENVELOPE],
+      '#h': ['cc'.repeat(32)],
+      limit: PAYTACA_ENVELOPE_GROUP_LIMIT,
+    });
+  });
+
+  it('regenerates stored key packages that lack the update proposal capability', async () => {
+    const pk = 'ef'.repeat(32);
+    const oldBundle = await generateMlsKeyPackage(pk);
+    const oldPublic = {
+      ...oldBundle.publicPackage,
+      leafNode: {
+        ...oldBundle.publicPackage.leafNode,
+        capabilities: {
+          ...oldBundle.publicPackage.leafNode.capabilities,
+          proposals: oldBundle.publicPackage.leafNode.capabilities.proposals.filter((p) => p !== 2),
+        },
+      },
+    };
+    const storedKey = `bchnostr:mls:kp:${pk}`;
+    localStorage.setItem(storedKey, JSON.stringify({
+      publicB64: btoa(String.fromCharCode(...encode(mlsMessageEncoder, {
+        version: protocolVersions.mls10,
+        wireformat: wireformats.mls_key_package,
+        keyPackage: oldPublic,
+      }))),
+      privateB64: btoa(String.fromCharCode(...encode(privateKeyPackageEncoder, oldBundle.privatePackage))),
+    }));
+    await createMlsGroup(pk, 'migration test');
+    const stored = JSON.parse(localStorage.getItem(storedKey) || '{}') as { publicB64?: string };
+    expect(stored.publicB64).toBeTruthy();
+    const decoded = decode(
+      mlsMessageDecoder,
+      Uint8Array.from(atob(stored.publicB64!), (ch) => ch.charCodeAt(0)),
+    ) as {
+      keyPackage?: { leafNode: { capabilities: { proposals: number[] } } };
+    } | null;
+    expect(decoded?.keyPackage?.leafNode.capabilities.proposals).toContain(2);
   });
 
   it('parses Paytaca and OPTN key package envelope content shapes', async () => {
@@ -216,6 +305,63 @@ describe('Paytaca group metadata and NIP-44 exporter kind 445', () => {
   });
 });
 
+describe('Paytaca key package group compatibility', () => {
+  it('adds a real Paytaca key package to a group created by createMlsGroup', async () => {
+    const owner = 'ab'.repeat(32);
+    const group = await createMlsGroup(owner, 'mixed group');
+    const paytacaKp = keyPackageFromEvent({
+      tags: fixture.paytaca.key_package_event.tags,
+      content: fixture.paytaca.key_package_event.content,
+    });
+    expect(paytacaKp).not.toBeNull();
+    expect(paytacaKp!.leafNode.capabilities.extensions).not.toContain(6);
+    const stored = localStorage.getItem(`bchnostr:mls:state:${owner}:${group.nostrGroupIdHex}`);
+    expect(stored).toBeTruthy();
+    const state = decode(
+      clientStateDecoder,
+      Uint8Array.from(atob(stored!), (ch) => ch.charCodeAt(0)),
+    );
+    expect(state).not.toBeNull();
+    const step = await commitAddMember(state!, paytacaKp!);
+    expect(step.welcome).toBeDefined();
+    const contextTypes = (state!.groupContext.extensions as unknown as { extensionType: number }[])
+      .map((e) => e.extensionType);
+    expect(contextTypes).toContain(0xf2ee);
+    expect(contextTypes).not.toContain(6);
+  });
+
+  it('our key package and a real Paytaca key package satisfy a Paytaca-style required capabilities group', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const paytacaKp = keyPackageFromEvent({
+      tags: fixture.paytaca.key_package_event.tags,
+      content: fixture.paytaca.key_package_event.content,
+    });
+    const owner = 'cd'.repeat(32);
+    const ourKp = await generateMlsKeyPackage(owner);
+    expect(ourKp.publicPackage.leafNode.capabilities.extensions).toContain(0xf2ee);
+    expect(ourKp.publicPackage.leafNode.capabilities.proposals).toContain(2);
+    const state = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(0x5a),
+      keyPackage: ourKp.publicPackage,
+      privateKeyPackage: ourKp.privatePackage,
+      extensions: [
+        {
+          extensionType: 3,
+          extensionData: {
+            extensionTypes: [0xf2ee],
+            proposalTypes: [2],
+            credentialTypes: [],
+          },
+        },
+      ],
+    });
+    const step = await commitAddMember(state, paytacaKp!);
+    expect(step.welcome).toBeDefined();
+    expect(ourKp.publicPackage.leafNode.capabilities.proposals).toContain(2);
+  });
+});
+
 describe('Step 4 interop fixtures from actual OPTN and Paytaca code', () => {
   function bytesToB64(bytes: Uint8Array): string {
     let bin = '';
@@ -224,42 +370,50 @@ describe('Step 4 interop fixtures from actual OPTN and Paytaca code', () => {
   }
 
   it('opens the actual OPTN and Paytaca legacy kind 30078 envelopes', () => {
-    for (const envelope of [fixture.optn_envelope, fixture.paytaca_envelope]) {
-      const decoded = decodeMlsEventContent(envelope.content);
+    for (const side of [fixture.optn, fixture.paytaca]) {
+      const decoded = decodeMlsEventContent(side.envelope.content);
       expect(decoded.kind).toBe(MLS_KIND_APP);
       expect(decoded.bytes).not.toBeNull();
-      expect(bytesToB64(decoded.bytes!)).toBe(fixture.mls_message_b64);
+      expect(bytesToB64(decoded.bytes!)).toBe(side.envelope_mls_message_b64);
       expect(decodeMlsBytes(decoded.bytes!)).not.toBeNull();
-      expect(envelope.kind).toBe(KIND_PAYTACA_ENVELOPE);
+      expect(side.envelope.kind).toBe(KIND_PAYTACA_ENVELOPE);
     }
-    expect(fixture.optn_envelope.tags).toEqual(
+    expect(fixture.optn.envelope.tags).toEqual(
       expect.arrayContaining([
         ['h', 'cc'.repeat(32)],
         ['r', 'room-step4-test'],
         ['k', String(MLS_KIND_APP)],
       ]),
     );
-    expect(fixture.paytaca_envelope.tags.some((tag) => tag[0] === 'p')).toBe(true);
+    expect(fixture.paytaca.envelope.tags.some((tag) => tag[0] === 'p')).toBe(true);
   });
 
-  it('parses the actual Paytaca legacy key package event', () => {
-    const kp = keyPackageFromEvent({
-      tags: fixture.paytaca_key_package_event.tags,
-      content: fixture.paytaca_key_package_event.content,
+  it('parses actual Paytaca and OPTN key package events', () => {
+    const paytacaKp = keyPackageFromEvent({
+      tags: fixture.paytaca.key_package_event.tags,
+      content: fixture.paytaca.key_package_event.content,
     });
-    expect(kp).not.toBeNull();
-    const sigHex = Array.from(kp!.leafNode.signaturePublicKey)
+    expect(paytacaKp).not.toBeNull();
+    const sigHex = Array.from(paytacaKp!.leafNode.signaturePublicKey)
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
-    expect(sigHex).toBe(fixture.paytaca_key_package_leaf_signature_hex);
-    const credHex = Array.from((kp!.leafNode.credential as { identity: Uint8Array }).identity)
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-    expect(credHex).toBe(fixture.paytaca_key_package_credential_hex);
+    expect(sigHex).toBe(fixture.paytaca.key_package_leaf_signature_hex);
+    const credentialText = new TextDecoder().decode(
+      (paytacaKp!.leafNode.credential as { identity: Uint8Array }).identity,
+    );
+    expect(credentialText).toBe(fixture.paytaca.key_package_credential_text);
+    expect(credentialText).toBe(fixture.paytaca.pubkey_hex);
+
+    const optnKp = keyPackageFromEvent({
+      tags: fixture.optn.key_package_event.tags,
+      content: fixture.optn.key_package_event.content,
+    });
+    expect(optnKp).not.toBeNull();
+    expect(() => verifyLeafAccountIdentityProof(optnKp!.leafNode, 1)).not.toThrow();
   });
 
   it('verifies the actual OPTN 0xF2F1 proof extension', () => {
-    const extensionData = hexToBytes(fixture.optn_proof.extension_data_hex);
+    const extensionData = hexToBytes(fixture.optn.proof.extension_data_hex);
     const proof = decodeAccountIdentityProof(extensionData);
     expect(proof.request.ciphersuite).toBe(1);
     expect(proof.request.signatureScheme).toBe(0x0807);
@@ -269,12 +423,12 @@ describe('Step 4 interop fixtures from actual OPTN and Paytaca code', () => {
     } as unknown as CustomExtension;
     const credential: Credential = {
       credentialType: defaultCredentialTypes.basic,
-      identity: hexToBytes(fixture.alice_pubkey_hex),
+      identity: hexToBytes(fixture.optn.pubkey_hex),
     };
     const leaf = {
       leafNodeSource: 'key_package',
       hpkePublicKey: new Uint8Array(32),
-      signaturePublicKey: hexToBytes(fixture.optn_proof.mls_signature_public_key_hex),
+      signaturePublicKey: hexToBytes(fixture.optn.proof.mls_signature_public_key_hex),
       extensions: [extension],
       credential,
       capabilities: {
