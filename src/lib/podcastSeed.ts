@@ -19,8 +19,8 @@
 
 import { generateSecretKey, getPublicKey, finalizeEvent, nip19 } from 'nostr-tools';
 import type { Event } from 'nostr-tools';
-import { hkdf } from '@noble/hashes/hkdf';
-import { sha256 } from '@noble/hashes/sha2';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { resolvePodcast, type PodcastPlatform } from './podcastResolver';
 import {
   PODCAST_KIND, buildPodcastEvent, refreshFeed, safeFeedUrl,
