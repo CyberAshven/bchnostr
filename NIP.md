@@ -2132,7 +2132,7 @@ client implements in this repository.
 | NIP-01 | Yes | Events, filters, subscriptions, OK/CLOSE/EOSE handling; `useNostrQuery`, `useNostrPublish`. |
 | NIP-02 | Yes | Kind 3 follow lists. |
 | NIP-04 | Legacy | Old kind 4 direct messages stay readable in Messages and are marked old kind 4 (NIP-04); WebRTC room signals still use NIP-04. New private messages never send kind 4. |
-| NIP-05 | Yes | Local directory verification, signed live grants, directory-only badge (`nip05verify.ts`). |
+| NIP-05 | Yes | Local directory verification, signed live grants, directory-only badge (`nip05verify.ts`). Search also resolves decentralized names directly from the browser: Namecoin `.bit`, ENS `.eth` (`nostr` text record and ENSIP-9 coinType 1237), Unstoppable Domains TLDs via UNS ProxyReader, and Handshake via `_nostr` and root TXT records (`src/lib/decentralizedNames.ts`). |
 | NIP-06 | Yes | WizardConnect `nostr_nip06` derives at `m/44'/1237'/0'/0/0`; the key stays in the wallet. |
 | NIP-07 | Yes | `window.nostr` signer interface for nsec, extensions and business identities. |
 | NIP-09 | Yes | Kind 5 deletion requests. |

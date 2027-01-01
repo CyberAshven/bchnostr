@@ -8,7 +8,7 @@ import PostCard from '../components/PostCard';
 import FollowButton from '../components/FollowButton';
 import UserBadges from '../components/UserBadges';
 import NamecoinResolutionRow from '../components/NamecoinResolutionRow';
-import { looksLikeNamecoinIdentifier } from '../lib/namecoin';
+import { looksLikeDecentralizedIdentifier } from '../lib/decentralizedNames';
 import VideoCard from '../components/VideoCard';
 import { useVideoDirectory, useAllPlaylists } from '../hooks/useVideo';
 import { usePodcastDirectory } from '../hooks/usePodcast';
@@ -401,9 +401,9 @@ export default function SearchPage() {
   // Detect Nostr identifiers and navigate directly
   const nostrPath = useMemo(() => resolveNostrIdentifier(query), [query]);
 
-  // Cheap client-side detection so we do not render the Namecoin row for
-  // ordinary text queries.
-  const isNamecoin = useMemo(() => looksLikeNamecoinIdentifier(query), [query]);
+  // Cheap client-side detection so we do not render the decentralized name
+  // row for ordinary text queries.
+  const isDecentralizedName = useMemo(() => looksLikeDecentralizedIdentifier(query), [query]);
 
   // Look up the profile for npub/nprofile/hex so we can show a result card
   const npubPubkey = useMemo(() => {
@@ -595,7 +595,7 @@ export default function SearchPage() {
             value={query}
             onChange={e => setQuery(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && nostrPath) navigate(nostrPath); }}
-            placeholder="Search people, npub, .bit names, #hashtags, posts, videos..."
+            placeholder="Search people, npub, .bit, .eth, .crypto, Handshake names, #hashtags, posts..."
             className="w-full bg-muted rounded-full pl-10 pr-4 py-2.5 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
             autoFocus
           />
@@ -616,8 +616,8 @@ export default function SearchPage() {
         </div>
       </div>
 
-      {/* Namecoin (.bit) identifier — resolved in the browser over ElectrumX WSS */}
-      {isNamecoin && !nostrPath && <NamecoinResolutionRow query={query} />}
+      {/* Decentralized name — resolved directly from the browser */}
+      {isDecentralizedName && !nostrPath && <NamecoinResolutionRow query={query} />}
 
       {/* Nostr identifier match banner */}
       {nostrPath && (

@@ -433,60 +433,118 @@ class ElectrumSocket {
     ws.onerror = () => this.failAll('socket error');
   }
 
-  static connect(url: string, timeoutMs: number): Promise<ElectrumSocket> {
+  static connect(url: string, timeoutMs: number, signal?: AbortSignal): Promise<ElectrumSocket> {
     return new Promise((resolve, reject) => {
       let settled = false;
       let ws: WebSocket;
+      if (signal?.aborted) {
+        reject(codedError('ABORTED', 'aborted'));
+        return;
+      }
       try {
         ws = new WebSocket(url);
       } catch (e) {
         reject(e instanceof Error ? e : new Error('connection failed'));
         return;
       }
+      const onAbort = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          try { ws.close(); } catch { /* ignore */ }
+          reject(codedError('ABORTED', 'aborted'));
+        } else {
+          try { ws.close(); } catch { /* ignore */ }
+        }
+      };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
+        signal?.removeEventListener('abort', onAbort);
         try { ws.close(); } catch { /* ignore */ }
         reject(new Error(`connect timeout ${url}`));
       }, timeoutMs);
+      signal?.addEventListener('abort', onAbort, { once: true });
       ws.onopen = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        if (signal?.aborted) {
+          try { ws.close(); } catch { /* ignore */ }
+          reject(codedError('ABORTED', 'aborted'));
+          return;
+        }
         resolve(new ElectrumSocket(ws));
       };
       ws.onerror = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
         reject(new Error(`connection failed ${url}`));
       };
       ws.onclose = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
         reject(new Error(`connection closed ${url}`));
       };
     });
   }
 
-  call(method: string, params: unknown[], timeoutMs = READ_TIMEOUT_MS): Promise<unknown> {
+  call(
+    method: string,
+    params: unknown[],
+    timeoutMs = READ_TIMEOUT_MS,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(codedError('ABORTED', 'aborted'));
+        return;
+      }
       if (this.ws.readyState !== WebSocket.OPEN) {
         reject(new Error('not connected'));
         return;
       }
       const id = this.nextId++;
-      const timer = setTimeout(() => {
-        if (this.pending.delete(id)) reject(new Error(`timeout ${method}`));
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const settleResolve = (value: unknown) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        resolve(value);
+      };
+      const settleReject = (err: Error) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject(err);
+      };
+      const onAbort = () => {
+        if (done) return;
+        this.pending.delete(id);
+        settleReject(codedError('ABORTED', 'aborted'));
+      };
+      timer = setTimeout(() => {
+        if (done) return;
+        this.pending.delete(id);
+        settleReject(new Error(`timeout ${method}`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve: settleResolve, reject: settleReject, timer });
+      signal?.addEventListener('abort', onAbort, { once: true });
       try {
         this.ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
       } catch (e) {
-        clearTimeout(timer);
         this.pending.delete(id);
-        reject(e instanceof Error ? e : new Error('send failed'));
+        settleReject(e instanceof Error ? e : new Error('send failed'));
       }
     });
   }
@@ -508,14 +566,22 @@ class ElectrumSocket {
   }
 }
 
-async function nameShowOnServer(identifier: string, url: string): Promise<NameLookupResult> {
-  const socket = await ElectrumSocket.connect(url, CONNECT_TIMEOUT_MS);
+async function nameShowOnServer(
+  identifier: string,
+  url: string,
+  signal?: AbortSignal,
+): Promise<NameLookupResult> {
+  const socket = await ElectrumSocket.connect(url, CONNECT_TIMEOUT_MS, signal);
+  if (signal?.aborted) {
+    socket.close();
+    throw codedError('ABORTED', 'aborted');
+  }
   try {
-    await socket.call('server.version', ['bchnostr-nmc/0.2', '1.4']);
+    await socket.call('server.version', ['bchnostr-nmc/0.2', '1.4'], READ_TIMEOUT_MS, signal);
     const script = buildNameIndexScript(identifier);
     const scriptHash = await electrumScriptHash(script);
 
-    const history = await socket.call('blockchain.scripthash.get_history', [scriptHash]);
+    const history = await socket.call('blockchain.scripthash.get_history', [scriptHash], READ_TIMEOUT_MS, signal);
     if (!Array.isArray(history) || history.length === 0) {
       throw codedError('NAME_NOT_FOUND', 'NAME_NOT_FOUND');
     }
@@ -526,7 +592,7 @@ async function nameShowOnServer(identifier: string, url: string): Promise<NameLo
     const txHash = latest.tx_hash;
     const height = typeof latest.height === 'number' ? latest.height : 0;
 
-    const head = await socket.call('blockchain.headers.subscribe', []);
+    const head = await socket.call('blockchain.headers.subscribe', [], READ_TIMEOUT_MS, signal);
     const currentHeight = isJsonObject(head) && typeof head.height === 'number'
       ? head.height
       : undefined;
@@ -535,7 +601,7 @@ async function nameShowOnServer(identifier: string, url: string): Promise<NameLo
       throw codedError('NAME_EXPIRED', 'NAME_EXPIRED');
     }
 
-    const tx = await socket.call('blockchain.transaction.get', [txHash, true]);
+    const tx = await socket.call('blockchain.transaction.get', [txHash, true], READ_TIMEOUT_MS, signal);
     const parsed = parseNameFromTx(identifier, tx);
     if (!parsed) {
       throw codedError('NAME_NOT_FOUND', 'NAME_NOT_FOUND');
@@ -549,14 +615,19 @@ async function nameShowOnServer(identifier: string, url: string): Promise<NameLo
   }
 }
 
-async function nameShowWithFallback(identifier: string): Promise<NameLookupResult> {
+async function nameShowWithFallback(
+  identifier: string,
+  signal?: AbortSignal,
+): Promise<NameLookupResult> {
   let lastError: Error | null = null;
   let sawNotFound = false;
   for (const url of ELECTRUMX_WSS_URLS) {
+    if (signal?.aborted) throw codedError('ABORTED', 'aborted');
     try {
-      return await nameShowOnServer(identifier, url);
+      return await nameShowOnServer(identifier, url, signal);
     } catch (e) {
       const code = errorCode(e);
+      if (code === 'ABORTED') throw e;
       if (code === 'NAME_EXPIRED') throw e;
       if (code === 'NAME_NOT_FOUND') {
         sawNotFound = true;
@@ -565,6 +636,7 @@ async function nameShowWithFallback(identifier: string): Promise<NameLookupResul
       lastError = e instanceof Error ? e : new Error(String(e));
     }
   }
+  if (signal?.aborted) throw codedError('ABORTED', 'aborted');
   if (sawNotFound) throw codedError('NAME_NOT_FOUND', 'NAME_NOT_FOUND');
   throw codedError(
     'SERVERS_UNREACHABLE',
@@ -572,7 +644,10 @@ async function nameShowWithFallback(identifier: string): Promise<NameLookupResul
   );
 }
 
-async function resolveNamecoinUncached(identifier: string): Promise<NamecoinResolveOutcome> {
+async function resolveNamecoinUncached(
+  identifier: string,
+  signal?: AbortSignal,
+): Promise<NamecoinResolveOutcome> {
   const parsed = parseNamecoinIdentifier(identifier);
   if (!parsed) {
     return { status: 'not-a-namecoin-identifier', identifier };
@@ -581,19 +656,21 @@ async function resolveNamecoinUncached(identifier: string): Promise<NamecoinReso
   let nameResult: NameLookupResult;
   try {
     nameResult = await Promise.race([
-      nameShowWithFallback(parsed.namecoinName),
+      nameShowWithFallback(parsed.namecoinName, signal),
       new Promise<never>((_, reject) => setTimeout(() => {
         reject(codedError('TIMEOUT', 'overall timeout'));
       }, OVERALL_TIMEOUT_MS)),
     ]);
   } catch (e) {
     const code = errorCode(e);
+    if (code === 'ABORTED') return { status: 'network-error', message: 'aborted' };
     if (code === 'NAME_NOT_FOUND') return { status: 'name-not-found', name: parsed.namecoinName };
     if (code === 'NAME_EXPIRED') return { status: 'name-expired', name: parsed.namecoinName };
     if (code === 'TIMEOUT') return { status: 'timeout' };
     const message = e instanceof Error ? e.message : 'lookup failed';
     return { status: 'servers-unreachable', message };
   }
+  if (signal?.aborted) return { status: 'network-error', message: 'aborted' };
 
   let valueJson: unknown;
   try {
@@ -637,8 +714,35 @@ async function resolveNamecoinUncached(identifier: string): Promise<NamecoinReso
 
 // ── Public resolver with cache and in-flight coalescing ────────────────
 
-const inflight = new Map<string, Promise<NamecoinResolveOutcome>>();
+interface NamecoinInflightEntry {
+  promise: Promise<NamecoinResolveOutcome>;
+  controller: AbortController;
+  waiters: number;
+}
+const inflight = new Map<string, NamecoinInflightEntry>();
 const cache = new Map<string, { at: number; result: NamecoinResolveOutcome }>();
+const MAX_NAME_CACHE_ENTRIES = 200;
+
+function shouldCacheNamecoin(result: NamecoinResolveOutcome): boolean {
+  return result.status === 'success'
+    || result.status === 'name-not-found'
+    || result.status === 'name-expired'
+    || result.status === 'no-nostr-field';
+}
+
+function cacheNamecoin(key: string, result: NamecoinResolveOutcome): void {
+  if (!shouldCacheNamecoin(result)) return;
+  const now = Date.now();
+  for (const [existingKey, entry] of cache) {
+    if (now - entry.at >= CACHE_TTL_MS) cache.delete(existingKey);
+  }
+  cache.set(key, { at: now, result });
+  while (cache.size > MAX_NAME_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 
 function normalize(identifier: string): string {
   return identifier.trim().toLowerCase().replace(/^nostr:/, '');
@@ -662,13 +766,20 @@ export async function resolveNamecoin(
 
   const cached = cache.get(key);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
+  if (cached) cache.delete(key);
 
-  let work = inflight.get(key);
-  if (!work) {
-    work = (async () => {
+  let entry = inflight.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const created: NamecoinInflightEntry = {
+      controller,
+      waiters: 0,
+      promise: Promise.resolve({ status: 'not-a-namecoin-identifier', identifier }),
+    };
+    created.promise = (async () => {
       try {
-        const result = await resolveNamecoinUncached(identifier);
-        cache.set(key, { at: Date.now(), result });
+        const result = await resolveNamecoinUncached(identifier, controller.signal);
+        if (!controller.signal.aborted) cacheNamecoin(key, result);
         return result;
       } catch (e) {
         return {
@@ -676,21 +787,38 @@ export async function resolveNamecoin(
           message: e instanceof Error ? e.message : 'lookup failed',
         };
       } finally {
-        inflight.delete(key);
+        if (inflight.get(key) === created) inflight.delete(key);
       }
     })();
-    inflight.set(key, work);
+    entry = created;
+    inflight.set(key, created);
   }
+  const activeEntry = entry;
+  activeEntry.waiters += 1;
 
-  if (!signal) return work;
   return new Promise((resolve) => {
-    const onAbort = () => {
-      resolve({ status: 'network-error', message: 'aborted' });
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    void work!.then((result) => {
-      signal.removeEventListener('abort', onAbort);
+    let settled = false;
+    const finish = (result: NamecoinResolveOutcome) => {
+      if (settled) return;
+      settled = true;
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+      signal?.removeEventListener('abort', onAbort);
       resolve(result);
-    });
+    };
+    const onAbort = () => {
+      if (activeEntry.waiters <= 1) {
+        activeEntry.controller.abort();
+        if (inflight.get(key) === activeEntry) inflight.delete(key);
+      }
+      finish({ status: 'network-error', message: 'aborted' });
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    void activeEntry.promise.then((result) => finish(result));
   });
 }
