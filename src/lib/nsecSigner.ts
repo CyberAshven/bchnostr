@@ -1,4 +1,5 @@
 import { nip19, getPublicKey, finalizeEvent, nip04, nip44 } from 'nostr-tools';
+import { schnorr } from '@noble/curves/secp256k1.js';
 import { encryptSecret, decryptSecret, isEncryptedValue } from './keyEncryption';
 
 const NSEC_STORAGE_KEY = 'bchnostr:nsec-key';
@@ -401,6 +402,10 @@ export function createNsecSigner(secretKey: Uint8Array) {
       const signed = finalizeEvent(eventWithPubkey, secretKey);
       return signed;
     },
+
+    // Raw BIP-340 Schnorr digest signing for OPTN / legacy Marmot 0xF2F1
+    // account identity proofs. Only raw-key signers expose this.
+    signSchnorrDigest: async (digest: Uint8Array) => schnorr.sign(digest, secretKey),
 
     nip04: {
       encrypt: async (recipientPubkey: string, plaintext: string) => {
