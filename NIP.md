@@ -2143,7 +2143,7 @@ client implements in this repository.
 | NIP-56 | Partial | Kind 1984 reports for operator moderation; community flags use the app's 7687 flags. |
 | NIP-57 | Partial | Kind 9735 receipts used for BCH tips/pledges; Lightning zaps are not offered. |
 | NIP-58 | Yes | Kind 8 / 30009 badge awards and definitions. |
-| NIP-59 | Yes | Gift wrap (kind 13 seal, 1059 wrap) for private messages and MLS welcomes. |
+| NIP-59 | Yes | Gift wrap (kind 13 seal, 1059 wrap) for private messages, MLS welcomes and private MLS group events. |
 | NIP-65 | Yes | Kind 10002 relay list read/write configuration. |
 | NIP-71 | Yes | Addressable video events (34235 / 34236). |
 | NIP-72 | Yes | Kind 34550 communities and kind 4550 approvals/removals. |
@@ -2157,6 +2157,6 @@ client implements in this repository.
 | NIP-98 | Yes | Kind 27235 HTTP auth for uploads. |
 | NIP-99 | Yes | Kind 30402 classified listings. |
 | NIP-B7 | Yes | Blossom uploads and blob URLs (BUD-02 kind 24242 auth). |
-| NIP-EE / Marmot | Partial | Open MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events and unsigned kind 9/15 payloads; see `src/lib/mls/engine.ts`. Private gift-wrapped groups, Paytaca kind 30078 envelope, 0xF2F1 identity proof and live client interoperability are pending. |
+| NIP-EE / Marmot | Partial | Open and private MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events for open groups, gift-wrapped kind 445 rumors to each member for private groups (capped at 8 members) and unsigned kind 9/15 payloads; see `src/lib/mls/engine.ts`. Paytaca kind 30078 envelope, 0xF2F1 account-identity proof and live client interoperability are pending. |
 
 Not implemented in this client: NIP-11 relay info UI, NIP-13 proof of work, NIP-14 subject, NIP-30 custom emoji, NIP-36 content warning, NIP-37 draft wraps, NIP-45 COUNT requests, NIP-47 Nostr Wallet Connect, NIP-49 `ncryptsec` export, NIP-60/61 Cashu, NIP-62 request to vanish, NIP-64 chess PGN events, NIP-67 EOSE hints, NIP-68 picture-first feeds, NIP-69 P2P order events, NIP-70 protected events, NIP-75 zap goals, NIP-77 negentropy, NIP-82 software applications, NIP-84 highlights, NIP-85 trusted assertions, NIP-87 Cashu/Fedimint discovery, NIP-A0 voice messages, NIP-A3 payto, NIP-A4 public messages, NIP-C0 code snippets, NIP-C7 chats and NIP-F4 podcasts.
