@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { type Event } from 'nostr-tools';
 import {
   Heart, MessageCircle, Repeat2, User, Play, Pause,
@@ -25,22 +25,6 @@ import {
   BOOST_MIN_BID_USD, BOOST_BID_PRESETS, usdToSats, satsToUsdStr,
   isBoostActive, parseBoostData, sortBoostsByBid, type BoostData,
 } from '../lib/boost';
-
-// ── On-screen debug console (Eruda) ────────────────────────────────
-// Loads when ?debug=true is in the URL. Useful for debugging on iPhone
-// without needing a Mac + Safari Web Inspector.
-// Usage: https://bchnostr.com/clips?debug=true
-let erudaLoaded = false;
-function loadEruda() {
-  if (erudaLoaded) return;
-  erudaLoaded = true;
-  const script = document.createElement('script');
-  script.src = 'https://cdn.jsdelivr.net/npm/eruda';
-  script.onload = () => {
-    (window as any).eruda?.init();
-  };
-  document.head.appendChild(script);
-}
 
 // ── Video-optimized relays ──────────────────────────────────────────
 const VIDEO_RELAYS = [
@@ -365,7 +349,7 @@ function getPlaybackUrl(videoUrl: string): { playUrl: string; thumbUrl?: string 
 // <video src="…m3u8"> there fails with MEDIA_ERR_SRC_NOT_SUPPORTED (code 4),
 // which surfaced as "This video format isn't supported" on a lot of clips.
 // For those browsers we attach hls.js (the same engine BCH Live uses), lazily
-// loaded from esm.sh only when an HLS clip is actually encountered.
+// loaded from the bundled package only when an HLS clip is actually encountered.
 
 function isHlsUrl(url: string): boolean {
   return /\.m3u8(\?|$)/i.test(url);
@@ -385,7 +369,7 @@ function canPlayHlsNatively(): boolean {
 let hlsModulePromise: Promise<unknown> | null = null;
 function loadHlsClass(): Promise<unknown> {
   if (!hlsModulePromise) {
-    hlsModulePromise = import(/* @vite-ignore */ 'https://esm.sh/hls.js@1.5.17?target=esnext')
+    hlsModulePromise = import('hls.js')
       .then(m => (m as { default: unknown }).default)
       .catch((err) => { hlsModulePromise = null; throw err; });
   }
@@ -471,17 +455,11 @@ function extractClipFromEvent(event: Event): Clip | null {
 
 export default function CashClipsPage() {
   const { user } = useAppContext();
-  const [searchParams] = useSearchParams();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [muted, setMuted] = useState(true);
   const [showUpload, setShowUpload] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollingRef = useRef(false);
-
-  // Load on-screen debug console when ?debug=true
-  useEffect(() => {
-    if (searchParams.get('debug') === 'true') loadEruda();
-  }, [searchParams]);
 
   const [cachedEvents] = useState(() => getCachedClipEvents());
 

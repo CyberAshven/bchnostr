@@ -599,12 +599,6 @@ function JoinSection({
           <BadgeCheck className="w-4 h-4 shrink-0" />
           {eligibility.reason}
         </div>
-        <a
-          href="/settings?tab=verification"
-          className="block text-center text-xs text-primary hover:underline"
-        >
-          Get verified →
-        </a>
       </div>
     );
   }

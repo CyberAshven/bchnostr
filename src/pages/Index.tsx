@@ -13,7 +13,6 @@ import { BOOST_KIND, BOOST_TAG, BOOST_SLOT_POSITIONS, BOOST_MAX_VISIBLE, isBoost
 import { CAMPAIGN_KIND, CAMPAIGN_TAG, type CampaignData } from '../lib/crowdfund';
 import { calculateTrendingScore, getTrendingReasonLabel, getTrendingReasonEmoji, type TrendingScore } from '../lib/trending';
 import { useBCHPrice, getBCHPrice } from '../hooks/useBCHPrice';
-import { useNip05Verified } from '../hooks/useNip05Verified';
 import { isVerifiedPubkeyCached, triggerVerificationForPubkeys } from '../lib/nip05verify';
 import { saveVisibleCount, getSavedVisibleCount, saveFeedType, getSavedFeedType } from '../App';
 import Composer from '../components/Composer';
@@ -611,43 +610,6 @@ const HeroSplash = React.memo(function HeroSplash({ onLogin, userCount }: { onLo
     </div>
   );
 });
-
-const VERIFIED_DISMISSED_KEY = 'bchnostr:verified-banner-dismissed';
-
-/** Slim CTA to get verified — only shown for logged-in users without @bchnostr.com NIP-05 */
-function GetVerifiedBanner({ pubkey }: { pubkey: string }) {
-  const { profile } = useNostrProfile(pubkey);
-  const nip05 = typeof profile?.nip05 === 'string' ? profile.nip05 : '';
-  const isVerified = useNip05Verified(nip05, pubkey);
-  const [dismissed, setDismissed] = React.useState(() => {
-    try { return localStorage.getItem(VERIFIED_DISMISSED_KEY) === '1'; } catch { return false; }
-  });
-
-  // Don't render if actually verified (server-confirmed) or dismissed
-  if (dismissed || isVerified) return null;
-
-  return (
-    <div className="mx-3 mb-2 flex items-center gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-2.5" style={{ minHeight: 52 }}>
-      <BadgeCheck className="w-5 h-5 text-emerald-500 shrink-0" />
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-semibold">Get verified on BCH Nostr</p>
-        <p className="text-xs text-muted-foreground">Claim <strong>yourname@bchnostr.com</strong> — just $1 in BCH</p>
-      </div>
-      <Link
-        to="/settings?tab=profile"
-        className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-500 text-white text-xs font-bold hover:bg-emerald-600 transition-colors"
-      >
-        Get verified
-      </Link>
-      <button
-        onClick={() => { try { localStorage.setItem(VERIFIED_DISMISSED_KEY, '1'); } catch {} setDismissed(true); }}
-        className="text-muted-foreground hover:text-foreground shrink-0 p-0.5"
-      >
-        <X className="w-3.5 h-3.5" />
-      </button>
-    </div>
-  );
-}
 
 /** Live countdown showing time remaining on a boost.
  *  Uses a self-contained ref + DOM update to avoid triggering parent re-renders
@@ -1842,9 +1804,6 @@ export default function Index() {
         {/* BCH Radio Discovery Card */}
         <RadioDiscoveryCard />
 
-        {/* Get Verified CTA — only for logged-in users without @bchnostr.com */}
-        {user && <GetVerifiedBanner pubkey={user.pubkey} />}
-
         {/* Who to Follow — shown when user has few follows */}
         <WhoToFollowWidget myPubkey={user?.pubkey} follows={follows} communityEvents={communityEvents ?? []} />
       </div>
@@ -1908,7 +1867,7 @@ export default function Index() {
               : feedType === 'trending'
                 ? 'Nothing trending right now.'
                 : feedType === 'verified'
-                  ? 'No verified posts yet. Get verified to appear here!'
+                  ? 'No verified posts yet.'
                   : 'No posts yet. Be the first to post!'}
           </p>
           {feedType === 'following' ? (
@@ -1951,15 +1910,9 @@ export default function Index() {
               </div>
               <p className="text-base font-bold mb-1">Verified Feed</p>
               <p className="text-xs text-muted-foreground mb-4 leading-relaxed">
-                This feed only shows posts from users who've verified their identity with a <strong>$1 BCH</strong> payment. Get verified to appear here and enjoy a spam-free experience.
+                This feed shows posts from users confirmed in the @bchnostr.com directory.
               </p>
               <div className="flex items-center justify-center gap-3">
-                <Link
-                  to="/settings?tab=profile"
-                  className="px-4 py-2 rounded-lg bg-emerald-500 text-white text-sm font-medium hover:bg-emerald-600 transition-colors"
-                >
-                  Get Verified
-                </Link>
                 <button
                   onClick={() => setFeedType('community')}
                   className="px-4 py-2 rounded-lg border border-border text-sm font-medium hover:bg-muted transition-colors"

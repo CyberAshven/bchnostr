@@ -10,8 +10,8 @@
 // and computes a trade route + its satoshi cost. It NEVER accesses the
 // user's wallet, keys, or UTXOs, NEVER signs, and NEVER broadcasts. Building
 // and signing the actual transaction is Phase 2/3 and lives elsewhere. The
-// Cauldron libraries are loaded lazily from esm.sh (same mechanism as
-// mainnet-js) so they add nothing to the initial bundle.
+// Cauldron libraries are bundled from the lockfile and loaded lazily so they
+// add nothing to the initial bundle.
 //
 // Verified feasible in the Phase 0 spike:
 //   constructTradeBestRateForTargetDemand(supply, demand, amount, pools, txfee_per_byte)
@@ -22,18 +22,14 @@ import { fetchPoolsForToken, type CauldronPool } from './cauldron';
 
 const SATS_PER_BCH = 1e8;
 
-// esm.sh — pinned, target=esnext (matches the app's mainnet-js loader).
-const LIBAUTH_URL = 'https://esm.sh/@bitauth/libauth@3.1.0-next.3?target=esnext';
-const CASHLAB_CAULDRON_URL = 'https://esm.sh/@cashlab/cauldron@1.0.3?target=esnext';
-
-// Lazy singletons so the libs load once, on first quote.
+// Lazy singletons so the bundled libs load once, on first quote.
 let _libauth: any = null;
 let _cauldron: any = null;
 let _exlab: any = null;
 
 async function loadExchangeLab(): Promise<{ la: any; exlab: any }> {
-  if (!_libauth) _libauth = await import(/* @vite-ignore */ LIBAUTH_URL);
-  if (!_cauldron) _cauldron = await import(/* @vite-ignore */ CASHLAB_CAULDRON_URL);
+  if (!_libauth) _libauth = await import('@bitauth/libauth');
+  if (!_cauldron) _cauldron = await import('@cashlab/cauldron');
   if (!_exlab) {
     const ExchangeLab = _cauldron.cauldron?.ExchangeLab || _cauldron.ExchangeLab;
     if (typeof ExchangeLab !== 'function') throw new Error('cashlab ExchangeLab unavailable');

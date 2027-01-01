@@ -340,10 +340,7 @@ async function ensureMainnet(): Promise<any> {
   if (_mainnetModule) return _mainnetModule;
   if (_loadPromise) { await _loadPromise; return _mainnetModule; }
   _loadPromise = (async () => {
-    _mainnetModule = await import(
-      /* @vite-ignore */
-      'https://esm.sh/mainnet-js@4.0.0-next.4?target=esnext'
-    );
+    _mainnetModule = await import('mainnet-js');
   })();
   await _loadPromise;
   return _mainnetModule;
