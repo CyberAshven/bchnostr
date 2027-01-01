@@ -2122,7 +2122,7 @@ client implements in this repository.
 | NIP-07 | Yes | `window.nostr` signer interface for nsec, extensions and business identities. |
 | NIP-09 | Yes | Kind 5 deletion requests. |
 | NIP-10 | Yes | Reply/root `e` tags and thread views. |
-| NIP-17 | Partial | Gift-wrap helpers and BCH Missions trade chat use kind 14 rumors over NIP-59, but the Messages page still sends and reads legacy kind 4; 1:1 NIP-17 sends/reads and kind 10050 DM relay lists are pending. |
+| NIP-17 | Partial | Gift-wrap helpers exist, but production only wraps MLS welcomes (rumor kind 444); the Messages page still sends and reads legacy kind 4. NIP-17 kind 14 1:1 sends/reads and kind 10050 DM relay lists are pending. |
 | NIP-18 | Yes | Kind 6 / 16 reposts. |
 | NIP-19 | Yes | `npub`, `nsec`, `note`, `nevent`, `nprofile`, `naddr` and cashaddr handling through nostr-tools. |
 | NIP-21 | Yes | `nostr:` URI references in note content. |
