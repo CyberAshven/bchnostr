@@ -1924,6 +1924,18 @@ async function joinMlsGroupFromWelcomeDetailed(
     }
   }
   if (!state) throw new Error('Welcome does not match any stored key package');
+  // A Welcome can add any peer leaf; check all present account-identity proofs
+  // before persisting the joined state (absent proofs stay accepted for Paytaca).
+  for (const leaf of getGroupMembers(state)) {
+    try {
+      verifyPeerLeafAccountIdentityProof(leaf, CIPHERSUITE_NUMBER);
+    } catch (e) {
+      throw new Error(
+        `Welcome contains an invalid peer account identity proof: ${e instanceof Error ? e.message : String(e)}`,
+        { cause: e },
+      );
+    }
+  }
   const mlsGroupIdHex = bytesToHex(state.groupContext.groupId);
   const existing = loadIndexSync(pubkey).find((r) => r.mlsGroupIdHex === mlsGroupIdHex);
   if (existing) {

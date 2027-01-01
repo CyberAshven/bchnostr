@@ -8,6 +8,7 @@ import {
   encode,
   generateKeyPackageWithKey,
   joinGroup,
+  makeCustomExtension,
   mlsMessageDecoder,
   mlsMessageEncoder,
   privateKeyPackageEncoder,
@@ -442,6 +443,51 @@ describe('Paytaca legacy welcome replay and application plaintext', () => {
     expect(result.joined?.paytacaDual).toBe(true);
     expect(result.joined?.preferNip44Exporter).toBe(true);
     expect(result.joined?.roomId).toBe('legacy-room');
+  });
+
+  it('rejects a Welcome whose peer leaf carries an invalid 0xF2F1 proof', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const ownerPk = 'aa'.repeat(32);
+    const ownerKp = await generateMlsKeyPackage(ownerPk);
+    const ownerState = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(0x74),
+      keyPackage: ownerKp.publicPackage,
+      privateKeyPackage: ownerKp.privatePackage,
+    });
+    const badPk = 'bb'.repeat(32);
+    const sigPrivateKey = new Uint8Array(32).fill(0x55);
+    const proofData = hexToBytes(fixture.optn.proof.extension_data_hex);
+    const badProof = new Uint8Array(proofData);
+    badProof[badProof.length - 1] ^= 0xff;
+    const badKp = await generateKeyPackageWithKey({
+      credential: {
+        credentialType: defaultCredentialTypes.basic,
+        identity: hexToBytes(badPk),
+      },
+      capabilities: {
+        versions: [protocolVersions.mls10],
+        ciphersuites: [1],
+        extensions: [0xf2ee, ACCOUNT_IDENTITY_PROOF_EXT],
+        proposals: [2, 8, 10],
+        credentials: [defaultCredentialTypes.basic],
+      },
+      lifetime: defaultLifetime(),
+      extensions: [],
+      leafNodeExtensions: [
+        makeCustomExtension({ extensionType: ACCOUNT_IDENTITY_PROOF_EXT, extensionData: badProof }),
+      ],
+      signatureKeyPair: { signKey: sigPrivateKey, publicKey: ed25519.getPublicKey(sigPrivateKey) },
+      cipherSuite: impl,
+    });
+    const withBadPeer = await commitAddMember(ownerState, badKp.publicPackage);
+    const goodPk = 'cc'.repeat(32);
+    const goodKp = await generateMlsKeyPackage(goodPk);
+    persistKeyPackage(goodPk, goodKp);
+    const second = await commitAddMember(withBadPeer.newState, goodKp.publicPackage);
+    await expect(
+      joinMlsGroupFromWelcome(goodPk, encodeMlsBytes(second.welcome!)),
+    ).rejects.toThrow(/identity proof/i);
   });
 
   it('sends raw text for Paytaca groups and JSON kind 9 for native groups', async () => {
