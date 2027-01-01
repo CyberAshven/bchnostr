@@ -86,11 +86,17 @@ export function decodeNostrGroupData(bytes: Uint8Array): NostrGroupData | null {
     const adminPubKeys: string[] = [];
     for (let n = 0; n < adminN; n++) {
       const id = takeOpaque();
-      adminPubKeys.push(
-        Array.from(id)
-          .map((b) => b.toString(16).padStart(2, '0'))
-          .join('')
-      );
+      // OPTN writes 32 raw bytes; Paytaca writes the 64-char hex text.
+      if (id.length === 32) {
+        adminPubKeys.push(
+          Array.from(id)
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('')
+        );
+      } else {
+        const text = utf8.decode(id);
+        if (/^[0-9a-f]{64}$/i.test(text)) adminPubKeys.push(text.toLowerCase());
+      }
     }
     const relayN = takeU16();
     const relays: string[] = [];

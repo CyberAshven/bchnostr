@@ -114,6 +114,16 @@ Because kind 30078 is addressable and user-owned, **all queries for these
 events filter by `authors`**. A `d` tag on its own is not a trust boundary —
 anyone can publish an event with any `d` tag.
 
+Paytaca legacy MLS compatibility also uses kind `30078`: inner kinds
+`30117` (application), `30118` (commit) and `30119` (welcome) inside
+`{ name, data: { mlsKind, mlsMessage } }` with `d = paytaca:mls-...`, and the
+key package at `d = paytaca:mls-key-package` (Paytaca's older `paytaca:mls-kp`
+spelling is also read). This is best effort only. NIP-78 was updated on
+2026-09-03 to say 30078 is not a generic interchange format and that relays
+SHOULD require NIP-42 AUTH and serve these events only to the author. Native
+chat and MLS use dedicated kinds (`14`/`1059`, `443`/`30443`, `444`, `445`
+and `10050`) and never depend on kind `30078`.
+
 ### Creator goal pledges
 
 A pledge toward a creator goal is a kind `9735` receipt tagged
@@ -2148,7 +2158,7 @@ client implements in this repository.
 | NIP-71 | Yes | Addressable video events (34235 / 34236). |
 | NIP-72 | Yes | Kind 34550 communities and kind 4550 approvals/removals. |
 | NIP-73 | Yes | External content ids for podcasts, videos and merchant campaigns. |
-| NIP-78 | Yes | Kind 30078 application data (feature keys listed above). |
+| NIP-78 | Yes | Kind 30078 application data (feature keys listed above), plus the best-effort legacy Paytaca MLS envelope and `paytaca:mls-key-package` lookup. Relays following the 2026-09 NIP-78 AUTH rule may serve 30078 only to the author; native chat and MLS use dedicated kinds. |
 | NIP-88 | Yes | Polls (1068) and votes (1018). |
 | NIP-89 | Yes | `client` tag on authored content events. |
 | NIP-92 | Yes | `imeta` media attachments. |
@@ -2157,6 +2167,6 @@ client implements in this repository.
 | NIP-98 | Yes | Kind 27235 HTTP auth for uploads. |
 | NIP-99 | Yes | Kind 30402 classified listings. |
 | NIP-B7 | Yes | Blossom uploads and blob URLs (BUD-02 kind 24242 auth). |
-| NIP-EE / Marmot | Partial | Open and private MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events for open groups, gift-wrapped kind 445 rumors to each member for private groups (capped at 8 members) and unsigned kind 9/15 payloads; see `src/lib/mls/engine.ts`. Paytaca kind 30078 envelope, 0xF2F1 account-identity proof and live client interoperability are pending. |
+| NIP-EE / Marmot | Yes | Open and private MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events for open groups, gift-wrapped kind 445 rumors to each member for private groups (capped at 8 members), unsigned kind 9/15 payloads with NIP-01 ids, OPTN 0xF2F1 account-identity proof generation (raw-key signers) and peer verification, current Paytaca NIP-44 exporter kind 445 and Paytaca text credentials, plus the legacy Paytaca kind 30078 envelope (30117/30118/30119) and `paytaca:mls-key-package` lookup as best effort (`src/lib/mls/engine.ts`, `identityProof.ts`). Interop vectors and local relay tests with OPTN and Paytaca code pass. NIP-EE is now marked unrecommended in favor of the adopted Marmot profile; Marmot v2 proof 0x8009 and 442 PQ welcomes are not implemented yet. |
 
 Not implemented in this client: NIP-11 relay info UI, NIP-13 proof of work, NIP-14 subject, NIP-30 custom emoji, NIP-36 content warning, NIP-37 draft wraps, NIP-45 COUNT requests, NIP-47 Nostr Wallet Connect, NIP-49 `ncryptsec` export, NIP-60/61 Cashu, NIP-62 request to vanish, NIP-64 chess PGN events, NIP-67 EOSE hints, NIP-68 picture-first feeds, NIP-69 P2P order events, NIP-70 protected events, NIP-75 zap goals, NIP-77 negentropy, NIP-82 software applications, NIP-84 highlights, NIP-85 trusted assertions, NIP-87 Cashu/Fedimint discovery, NIP-A0 voice messages, NIP-A3 payto, NIP-A4 public messages, NIP-C0 code snippets, NIP-C7 chats and NIP-F4 podcasts.

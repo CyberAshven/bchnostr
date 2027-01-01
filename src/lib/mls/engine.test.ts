@@ -360,7 +360,7 @@ describe('MLS Marmot engine', () => {
     const processed = await processMessage({
       context: mlsContext(impl),
       state: bState,
-      message: mlsMsg!,
+      message: mlsMsg! as unknown as Parameters<typeof processMessage>[0]['message'],
       callback: acceptAll,
     });
     expect(processed.kind).toBe('applicationMessage');
