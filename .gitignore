@@ -33,3 +33,6 @@ yarn.lock
 .env
 .env.*
 !.env.example
+
+# Rust build output
+rust/**/target/
