@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   buildNameIndexScript,
   describeNamecoinIdentifier,
@@ -8,6 +8,7 @@ import {
   parseNamecoinIdentifier,
   parseNameFromTx,
   parseNameScript,
+  resolveNamecoin,
 } from './namecoin';
 
 const PUBKEY = '43185edecb675892824b1a37a57f3e407fbde2eda7201a3829b8cf4ba7c5b4f0';
@@ -188,5 +189,53 @@ describe('Namecoin value to nostr identity', () => {
     expect(extractNostrIdentity({ ip: '127.0.0.1' }, parsed)).toBeNull();
     expect(extractNostrIdentity({ nostr: 'not-a-key' }, parsed)).toBeNull();
     expect(extractNostrIdentity(null, parsed)).toBeNull();
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('Namecoin lookup cancellation', () => {
+  it('aborts an in-flight ElectrumX call promptly', async () => {
+    let sent = 0;
+    let closed = 0;
+    class FakeWebSocket {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 0;
+      onopen: ((event: unknown) => void) | null = null;
+      onclose: ((event: unknown) => void) | null = null;
+      onerror: ((event: unknown) => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      constructor(public url: string) {
+        setTimeout(() => {
+          this.readyState = FakeWebSocket.OPEN;
+          this.onopen?.({});
+        }, 0);
+      }
+      send() {
+        sent += 1;
+        // Never answer so only abort or the read timeout can settle the call.
+      }
+      close() {
+        closed += 1;
+        this.readyState = FakeWebSocket.CLOSED;
+        this.onclose?.({});
+      }
+    }
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const controller = new AbortController();
+    const started = Date.now();
+    const pending = resolveNamecoin('id/alice', controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort();
+    await expect(pending).resolves.toEqual({
+      status: 'network-error',
+      message: 'aborted',
+    });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(sent).toBe(1);
+    expect(closed).toBeGreaterThan(0);
   });
 });

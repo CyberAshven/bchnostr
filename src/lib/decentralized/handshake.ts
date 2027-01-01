@@ -447,24 +447,28 @@ async function resolveOnNetwork(
   for (const candidate of candidates) {
     if (candidate.allowWildroot) {
       const nostrName = `_nostr.${candidate.lookupName}`;
-      const nostrAnswer = await queryTxtWithFallback(nostrName, signal);
-      if (nostrAnswer.rcode === 0) sawExistingName = true;
-      if (nostrAnswer.txt.length > 0) {
-        const wildrootText = nostrAnswer.txt.join(' ');
-        if (!/^ENS\d+/i.test(wildrootText.trim())) {
-          const record = parseWildrootNostrRecord(nostrAnswer.txt);
-          if (typeof record === 'string') {
-            if (!malformed) malformed = record;
-          } else {
-            return {
-              status: 'success',
-              ...meta,
-              pubkey: record.pubkey,
-              relays: record.relays,
-              name: parsed.displayName,
-              localPart: parsed.localPart,
-              displayName: parsed.displayName,
-            };
+      // A 247+ char name cannot carry the _nostr prefix in a DNS name; skip
+      // that record and still try the root TXT record below.
+      if (nostrName.length <= MAX_DNS_NAME_BYTES - 2) {
+        const nostrAnswer = await queryTxtWithFallback(nostrName, signal);
+        if (nostrAnswer.rcode === 0) sawExistingName = true;
+        if (nostrAnswer.txt.length > 0) {
+          const wildrootText = nostrAnswer.txt.join(' ');
+          if (!/^ENS\d+/i.test(wildrootText.trim())) {
+            const record = parseWildrootNostrRecord(nostrAnswer.txt);
+            if (typeof record === 'string') {
+              if (!malformed) malformed = record;
+            } else {
+              return {
+                status: 'success',
+                ...meta,
+                pubkey: record.pubkey,
+                relays: record.relays,
+                name: parsed.displayName,
+                localPart: parsed.localPart,
+                displayName: parsed.displayName,
+              };
+            }
           }
         }
       }

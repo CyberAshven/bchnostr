@@ -142,4 +142,46 @@ describe('unified decentralized name detection', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(calls).toBe(1);
   });
+  it('starts fresh work after an aborted lookup released the inflight entry', async () => {
+    let calls = 0;
+    const node = namehash('retry.eth');
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const error = new Error('aborted');
+            error.name = 'AbortError';
+            reject(error);
+          }, { once: true });
+        });
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        params: [{ to: string; data: string }, string];
+      };
+      const { to, data } = body.params[0];
+      let result = '0x';
+      if (to === ENS_REGISTRY && data === encodeResolverCall(node)) {
+        result = `0x${RESOLVER.slice(2).padStart(64, '0')}`;
+      } else if (to === RESOLVER && data === encodeTextCall(node, 'nostr')) {
+        result = abiString(PUBKEY);
+      }
+      const bytes = new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      } as unknown as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const first = resolveDecentralizedName('retry.eth', controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort();
+    await expect(first).resolves.toMatchObject({ status: 'network-error', message: 'aborted' });
+    const second = await resolveDecentralizedName('retry.eth');
+    expect(second).toMatchObject({ status: 'success', pubkey: PUBKEY });
+    expect(calls).toBeGreaterThan(1);
+  });
 });

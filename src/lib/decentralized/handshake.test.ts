@@ -184,6 +184,20 @@ describe('Handshake resolver over Handshake DoH', () => {
     expect(out).toMatchObject({ status: 'success', pubkey: PUBKEY, relays: [] });
   });
 
+  it('skips the _nostr lookup for a long name and still resolves its root TXT', async () => {
+    const longName = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(59)}`;
+    expect(longName).toHaveLength(251);
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', mockDoh((name) => {
+      asked.push(name);
+      if (name === longName) return dnsResponse(name, [`nostr:${NPUB}`]);
+      return dnsResponse(name, [], 3);
+    }));
+    const out = await resolveHandshake(`${longName}/`);
+    expect(out).toMatchObject({ status: 'success', pubkey: PUBKEY });
+    expect(asked).toEqual([longName]);
+  });
+
   it('resolves a named root TXT entry at the Handshake apex', async () => {
     const asked: string[] = [];
     vi.stubGlobal('fetch', mockDoh((name) => {

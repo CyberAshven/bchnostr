@@ -494,23 +494,57 @@ class ElectrumSocket {
     });
   }
 
-  call(method: string, params: unknown[], timeoutMs = READ_TIMEOUT_MS): Promise<unknown> {
+  call(
+    method: string,
+    params: unknown[],
+    timeoutMs = READ_TIMEOUT_MS,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(codedError('ABORTED', 'aborted'));
+        return;
+      }
       if (this.ws.readyState !== WebSocket.OPEN) {
         reject(new Error('not connected'));
         return;
       }
       const id = this.nextId++;
-      const timer = setTimeout(() => {
-        if (this.pending.delete(id)) reject(new Error(`timeout ${method}`));
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const settleResolve = (value: unknown) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        resolve(value);
+      };
+      const settleReject = (err: Error) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject(err);
+      };
+      const onAbort = () => {
+        if (done) return;
+        this.pending.delete(id);
+        settleReject(codedError('ABORTED', 'aborted'));
+      };
+      timer = setTimeout(() => {
+        if (done) return;
+        this.pending.delete(id);
+        settleReject(new Error(`timeout ${method}`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve: settleResolve, reject: settleReject, timer });
+      signal?.addEventListener('abort', onAbort, { once: true });
       try {
         this.ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
       } catch (e) {
-        clearTimeout(timer);
         this.pending.delete(id);
-        reject(e instanceof Error ? e : new Error('send failed'));
+        settleReject(e instanceof Error ? e : new Error('send failed'));
       }
     });
   }
@@ -543,11 +577,11 @@ async function nameShowOnServer(
     throw codedError('ABORTED', 'aborted');
   }
   try {
-    await socket.call('server.version', ['bchnostr-nmc/0.2', '1.4']);
+    await socket.call('server.version', ['bchnostr-nmc/0.2', '1.4'], READ_TIMEOUT_MS, signal);
     const script = buildNameIndexScript(identifier);
     const scriptHash = await electrumScriptHash(script);
 
-    const history = await socket.call('blockchain.scripthash.get_history', [scriptHash]);
+    const history = await socket.call('blockchain.scripthash.get_history', [scriptHash], READ_TIMEOUT_MS, signal);
     if (!Array.isArray(history) || history.length === 0) {
       throw codedError('NAME_NOT_FOUND', 'NAME_NOT_FOUND');
     }
@@ -558,7 +592,7 @@ async function nameShowOnServer(
     const txHash = latest.tx_hash;
     const height = typeof latest.height === 'number' ? latest.height : 0;
 
-    const head = await socket.call('blockchain.headers.subscribe', []);
+    const head = await socket.call('blockchain.headers.subscribe', [], READ_TIMEOUT_MS, signal);
     const currentHeight = isJsonObject(head) && typeof head.height === 'number'
       ? head.height
       : undefined;
@@ -567,7 +601,7 @@ async function nameShowOnServer(
       throw codedError('NAME_EXPIRED', 'NAME_EXPIRED');
     }
 
-    const tx = await socket.call('blockchain.transaction.get', [txHash, true]);
+    const tx = await socket.call('blockchain.transaction.get', [txHash, true], READ_TIMEOUT_MS, signal);
     const parsed = parseNameFromTx(identifier, tx);
     if (!parsed) {
       throw codedError('NAME_NOT_FOUND', 'NAME_NOT_FOUND');
@@ -602,6 +636,7 @@ async function nameShowWithFallback(
       lastError = e instanceof Error ? e : new Error(String(e));
     }
   }
+  if (signal?.aborted) throw codedError('ABORTED', 'aborted');
   if (sawNotFound) throw codedError('NAME_NOT_FOUND', 'NAME_NOT_FOUND');
   throw codedError(
     'SERVERS_UNREACHABLE',
@@ -635,6 +670,7 @@ async function resolveNamecoinUncached(
     const message = e instanceof Error ? e.message : 'lookup failed';
     return { status: 'servers-unreachable', message };
   }
+  if (signal?.aborted) return { status: 'network-error', message: 'aborted' };
 
   let valueJson: unknown;
   try {
@@ -680,6 +716,28 @@ async function resolveNamecoinUncached(
 
 const inflight = new Map<string, Promise<NamecoinResolveOutcome>>();
 const cache = new Map<string, { at: number; result: NamecoinResolveOutcome }>();
+const MAX_NAME_CACHE_ENTRIES = 200;
+
+function shouldCacheNamecoin(result: NamecoinResolveOutcome): boolean {
+  return result.status === 'success'
+    || result.status === 'name-not-found'
+    || result.status === 'name-expired'
+    || result.status === 'no-nostr-field';
+}
+
+function cacheNamecoin(key: string, result: NamecoinResolveOutcome): void {
+  if (!shouldCacheNamecoin(result)) return;
+  const now = Date.now();
+  for (const [existingKey, entry] of cache) {
+    if (now - entry.at >= CACHE_TTL_MS) cache.delete(existingKey);
+  }
+  cache.set(key, { at: now, result });
+  while (cache.size > MAX_NAME_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 
 function normalize(identifier: string): string {
   return identifier.trim().toLowerCase().replace(/^nostr:/, '');
@@ -703,15 +761,14 @@ export async function resolveNamecoin(
 
   const cached = cache.get(key);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
+  if (cached) cache.delete(key);
 
   let work = inflight.get(key);
   if (!work) {
     work = (async () => {
       try {
         const result = await resolveNamecoinUncached(identifier, signal);
-        if (!(result.status === 'network-error' && result.message === 'aborted')) {
-          cache.set(key, { at: Date.now(), result });
-        }
+        if (!signal?.aborted) cacheNamecoin(key, result);
         return result;
       } catch (e) {
         return {

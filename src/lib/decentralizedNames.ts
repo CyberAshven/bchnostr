@@ -209,7 +209,7 @@ function runWork(
       };
     } finally {
       clearTimeout(timer);
-      inflight.delete(key);
+      if (inflight.get(key)?.controller === controller) inflight.delete(key);
     }
   })();
 }
@@ -257,7 +257,10 @@ export async function resolveDecentralizedName(
       resolve(result);
     };
     const onAbort = () => {
-      if (activeEntry.waiters <= 1) activeEntry.controller.abort();
+      if (activeEntry.waiters <= 1) {
+        activeEntry.controller.abort();
+        if (inflight.get(key) === activeEntry) inflight.delete(key);
+      }
       finish({ status: 'network-error', ...providerMeta(provider), message: 'aborted' });
     };
     if (signal) {
