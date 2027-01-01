@@ -350,6 +350,9 @@ export default function MessagesPage() {
           <p className="text-xs text-muted-foreground flex items-center gap-1">
             <Lock className="w-3 h-3" /> End-to-end encrypted
           </p>
+          <Link to="/groups" className="text-[11px] text-primary hover:underline mt-1 inline-flex items-center gap-1">
+            <Shield className="w-3 h-3" /> MLS groups
+          </Link>
 
           {/* Primary / Requests tabs */}
           <div className="flex gap-1 mt-2.5 bg-muted/60 rounded-lg p-0.5">

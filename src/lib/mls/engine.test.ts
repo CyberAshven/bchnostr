@@ -1,0 +1,137 @@
+import { describe, it, expect } from 'vitest';
+import {
+  acceptAll,
+  createGroup,
+  joinGroup,
+  makeCustomExtension,
+  processMessage,
+  wireformats,
+} from 'ts-mls';
+import {
+  buildKind445,
+  commitAddMember,
+  decryptKind445Content,
+  encodeMlsBytes,
+  decodeMlsBytes,
+  encryptMlsMessage,
+  ensureMlsCrypto,
+  generateMlsKeyPackage,
+  innerKind9,
+  mlsContext,
+  parseApplicationPayload,
+} from './engine';
+import { decodeNostrGroupData, encodeNostrGroupData, MARMOT_GROUP_DATA_EXT } from './groupData';
+
+const A = 'a'.repeat(64);
+const B = 'b'.repeat(64);
+const RELAYS = ['wss://relay.example'];
+
+describe('MLS Marmot engine', () => {
+  it('encodes and decodes 0xF2EE group data', () => {
+    const data = encodeNostrGroupData({
+      nostrGroupId: new Uint8Array(32).fill(7),
+      name: 'crew',
+      description: 'test group',
+      adminPubKeys: [A],
+      relays: RELAYS,
+    });
+    expect(data[1]).toBe(2);
+    const decoded = decodeNostrGroupData(data);
+    expect(decoded?.name).toBe('crew');
+    expect(decoded?.adminPubKeys).toEqual([A]);
+    expect(decoded?.relays).toEqual(RELAYS);
+  });
+
+  it('adds a member, joins by welcome and decrypts a kind 9 message', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const aKp = await generateMlsKeyPackage(A);
+    const bKp = await generateMlsKeyPackage(B);
+    const groupId = new Uint8Array(32).fill(4);
+    const nostrGroupId = new Uint8Array(32).fill(9);
+    const state = await createGroup({
+      context: mlsContext(impl),
+      groupId,
+      keyPackage: aKp.publicPackage,
+      privateKeyPackage: aKp.privatePackage,
+      extensions: [
+        makeCustomExtension({
+          extensionType: MARMOT_GROUP_DATA_EXT,
+          extensionData: encodeNostrGroupData({
+            nostrGroupId,
+            name: 'crew',
+            description: '',
+            adminPubKeys: [A],
+            relays: RELAYS,
+          }),
+        }),
+      ],
+    });
+    const step = await commitAddMember(state, bKp.publicPackage);
+    expect(step.welcome).toBeDefined();
+    const bState = await joinGroup({
+      context: mlsContext(impl),
+      welcome: step.welcome!.welcome,
+      keyPackage: bKp.publicPackage,
+      privateKeys: bKp.privatePackage,
+    });
+    const decryptedWelcome = decodeMlsBytes(encodeMlsBytes(step.welcome!));
+    expect(decryptedWelcome?.wireformat).toBe(wireformats.mls_welcome);
+    const payload = JSON.stringify(innerKind9(A, 'gm MLS'));
+    const sent = await encryptMlsMessage(step.newState, payload);
+    const event = await buildKind445(sent.newState, sent.message, '09'.repeat(32));
+    expect(event.kind).toBe(445);
+    expect(event.pubkey).not.toBe(A);
+    expect(JSON.stringify(event)).not.toContain('gm MLS');
+    expect(JSON.stringify(event)).not.toContain('44'.repeat(32));
+    const decrypted = await decryptKind445Content(step.newState, event.content);
+    expect(decrypted).not.toBeNull();
+    if (
+      !decrypted ||
+      (decrypted.wireformat !== wireformats.mls_private_message &&
+        decrypted.wireformat !== wireformats.mls_public_message)
+    ) {
+      throw new Error('expected a framed MLS application message');
+    }
+    const processed = await processMessage({
+      context: mlsContext(impl),
+      state: bState,
+      message: decrypted,
+      callback: acceptAll,
+    });
+    expect(processed.kind).toBe('applicationMessage');
+    if (processed.kind === 'applicationMessage') {
+      const parsed = parseApplicationPayload(processed.message);
+      expect(parsed.text).toBe('gm MLS');
+      expect(parsed.from).toBe(A);
+    }
+  });
+
+  it('decrypts a commit with the previous epoch group-event key', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const aKp = await generateMlsKeyPackage(A);
+    const bKp = await generateMlsKeyPackage(B);
+    const state = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(1),
+      keyPackage: aKp.publicPackage,
+      privateKeyPackage: aKp.privatePackage,
+    });
+    const step = await commitAddMember(state, bKp.publicPackage);
+    const commitEvent = await buildKind445(state, step.commit, 'aa'.repeat(32));
+    const decoded = await decryptKind445Content(state, commitEvent.content);
+    expect(decoded).not.toBeNull();
+    if (
+      decoded &&
+      (decoded.wireformat === wireformats.mls_private_message ||
+        decoded.wireformat === wireformats.mls_public_message)
+    ) {
+      const bState = await joinGroup({
+        context: mlsContext(impl),
+        welcome: step.welcome!.welcome,
+        keyPackage: bKp.publicPackage,
+        privateKeys: bKp.privatePackage,
+      });
+      expect(bState.groupContext.epoch).toBeGreaterThan(0n);
+    }
+  });
+});

@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { getEventHash, type UnsignedEvent, type Event } from 'nostr-tools';
+import { maybeAnswerRelayAuth } from '../lib/relayAuth';
 
 // ── Client identification tag (NIP-89) ─────────────────────────────
 // Full NIP-89 client tag: ["client", name, handler-address, relay-hint]
@@ -255,6 +256,9 @@ export function useNostrPublish() {
 
             try {
               const msg = JSON.parse(event.data);
+
+              // NIP-42: answer a relay AUTH challenge and keep waiting for OK.
+              if (maybeAnswerRelayAuth(ws, url, msg)) return;
 
               // NIP-01 OK response: ["OK", <id>, <accepted:boolean>, <message>]
               if (Array.isArray(msg) && msg[0] === 'OK' && msg[1] === signed.id) {

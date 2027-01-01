@@ -4,6 +4,7 @@ import { getReadRelays, getLocalEvents, isRelayAllowed } from './useNostrPublish
 import { getMaxRelays } from '../lib/platform';
 import { recordEvents, getCachedMatching } from '../lib/eventCache';
 import { recordForCoordination } from '../lib/coordinationDetector';
+import { maybeAnswerRelayAuth } from '../lib/relayAuth';
 
 // ══════════════════════════════════════════════════════════════════
 //  LOCAL EVENT MATCHING — merge locally published events into queries
@@ -136,10 +137,11 @@ const MAX_RELAY_FAILURES = 5;
 let _nextId = 1;
 let _preconnected = false;
 
-function routeMessage(_url: string, raw: string) {
+function routeMessage(_url: string, raw: string, ws?: WebSocket) {
   try {
     const data = JSON.parse(raw);
     if (!Array.isArray(data) || data.length < 2) return;
+    if (ws && maybeAnswerRelayAuth(ws, _url, data)) return;
     // Sanitize EVENT payloads — ensure tags is always an array.
     // Malformed relay events with missing/null tags would crash every
     // .tags.find() / .tags.filter() call downstream.
@@ -163,7 +165,7 @@ function connectRelay(url: string): WebSocket | null {
   try {
     const ws = new WebSocket(url);
     pool.set(url, ws);
-    ws.onmessage = (e) => routeMessage(url, e.data);
+    ws.onmessage = (e) => routeMessage(url, e.data, ws);
     ws.onopen = () => {
       relayFailCount.set(url, 0); // Reset on successful connection
       const pending = pendingReqs.get(url);

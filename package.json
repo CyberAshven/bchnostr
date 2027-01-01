@@ -14,6 +14,15 @@
   "dependencies": {
     "@bitauth/libauth": "3.1.0-next.8",
     "@cashlab/cauldron": "1.0.3",
+    "@hpke/chacha20poly1305": "1.8.0",
+    "@hpke/core": "1.9.0",
+    "@hpke/dhkem-x448": "1.8.0",
+    "@hpke/hybridkem-x-wing": "0.7.0",
+    "@hpke/ml-kem": "0.3.0",
+    "@noble/ciphers": "2.2.0",
+    "@noble/curves": "2.2.0",
+    "@noble/hashes": "2.2.0",
+    "@noble/post-quantum": "0.6.1",
     "@tanstack/react-query": "^5.100.5",
     "@wizardconnect/core": "0.2.16",
     "@wizardconnect/dapp": "0.2.14",
@@ -28,6 +37,7 @@
     "react-router-dom": "^7.14.2",
     "tailwind-merge": "^3.5.0",
     "tlock-js": "0.8.0",
+    "ts-mls": "file:vendor/ts-mls",
     "tw-animate-css": "^1.2.0"
   },
   "devDependencies": {
@@ -51,5 +61,8 @@
     "typescript-eslint": "^8.59.0",
     "vite": "^8.0.10",
     "vitest": "^4.1.5"
+  },
+  "overrides": {
+    "@hpke/common": "1.13.0"
   }
 }
