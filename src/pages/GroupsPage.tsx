@@ -143,6 +143,7 @@ export default function GroupsPage() {
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
     void (async () => {
       try {
         await ensureMlsKeyPackagePublished(user.pubkey);
@@ -150,21 +151,26 @@ export default function GroupsPage() {
         if (!cancelled) setError(e instanceof Error ? e.message : 'Could not publish MLS key package');
       }
       if (cancelled) return;
+      seenMessageIds.current = new Set();
+      setMessages({});
+      setSelectedId('');
+      setGroups([]);
       await reload(user.pubkey, false);
       if (cancelled) return;
       setLoading(false);
+      unsubscribe = subscribeMls(user.pubkey, {
+        onMessage: (message) => addMessage(message),
+        onGroupsChanged: (next) => {
+          setGroups(next);
+          setSelectedId((current) => current || next[0]?.nostrGroupIdHex || '');
+        },
+        onError: (err) => setError(err.message),
+      });
+      if (cancelled) unsubscribe();
     })();
-    const unsubscribe = subscribeMls(user.pubkey, {
-      onMessage: (message) => addMessage(message),
-      onGroupsChanged: (next) => {
-        setGroups(next);
-        setSelectedId((current) => current || next[0]?.nostrGroupIdHex || '');
-      },
-      onError: (err) => setError(err.message),
-    });
     return () => {
       cancelled = true;
-      unsubscribe();
+      unsubscribe?.();
     };
   }, [user, addMessage, reload]);
 

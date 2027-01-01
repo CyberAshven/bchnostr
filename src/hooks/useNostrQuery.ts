@@ -4,7 +4,7 @@ import { getReadRelays, getLocalEvents, isRelayAllowed } from './useNostrPublish
 import { getMaxRelays } from '../lib/platform';
 import { recordEvents, getCachedMatching } from '../lib/eventCache';
 import { recordForCoordination } from '../lib/coordinationDetector';
-import { maybeAnswerRelayAuth } from '../lib/relayAuth';
+import { answerRelayAuth } from '../lib/relayAuth';
 
 // ══════════════════════════════════════════════════════════════════
 //  LOCAL EVENT MATCHING — merge locally published events into queries
@@ -132,6 +132,7 @@ function deduplicateEvents(events: Event[]): Event[] {
 const pool: Map<string, WebSocket> = new Map();
 const subHandlers: Map<string, (data: any) => void> = new Map();
 const pendingReqs: Map<string, { filters: Filter[]; subId: string }[]> = new Map();
+const activeSubFilters: Map<string, Filter[]> = new Map();
 const relayFailCount: Map<string, number> = new Map();
 const MAX_RELAY_FAILURES = 5;
 let _nextId = 1;
@@ -141,7 +142,15 @@ function routeMessage(_url: string, raw: string, ws?: WebSocket) {
   try {
     const data = JSON.parse(raw);
     if (!Array.isArray(data) || data.length < 2) return;
-    if (ws && maybeAnswerRelayAuth(ws, _url, data)) return;
+    if (ws && data[0] === 'AUTH' && typeof data[1] === 'string') {
+      void answerRelayAuth(ws, _url, data[1]).then((ok) => {
+        if (!ok || ws.readyState !== WebSocket.OPEN) return;
+        for (const [subId, filters] of activeSubFilters) {
+          try { ws.send(JSON.stringify(['REQ', subId, ...filters])); } catch {}
+        }
+      });
+      return;
+    }
     // Sanitize EVENT payloads — ensure tags is always an array.
     // Malformed relay events with missing/null tags would crash every
     // .tags.find() / .tags.filter() call downstream.
@@ -232,6 +241,7 @@ export function reconnectRelays() {
 }
 
 function sendReq(url: string, subId: string, filters: Filter[]) {
+  activeSubFilters.set(subId, filters);
   const ws = connectRelay(url);
   if (!ws) return;
   if (ws.readyState === WebSocket.OPEN) {
@@ -244,6 +254,7 @@ function sendReq(url: string, subId: string, filters: Filter[]) {
 
 function closeSub(subId: string) {
   subHandlers.delete(subId);
+  activeSubFilters.delete(subId);
   pool.forEach(ws => {
     if (ws.readyState === WebSocket.OPEN) {
       try { ws.send(JSON.stringify(['CLOSE', subId])); } catch {}

@@ -19,6 +19,7 @@ import {
   innerKind9,
   mlsContext,
   parseApplicationPayload,
+  authenticatedSender,
 } from './engine';
 import { decodeNostrGroupData, encodeNostrGroupData, MARMOT_GROUP_DATA_EXT } from './groupData';
 
@@ -103,6 +104,8 @@ describe('MLS Marmot engine', () => {
       const parsed = parseApplicationPayload(processed.message);
       expect(parsed.text).toBe('gm MLS');
       expect(parsed.from).toBe(A);
+      expect(authenticatedSender(processed.newState, processed.senderLeafIndex, A)).toBe(A);
+      expect(authenticatedSender(processed.newState, processed.senderLeafIndex, B)).toBeNull();
     }
   });
 
@@ -116,7 +119,12 @@ describe('MLS Marmot engine', () => {
       keyPackage: aKp.publicPackage,
       privateKeyPackage: aKp.privatePackage,
     });
+    const oldMessage = await encryptMlsMessage(state, JSON.stringify(innerKind9(A, 'old epoch')));
+    const oldEvent = await buildKind445(oldMessage.newState, oldMessage.message, 'bb'.repeat(32));
     const step = await commitAddMember(state, bKp.publicPackage);
+    const oldExporter = state.keySchedule.exporterSecret;
+    expect(await decryptKind445Content(step.newState, oldEvent.content)).toBeNull();
+    expect(await decryptKind445Content(step.newState, oldEvent.content, [oldExporter])).not.toBeNull();
     const commitEvent = await buildKind445(state, step.commit, 'aa'.repeat(32));
     const decoded = await decryptKind445Content(state, commitEvent.content);
     expect(decoded).not.toBeNull();

@@ -2132,7 +2132,7 @@ client implements in this repository.
 | NIP-27 | Yes | `nostr:` mentions and event references in notes. |
 | NIP-32 | Yes | Kind 1985 labels and NIP-32 content origin labels. |
 | NIP-40 | Yes | `expiration` tags for expiring ad/boost events. |
-| NIP-42 | Yes | Relay AUTH challenges (kind 22242) are signed and answered by the relay pool and publish sockets (`relayAuth.ts`); the MLS pool uses the same automatically. |
+| NIP-42 | Yes | Relay AUTH challenges (kind 22242) are signed and answered; auth-required publish and REQ flows resend after AUTH completes (`relayAuth.ts`, relay pool, publish sockets and MLS pool). |
 | NIP-44 | Yes | Versioned encrypted payloads through the active signer. |
 | NIP-46 | Yes | Bunker remote signer login and session signer. |
 | NIP-50 | Yes | Full-text profile and post search over NIP-50 relays. |
