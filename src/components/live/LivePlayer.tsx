@@ -208,9 +208,9 @@ export const HlsVideo = React.memo(function HlsVideo({
       const myGen = ++genRef.current;
       if (!HlsClassRef.current) {
         try {
-          HlsClassRef.current = (await import(/* @vite-ignore */ 'https://esm.sh/hls.js@1.5.17?target=esnext')).default;
+          HlsClassRef.current = (await import('hls.js')).default;
         } catch (err) {
-          swarn('hls', 'failed to load hls.js from CDN — retrying in 5s', err);
+          swarn('hls', 'failed to load hls.js — retrying in 5s', err);
           if (!destroyed && genRef.current === myGen) setTimeout(initHls, 5000);
           return;
         }

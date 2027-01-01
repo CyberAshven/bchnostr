@@ -244,18 +244,12 @@ export function newCapsuleDTag(): string {
   return CAPSULE_D_PREFIX + id;
 }
 
-// ── Timelock encrypt / decrypt (runtime-loaded tlock-js) ────────────
+// ── Timelock encrypt / decrypt (lazy bundled tlock-js) ──────────────
 // tlock-js pins the v1 line of @noble/hashes / bls12-381, while the rest of
-// the app (nostr-tools) is on the v2 line. Bundling both through the shared
-// dependency graph makes esm.sh unify the noble packages and breaks — the v1
-// `sha256` subpath tlock imports no longer exists in v2. So we load tlock-js
-// at RUNTIME from esm.sh with `bundle=true`, giving it a fully self-contained
-// copy of its own deps that never collides with the app's crypto. This is the
-// same runtime-esm.sh pattern the app already uses for WizardConnect/hls.js,
-// and it's lazy: the list view and countdowns never pull the heavy bls code —
-// only the actual seal (create) and open (reveal) actions do.
-
-const TLOCK_URL = 'https://esm.sh/tlock-js@0.8.0?target=esnext&bundle=true';
+// the app (nostr-tools) is on the v2 line. npm keeps tlock's v1 deps nested,
+// so the bundled copy stays self-contained. Loading stays lazy: the list view
+// and countdowns never pull the heavy bls code — only the actual seal
+// (create) and open (reveal) actions do.
 
 interface TlockModule {
   timelockEncrypt: (round: number, payload: unknown, client: unknown) => Promise<string>;
@@ -268,7 +262,7 @@ interface TlockModule {
 let _tlock: Promise<TlockModule> | null = null;
 function loadTlock(): Promise<TlockModule> {
   if (!_tlock) {
-    _tlock = import(/* @vite-ignore */ TLOCK_URL) as Promise<TlockModule>;
+    _tlock = import('tlock-js') as unknown as Promise<TlockModule>;
   }
   return _tlock;
 }

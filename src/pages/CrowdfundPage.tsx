@@ -829,7 +829,7 @@ function CampaignUpvote({ campaignId, campaignPubkey }: { campaignId: string; ca
               Verified Members Only
             </div>
             <p className="text-[11px] text-muted-foreground text-center leading-relaxed">
-              Get a free <strong>@bchnostr.com</strong> NIP-05 in your profile settings to unlock voting
+              Only accounts confirmed in the <strong>@bchnostr.com</strong> directory can vote
             </p>
           </div>
         )}

@@ -1651,10 +1651,9 @@ function ReputationCard({ trust }: { trust: import('../hooks/useTrustScore').Tru
     const t: string[] = [];
     if (!signals) return t;
     if (isCapped) {
-      // Verification is the #1 priority when capped
-      t.push('Verify your account to unlock your earned trust level');
+      t.push('A directory-confirmed @bchnostr.com name unlocks your earned trust level');
     } else if (!signals.isVerified) {
-      t.push('Verify your account for an instant +10 boost (and to unlock higher levels)');
+      t.push('A directory-confirmed @bchnostr.com name adds +10 trust points');
     }
     if (signals.meaningfulReplyCount < 20) t.push('Reply to others\' posts — replies earn 2x points');
     if (signals.tipsSentCount < 10) t.push('Send tips to show community support');
@@ -1683,7 +1682,7 @@ function ReputationCard({ trust }: { trust: import('../hooks/useTrustScore').Tru
               </div>
               <p className="text-xs text-muted-foreground">
                 {isCapped
-                  ? `Verify to unlock ${getTrustLevelName(trust.rawLevel)}`
+                  ? `Directory confirmation unlocks ${getTrustLevelName(trust.rawLevel)}`
                   : nextLevelInfo
                   ? `${pointsToNext} point${pointsToNext !== 1 ? 's' : ''} to ${getTrustLevelName(nextLevel! as TrustLevel)}`
                   : 'Highest level reached'
@@ -1718,13 +1717,13 @@ function ReputationCard({ trust }: { trust: import('../hooks/useTrustScore').Tru
               <div className="flex items-center gap-2">
                 <span className="text-base">{rawUi.icon}</span>
                 <p className="text-xs font-bold text-amber-600 dark:text-amber-400">
-                  You've earned {rawUi.name} — verify to unlock it!
+                  You've earned {rawUi.name} — directory confirmation is needed to unlock it!
                 </p>
               </div>
               <p className="text-[11px] text-muted-foreground leading-relaxed">
                 Your score qualifies you for <strong className={rawUi.color}>{rawUi.name}</strong>, but
                 unverified accounts are capped at <strong>{TRUST_LEVEL_UI[UNVERIFIED_LEVEL_CAP].name}</strong>.
-                Verify your account to unlock your full trust level and all its perks.
+                A confirmed @bchnostr.com name in the local directory unlocks your full trust level and all its perks.
               </p>
             </div>
           )}
@@ -1804,7 +1803,7 @@ function ReputationCard({ trust }: { trust: import('../hooks/useTrustScore').Tru
                     <span>{lvlUi.icon}</span>
                     <span>{lvlUi.shortName}</span>
                     {isCurrent && <span className="ml-auto text-[9px] opacity-70">You</span>}
-                    {isEarnedButLocked && <span className="ml-auto text-[9px]" title="Verify to unlock">🔒</span>}
+                    {isEarnedButLocked && <span className="ml-auto text-[9px]" title="Directory confirmation needed">🔒</span>}
                     {isPast && !isEarnedButLocked && <span className="ml-auto text-[9px] text-emerald-500">&#10003;</span>}
                   </div>
                 );

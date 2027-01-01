@@ -30,9 +30,10 @@ import PromoteBusinessSection from '../components/PromoteBusinessSection';
 import BusinessVerificationAdmin from '../components/BusinessVerificationAdmin';
 import { exportBusinessNsec } from '../lib/identities';
 import {
-  invalidateNip05Cache, checkNameAvailability,
+  invalidateNip05Cache,
   refreshDirectory, getDirectoryNames, buildDirectoryJson,
 } from '../lib/nip05verify';
+import Nip05StatusSection from '../components/Nip05Status';
 import {
   auditClaims, describeVerdict, isSuspicious, type AuditResult,
 } from '../lib/paymentAudit';
@@ -320,11 +321,11 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
         const data = await resp.json();
         const resolvedPubkey = data?.names?.[claimedName];
         if (resolvedPubkey !== user.pubkey) {
-          setNip05Error('You must claim your @bchnostr.com name using the verification section below ($1 in BCH). You cannot set it manually.');
+          setNip05Error('This @bchnostr.com name is not confirmed for this account in the local directory.');
           return;
         }
       } catch {
-        setNip05Error('Could not verify your @bchnostr.com claim. Please try again or use the verification section below.');
+        setNip05Error('Could not check the local NIP-05 directory. Please try again.');
         return;
       }
     }
@@ -830,42 +831,8 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
         {nip05Error && (
           <p className="text-xs text-red-500 -mt-1">{nip05Error}</p>
         )}
-        {/* NIP-05 Claim Section */}
-        <Nip05ClaimSection
-          currentNip05={nip05}
-          pubkey={user.pubkey}
-          onClaimed={(newNip05) => {
-            touchedRef.current.add('nip05');
-            setNip05(newNip05);
-            // Auto-save profile with the new nip05 immediately. Merge onto the
-            // existing kind 0 so this narrow write never wipes display_name or
-            // other fields (see handleSave for the full rationale).
-            const base: Record<string, unknown> = {
-              ...(relayProfile && typeof relayProfile === 'object' ? relayProfile : {}),
-            };
-            const mergedName = (name.trim() || (typeof base.name === 'string' ? base.name : '')
-              || (typeof base.display_name === 'string' ? base.display_name : ''));
-            const profile: Record<string, unknown> = {
-              ...base,
-              name: mergedName,
-              about,
-              picture,
-              banner,
-              nip05: newNip05,
-              lud16,
-              bch_address: bchAddress,
-            };
-            publish({
-              kind: 0,
-              content: JSON.stringify(profile),
-              tags: [],
-              created_at: Math.floor(Date.now() / 1000),
-            }).then(() => {
-              updateProfile({ name, about, picture, banner, nip05: newNip05, lud16, bchAddress });
-              invalidateProfileCache(user.pubkey);
-            }).catch(() => {});
-          }}
-        />
+        {/* NIP-05 status (confirmed against the local directory) */}
+        <Nip05StatusSection currentNip05={nip05} pubkey={user.pubkey} />
         <div>
           <label className="text-xs font-medium text-muted-foreground flex items-center gap-1">
             <BCHLogo size={14} /> BCH Address
@@ -1408,259 +1375,10 @@ function FoundListsDetail({ lists, currentCount, onRestore, restoring, formatDat
   );
 }
 
-// ── NIP-05 Claim Section ──────────────────────────────────────────
-// Lets users claim username@bchnostr.com for $1 in BCH.
-// Publishes a kind 30078 event with d-tag "bchnostr/nip05/<name>"
-// that the Netlify function reads to resolve NIP-05 lookups.
-
+// ── NIP-05 constants ───────────────────────────────────────────────
 const NIP05_CLAIM_KIND = 30078;
 const NIP05_D_TAG_PREFIX = 'bchnostr/nip05/';
-const NIP05_CLAIM_FEE_USD = 1;
 const NIP05_DOMAIN = 'bchnostr.com';
-const NIP05_VALID_CHARS = /^[a-z0-9_.-]+$/;
-
-function Nip05ClaimSection({ currentNip05, pubkey, onClaimed }: {
-  currentNip05: string;
-  pubkey: string;
-  onClaimed: (nip05: string) => void;
-}) {
-  const { publish } = useNostrPublish();
-  const tipWallet = useTipWallet();
-  const [desiredName, setDesiredName] = useState('');
-  const [step, setStep] = useState<'idle' | 'confirm' | 'paying' | 'publishing' | 'done' | 'error'>('idle');
-  const [error, setError] = useState<string | null>(null);
-  const [walletInitializing, setWalletInitializing] = useState(false);
-  const [checking, setChecking] = useState(false);
-  const [nameAvailable, setNameAvailable] = useState<boolean | null>(null);
-  const checkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const alreadyHasBchnostrNip05 = currentNip05?.endsWith('@' + NIP05_DOMAIN);
-  const currentClaimedName = alreadyHasBchnostrNip05
-    ? currentNip05.replace('@' + NIP05_DOMAIN, '')
-    : null;
-
-  const price = getBCHPrice();
-  const feeSats = price ? Math.round((NIP05_CLAIM_FEE_USD / price) * 1e8) : 0;
-  const walletBalance = Number(tipWallet.balanceSats);
-  const canAfford = walletBalance >= feeSats + 300;
-
-  const normalizedName = desiredName.trim().toLowerCase();
-  const isValidName = normalizedName.length >= 1 && normalizedName.length <= 30 && NIP05_VALID_CHARS.test(normalizedName);
-
-  // Debounced availability check
-  useEffect(() => {
-    if (checkTimerRef.current) clearTimeout(checkTimerRef.current);
-    setNameAvailable(null);
-
-    if (!normalizedName || !isValidName) return;
-    // Don't check if it's their current name
-    if (normalizedName === currentClaimedName) {
-      setNameAvailable(true);
-      return;
-    }
-
-    setChecking(true);
-    checkTimerRef.current = setTimeout(async () => {
-      try {
-        const result = await checkNameAvailability(normalizedName, pubkey);
-        // 'unknown' means the directory is unreachable — don't block the
-        // user on our own outage; the claim is validated server-side.
-        setNameAvailable(result !== 'taken');
-      } catch {
-        setNameAvailable(true);
-      } finally {
-        setChecking(false);
-      }
-    }, 500);
-
-    return () => { if (checkTimerRef.current) clearTimeout(checkTimerRef.current); };
-  }, [normalizedName, isValidName, pubkey, currentClaimedName]);
-
-  const handleInitWallet = async () => {
-    setWalletInitializing(true);
-    try { await tipWallet.init(); } catch {}
-    setWalletInitializing(false);
-  };
-
-  const handleClaim = async () => {
-    if (!isValidName || !nameAvailable) return;
-    setStep('paying');
-    setError(null);
-
-    try {
-      // 1. Make sure wallet is ready
-      if (!tipWallet.ready) await tipWallet.init();
-
-      // 2. Pay the fee. Keep the txid — it's the only thing that makes
-      //    the claim auditable on-chain later.
-      const txId = await tipWallet.sendBCH(PLATFORM_FEE_ADDRESS, BigInt(feeSats));
-
-      // 3. Publish claim event. The `fee` tag records the payment so an
-      //    operator can verify it against the chain; without it a claim
-      //    event is just an unbacked assertion that someone paid.
-      setStep('publishing');
-      const now = Math.floor(Date.now() / 1000);
-      await publish({
-        kind: NIP05_CLAIM_KIND,
-        content: JSON.stringify({
-          name: normalizedName,
-          domain: NIP05_DOMAIN,
-          claimedAt: now,
-          txid: txId || undefined,
-          amountSats: feeSats,
-          feeAddress: PLATFORM_FEE_ADDRESS,
-        }),
-        tags: [
-          ['d', NIP05_D_TAG_PREFIX + normalizedName],
-          ['t', 'bch-nip05'],
-          ['alt', `NIP-05 claim: ${normalizedName}@${NIP05_DOMAIN}`],
-          ...(txId ? [['fee', txId, String(feeSats), PLATFORM_FEE_ADDRESS]] : []),
-        ],
-        created_at: now,
-      });
-
-      // 4. Update the nip05 field
-      const newNip05 = `${normalizedName}@${NIP05_DOMAIN}`;
-      // Invalidate the NIP-05 verification cache so the badge shows immediately
-      invalidateNip05Cache(newNip05, pubkey);
-      onClaimed(newNip05);
-
-      tipWallet.refreshBalance();
-      setStep('done');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Claim failed');
-      setStep('error');
-    }
-  };
-
-  return (
-    <div className="rounded-xl border border-primary/20 bg-primary/5 p-4 space-y-3">
-      <div className="flex items-center gap-2">
-        <BadgeCheck className="w-5 h-5 text-primary" />
-        <div>
-          <h3 className="text-sm font-bold">Get Verified on BCH Nostr</h3>
-          <p className="text-[10px] text-muted-foreground">Claim your <strong>username@{NIP05_DOMAIN}</strong> identifier — $1 in BCH</p>
-        </div>
-      </div>
-
-      {alreadyHasBchnostrNip05 && step !== 'done' && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
-          <BadgeCheck className="w-4 h-4 text-emerald-500" />
-          <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-            You're verified as <strong>{currentNip05}</strong>
-          </span>
-        </div>
-      )}
-
-      {step === 'done' ? (
-        <div className="text-center py-4 space-y-2">
-          <div className="w-12 h-12 rounded-full bg-emerald-500/10 flex items-center justify-center mx-auto">
-            <BadgeCheck className="w-6 h-6 text-emerald-500" />
-          </div>
-          <p className="text-sm font-bold text-emerald-500">You're verified!</p>
-          <p className="text-xs text-muted-foreground">
-            <strong>{normalizedName}@{NIP05_DOMAIN}</strong> is now yours. Your profile has been updated across Nostr.
-          </p>
-        </div>
-      ) : (
-        <>
-          {/* Username input */}
-          <div>
-            <div className="flex items-center gap-0">
-              <input
-                value={desiredName}
-                onChange={e => { setDesiredName(e.target.value.toLowerCase().replace(/[^a-z0-9_.-]/g, '')); setStep('idle'); }}
-                placeholder="yourname"
-                maxLength={30}
-                className="flex-1 bg-muted rounded-l-lg px-3 py-2.5 text-sm font-mono focus:outline-none focus:ring-1 focus:ring-primary"
-              />
-              <span className="bg-muted/60 border-l border-border px-3 py-2.5 text-sm text-muted-foreground rounded-r-lg font-mono">
-                @{NIP05_DOMAIN}
-              </span>
-            </div>
-
-            {/* Availability indicator */}
-            {normalizedName && isValidName && (
-              <div className="mt-1.5 flex items-center gap-1.5">
-                {checking ? (
-                  <><Loader2 className="w-3 h-3 animate-spin text-muted-foreground" /><span className="text-[10px] text-muted-foreground">Checking...</span></>
-                ) : nameAvailable === true ? (
-                  <><Check className="w-3 h-3 text-emerald-500" /><span className="text-[10px] text-emerald-500 font-medium">{normalizedName === currentClaimedName ? 'Already yours' : 'Available!'}</span></>
-                ) : nameAvailable === false ? (
-                  <><AlertTriangle className="w-3 h-3 text-red-500" /><span className="text-[10px] text-red-500 font-medium">Taken — try another name</span></>
-                ) : null}
-              </div>
-            )}
-            {normalizedName && !isValidName && (
-              <p className="text-[10px] text-red-500 mt-1">Only lowercase letters, numbers, dots, hyphens, and underscores</p>
-            )}
-          </div>
-
-          {/* Pricing */}
-          {isValidName && nameAvailable && normalizedName !== currentClaimedName && (
-            <div className="rounded-lg bg-muted/50 border border-border p-3 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-muted-foreground">Verification fee</span>
-                <span className="font-bold font-mono">${NIP05_CLAIM_FEE_USD}{feeSats > 0 ? ` (${feeSats.toLocaleString()} sats)` : ''}</span>
-              </div>
-
-              {/* Wallet */}
-              {!tipWallet.ready ? (
-                <button
-                  onClick={handleInitWallet}
-                  disabled={walletInitializing}
-                  className="w-full py-2 rounded-lg bg-muted text-xs font-medium flex items-center justify-center gap-1.5"
-                >
-                  {walletInitializing
-                    ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    : <Wallet className="w-3.5 h-3.5" />}
-                  {walletInitializing ? 'Loading...' : 'Load Wallet'}
-                </button>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-                    <span>Wallet balance</span>
-                    <span className={`font-mono font-bold ${canAfford ? 'text-emerald-500' : 'text-red-500'}`}>
-                      {walletBalance.toLocaleString()} sats
-                    </span>
-                  </div>
-                  <button
-                    onClick={handleClaim}
-                    disabled={step === 'paying' || step === 'publishing' || !canAfford}
-                    className={`w-full py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${
-                      canAfford
-                        ? 'bg-gradient-to-r from-primary to-emerald-500 text-white hover:opacity-90'
-                        : 'bg-muted text-muted-foreground cursor-not-allowed'
-                    } disabled:opacity-50`}
-                  >
-                    {step === 'paying' ? (
-                      <><Loader2 className="w-4 h-4 animate-spin" /> Paying...</>
-                    ) : step === 'publishing' ? (
-                      <><Loader2 className="w-4 h-4 animate-spin" /> Claiming...</>
-                    ) : (
-                      <><BadgeCheck className="w-4 h-4" /> Claim for ${NIP05_CLAIM_FEE_USD}</>
-                    )}
-                  </button>
-                  {!canAfford && (
-                    <p className="text-[10px] text-red-500">Not enough funds. Deposit to your tip wallet first.</p>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-
-          {/* Error */}
-          {step === 'error' && error && (
-            <div className="rounded-lg bg-red-500/10 border border-red-500/20 p-3">
-              <p className="text-xs text-red-500">{error}</p>
-              <button onClick={() => setStep('idle')} className="text-xs text-primary hover:underline mt-1">Try again</button>
-            </div>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
 
 // ── Business gallery uploader (multi-image) ──────────────────────
 const MAX_GALLERY_IMAGES = 8;

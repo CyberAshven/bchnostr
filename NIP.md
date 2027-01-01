@@ -209,14 +209,15 @@ Consequences:
 
 ## Paid verification (NIP-05)
 
-The BCHNostr verified badge is **bought with BCH**, not self-asserted. The flow
-spans a Nostr event and an off-Nostr directory file:
+The BCHNostr verified badge comes from the authoritative directory, not from a
+self-asserted profile field. This fork copy does not show a paid claim form in
+Settings; the client reads the directory and live grants:
 
-1. The user pays the verification fee from their in-app BCH wallet
-   (`Nip05ClaimSection` in `SettingsPage`).
-2. The client publishes the kind `30078` claim above as a receipt, and sets
-   `nip05` in its kind 0 profile to `<name>@bchnostr.com`. The receipt carries
-   a `['fee', txid, sats, address]` tag so the payment can be audited on-chain.
+1. An operator or the original BCHNostr backend adds `<name>@bchnostr.com` to
+   the directory or issues a signed grant.
+2. Claim receipts remain kind `30078` events with `t=bch-nip05`; a receipt can
+   carry a `['fee', txid, sats, address]` tag so payment can be audited
+   on-chain.
 3. **An automated backend confirms the payment on-chain and issues a grant** —
    no operator action, no redeploy. See below.
 4. `src/lib/nip05verify.ts` grants the badge **only** when the directory (static

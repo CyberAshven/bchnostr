@@ -252,11 +252,8 @@ async function loadMainnet(): Promise<void> {
   if (_loadPromise) return _loadPromise;
   _loadPromise = (async () => {
     try {
-      // Dynamic import of mainnet-js from ESM CDN
-      _mainnetModule = await import(
-        /* @vite-ignore */
-        'https://esm.sh/mainnet-js@4.0.0-next.4?target=esnext'
-      );
+      // Dynamic import of the bundled mainnet-js package
+      _mainnetModule = await import('mainnet-js');
       if (!_mainnetModule?.Wallet) throw new Error('mainnet-js Wallet class not found');
 
       // Kill any Electrum connection that mainnet-js may have auto-opened on import

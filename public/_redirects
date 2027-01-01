@@ -31,10 +31,4 @@
 
 /assets/*   /assets/:splat   200
 
-# ── Isolated THORChain swap widget ───────────────────────────────
-# Standalone page that runs THORChain's widget.js with our affiliate API
-# key (THORName "Bch"), embedded by /swap in a sandboxed iframe. Pinned so
-# the SPA catch-all never rewrites it to index.html.
-/thorchain-widget.html   /thorchain-widget.html   200
-
 /*          /index.html      200

@@ -25,24 +25,21 @@
 //     then nothing here can move funds.
 //   • Non-custodial end to end: no server ever sees keys, coins, or txs.
 //
-// Libs are loaded lazily from esm.sh (same mechanism as mainnet-js / the
-// Phase-1 router), so nothing is added to the initial bundle.
-
-const LIBAUTH_URL = 'https://esm.sh/@bitauth/libauth@3.1.0-next.3?target=esnext';
-const MAINNET_URL = 'https://esm.sh/mainnet-js@4.0.0-next.4?target=esnext';
+// Libs are loaded lazily from the bundled packages (same versions as the
+// lockfile), so nothing is added to the initial bundle.
 
 // SpendableCoinType.P2PKH — the string the enum resolves to in @cashlab/common.
 const SPENDABLE_P2PKH = 'P2PKH';
 
 let _la: any = null;
 async function libauth(): Promise<any> {
-  if (!_la) _la = await import(/* @vite-ignore */ LIBAUTH_URL);
+  if (!_la) _la = await import('@bitauth/libauth');
   return _la;
 }
 
 let _mn: any = null;
 async function mainnet(): Promise<any> {
-  if (!_mn) _mn = await import(/* @vite-ignore */ MAINNET_URL);
+  if (!_mn) _mn = await import('mainnet-js');
   return _mn;
 }
 
