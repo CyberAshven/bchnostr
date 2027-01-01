@@ -309,9 +309,15 @@ const SUPPORTED_NIPS: {
   },
   {
     nip: 'NIP-04',
-    name: 'Encrypted Direct Messages',
+    name: 'Legacy Direct Messages',
     kinds: ['4'],
-    usage: 'End-to-end encrypted private messages between users.',
+    usage: 'Old kind 4 direct messages stay readable in Messages and are marked old kind 4 (NIP-04). New private messages never send kind 4.',
+  },
+  {
+    nip: 'NIP-17',
+    name: 'Private Direct Messages',
+    kinds: ['14', '1059', '10050'],
+    usage: '1:1 private messages as kind 14 rumors inside NIP-59 gift wraps with NIP-44 encryption, plus kind 10050 DM relay lists. Used in Messages and Exchange trade chat.',
   },
   {
     nip: 'NIP-19',
@@ -333,7 +339,7 @@ const SUPPORTED_NIPS: {
   {
     nip: 'NIP-44',
     name: 'Versioned Encryption',
-    usage: 'Encrypts and decrypts the BCH wallet private key (WIF) for secure backup to Nostr relays. Also used for faucet claim storage.',
+    usage: 'Encrypts NIP-17 private messages and the BCH wallet private key (WIF) for secure backup to Nostr relays. Also used for faucet claim storage.',
   },
   {
     nip: 'NIP-53',

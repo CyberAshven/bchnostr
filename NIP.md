@@ -2116,13 +2116,13 @@ client implements in this repository.
 | --- | --- | --- |
 | NIP-01 | Yes | Events, filters, subscriptions, OK/CLOSE/EOSE handling; `useNostrQuery`, `useNostrPublish`. |
 | NIP-02 | Yes | Kind 3 follow lists. |
-| NIP-04 | Legacy | Kind 4 direct messages and room signals; the Messages page still uses legacy NIP-04 for 1:1 chat until NIP-17 is implemented. |
+| NIP-04 | Legacy | Old kind 4 direct messages stay readable in Messages and are marked old kind 4 (NIP-04); WebRTC room signals still use NIP-04. New private messages never send kind 4. |
 | NIP-05 | Yes | Local directory verification, signed live grants, directory-only badge (`nip05verify.ts`). |
 | NIP-06 | Yes | WizardConnect `nostr_nip06` derives at `m/44'/1237'/0'/0/0`; the key stays in the wallet. |
 | NIP-07 | Yes | `window.nostr` signer interface for nsec, extensions and business identities. |
 | NIP-09 | Yes | Kind 5 deletion requests. |
 | NIP-10 | Yes | Reply/root `e` tags and thread views. |
-| NIP-17 | Partial | Gift-wrap helpers exist, but production only wraps MLS welcomes (rumor kind 444); the Messages page still sends and reads legacy kind 4. NIP-17 kind 14 1:1 sends/reads and kind 10050 DM relay lists are pending. |
+| NIP-17 | Yes | 1:1 private messages in Messages and Exchange trade chat: kind 14 rumor in NIP-59 seal/gift wrap, NIP-44 v2 encryption, kind 10050 DM relay list, and the Paytaca discovery relay; old kind 4 messages stay readable and are marked old kind. Interop vectors and a local relay exchange with OPTN Wallet and Paytaca NIP-17 code pass (`src/lib/nip17.ts`, `src/lib/nip17Relay.ts`). |
 | NIP-18 | Yes | Kind 6 / 16 reposts. |
 | NIP-19 | Yes | `npub`, `nsec`, `note`, `nevent`, `nprofile`, `naddr` and cashaddr handling through nostr-tools. |
 | NIP-21 | Yes | `nostr:` URI references in note content. |

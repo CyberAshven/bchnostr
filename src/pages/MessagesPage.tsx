@@ -1,16 +1,40 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { MessageCircle, Send, ArrowLeft, User, Lock, Search, RefreshCw, Plus, X, Camera, Loader2, Film, Play, Trash2, AlertTriangle, Shield, Check, UserPlus, Inbox } from 'lucide-react';
-import { nip19 } from 'nostr-tools';
+import { nip19, type Event, type UnsignedEvent } from 'nostr-tools';
 import { useAppContext } from '../hooks/useAppContext';
 import { useNostrQuery, useNostrProfile } from '../hooks/useNostrQuery';
 import { useDisplayName } from '../hooks/useNip05Verified';
 import VerifiedBadge from '../components/VerifiedBadge';
-import { useNostrPublish, getReadRelays } from '../hooks/useNostrPublish';
+import { useNostrPublish } from '../hooks/useNostrPublish';
 import { useFollows } from '../hooks/useFollows';
 import { timeAgo } from '../lib/utils';
 import { uploadMedia, UploadSizeError, type CompressionProgress } from '../lib/imageUpload';
-import { encryptDirectMessage, isSignerUnavailableError } from '../lib/directMessage';
+import { NIP17_DISCOVERY_RELAYS, nip17ConversationPeer } from '../lib/nip17';
+import { openDmInbox, type DmMessage } from '../lib/nip17Inbox';
+import {
+  getActiveNip44Signer,
+  publishOwnDmRelayList,
+  sendNip17Deletion,
+  sendNip17DirectMessage,
+} from '../lib/nip17Relay';
+import type { Rumor } from '../lib/giftwrap';
+
+interface WindowDmSigner {
+  getPublicKey?: () => Promise<string>;
+  signEvent?: (event: UnsignedEvent & { id?: string }) => Promise<Event>;
+  nip04?: { decrypt?: (senderPubkey: string, ciphertext: string) => Promise<string> };
+  nip44?: {
+    encrypt?: (recipientPubkey: string, plaintext: string) => Promise<string>;
+    decrypt?: (senderPubkey: string, ciphertext: string) => Promise<string>;
+  };
+}
+
+function getWindowDmSigner(): WindowDmSigner | undefined {
+  return (window as unknown as { nostr?: WindowDmSigner }).nostr;
+}
+
+const DM_RELAY_LIST_PUBLISHED_KEY = 'bchnostr:dm-relay-list-published';
 
 // ── Per-conversation last-read tracking ───────────────────────────
 // Tracks the timestamp of the last message the user has seen in each
@@ -100,8 +124,7 @@ type DMTab = 'primary' | 'requests';
 export default function MessagesPage() {
   const { user } = useAppContext();
   const [searchParams] = useSearchParams();
-  const [selectedPubkey, setSelectedPubkey] = useState(searchParams.get('to') || '');
-  const [conversations, setConversations] = useState<string[]>([]);
+  const [selectedPubkey, setSelectedPubkey] = useState((searchParams.get('to') || '').toLowerCase());
   const [showNewDM, setShowNewDM] = useState(false);
   const [newDMInput, setNewDMInput] = useState('');
   const [newDMError, setNewDMError] = useState('');
@@ -110,10 +133,16 @@ export default function MessagesPage() {
   const { follows } = useFollows(user?.pubkey);
   const followSet = useMemo(() => new Set(follows), [follows]);
   const [convoReadTimes, setConvoReadTimes] = useState<Record<string, number>>(() => getConvoReadTimes());
+  const [dmMessages, setDmMessages] = useState<DmMessage[]>([]);
+  const [decrypting, setDecrypting] = useState(false);
+  const [decryptError, setDecryptError] = useState<string | null>(null);
+  const [decryptAttempt, setDecryptAttempt] = useState(0);
+  const legacyCache = useRef(new Map<string, DmMessage>());
+  const wrapRumorCache = useRef(new Map<string, Rumor>());
 
-  // Fetch DMs (kind 4) for current user — use all relays and longer window
+  // Old kind 4 messages stay readable; new 1:1 messages are NIP-17 wraps.
   const [since] = useState(() => Math.floor(Date.now() / 1000) - 86400 * 90);
-  const { events: dmEvents, refetch } = useNostrQuery({
+  const { events: legacyDmEvents, refetch: refetchLegacy } = useNostrQuery({
     filters: user ? [
       { kinds: [4], authors: [user.pubkey], limit: 500, since },
       { kinds: [4], '#p': [user.pubkey], limit: 500, since },
@@ -121,6 +150,88 @@ export default function MessagesPage() {
     enabled: !!user,
     allRelays: true,
   });
+  const { events: giftWrapEvents, refetch: refetchWraps } = useNostrQuery({
+    filters: user ? [
+      { kinds: [1059], '#p': [user.pubkey], limit: 500 },
+      { kinds: [1059], authors: [user.pubkey], limit: 200 },
+    ] : [],
+    enabled: !!user,
+    allRelays: true,
+    extraRelays: [...NIP17_DISCOVERY_RELAYS],
+  });
+  const refetch = useCallback(() => {
+    refetchLegacy();
+    refetchWraps();
+    setDecryptAttempt(a => a + 1);
+  }, [refetchLegacy, refetchWraps]);
+
+  // Publish the user's kind 10050 DM relay list (once per week or account change).
+  useEffect(() => {
+    const userPubkey = user?.pubkey;
+    if (!userPubkey) return;
+    const signer = getActiveNip44Signer();
+    if (!signer) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(DM_RELAY_LIST_PUBLISHED_KEY) || 'null') as
+        { pubkey?: string; ts?: number } | null;
+      if (
+        saved
+        && saved.pubkey === userPubkey
+        && saved.ts
+        && Date.now() - saved.ts < 7 * 86400 * 1000
+      ) {
+        return;
+      }
+    } catch {
+      /* ignore malformed local preference */
+    }
+    let cancelled = false;
+    void publishOwnDmRelayList(signer).then(() => {
+      if (cancelled) return;
+      try {
+        localStorage.setItem(
+          DM_RELAY_LIST_PUBLISHED_KEY,
+          JSON.stringify({ pubkey: userPubkey, ts: Date.now() }),
+        );
+      } catch {
+        /* ignore storage errors */
+      }
+    }).catch(() => {
+      /* best effort; sending still includes discovery and recipient relays */
+    });
+    return () => { cancelled = true; };
+  }, [user?.pubkey]);
+
+  // Decrypt legacy kind 4 messages and open NIP-17 gift wraps in one pass.
+  useEffect(() => {
+    const userPubkey = user?.pubkey;
+    if (!userPubkey) return;
+    let cancelled = false;
+    const myPubkey = userPubkey.toLowerCase();
+    const run = async () => {
+      setDecrypting(true);
+      setDecryptError(null);
+      const result = await openDmInbox({
+        legacyEvents: legacyDmEvents,
+        giftWrapEvents,
+        myPubkey,
+        signer: getWindowDmSigner(),
+        cache: { legacy: legacyCache.current, wraps: wrapRumorCache.current },
+      });
+      if (cancelled) return;
+      setDmMessages(result.messages);
+      if (result.error) {
+        setDecryptError(result.error);
+      } else if (result.legacyFailures > 0) {
+        setDecryptError('Some old kind 4 messages could not be decrypted. Retry.');
+      } else {
+        setDecryptError(null);
+      }
+      setDecrypting(false);
+    };
+    void run();
+    return () => { cancelled = true; };
+  }, [legacyDmEvents, giftWrapEvents, user?.pubkey, decryptAttempt]);
 
   const handleStartDM = () => {
     setNewDMError('');
@@ -139,32 +250,27 @@ export default function MessagesPage() {
       }
       // Validate hex pubkey
       if (!/^[0-9a-f]{64}$/i.test(pubkey)) throw new Error('Invalid pubkey format');
+      pubkey = pubkey.toLowerCase();
       if (pubkey === user?.pubkey) throw new Error("You can't message yourself");
       setSelectedPubkey(pubkey);
       setShowNewDM(false);
       setNewDMInput('');
       handleMarkConvoRead(pubkey);
-      // Add to conversations if not already there
-      setConversations(prev => prev.includes(pubkey) ? prev : [pubkey, ...prev]);
     } catch (e) {
       setNewDMError(e instanceof Error ? e.message : 'Invalid input');
     }
   };
 
-  // Build conversation list
-  useEffect(() => {
-    if (!user) return;
+  // Build conversation list from decrypted NIP-17 rumors and legacy kind 4 messages.
+  const conversations = useMemo(() => {
+    if (!user) return [];
     const peers = new Set<string>();
-    dmEvents.forEach(ev => {
-      if (ev.pubkey === user.pubkey) {
-        const recipient = ev.tags.find(t => t[0] === 'p')?.[1];
-        if (recipient) peers.add(recipient);
-      } else {
-        peers.add(ev.pubkey);
-      }
-    });
-    setConversations([...peers]);
-  }, [dmEvents, user]);
+    for (const message of dmMessages) {
+      if (message.peer && message.peer !== user.pubkey) peers.add(message.peer);
+    }
+    if (selectedPubkey && selectedPubkey !== user.pubkey) peers.add(selectedPubkey);
+    return [...peers];
+  }, [dmMessages, user, selectedPubkey]);
 
   // Split conversations into primary (followed / accepted / I messaged them first)
   // and requests (strangers who messaged me, not yet accepted)
@@ -181,11 +287,11 @@ export default function MessagesPage() {
       }
 
       // Check if I initiated the conversation (I sent the first message)
-      const myMessagesToThem = dmEvents.filter(
-        ev => ev.pubkey === user.pubkey && ev.tags.some((t: string[]) => t[0] === 'p' && t[1] === pubkey)
+      const myMessagesToThem = dmMessages.filter(
+        message => message.peer === pubkey && message.from === user.pubkey
       );
-      const theirMessagesToMe = dmEvents.filter(
-        ev => ev.pubkey === pubkey && ev.tags.some((t: string[]) => t[0] === 'p' && t[1] === user.pubkey)
+      const theirMessagesToMe = dmMessages.filter(
+        message => message.peer === pubkey && message.from !== user.pubkey
       );
 
       if (myMessagesToThem.length > 0 && (theirMessagesToMe.length === 0 ||
@@ -203,7 +309,7 @@ export default function MessagesPage() {
     }
 
     return { primaryConvos: primary, requestConvos: requests };
-  }, [conversations, followSet, acceptedSet, dmEvents, user]);
+  }, [conversations, followSet, acceptedSet, dmMessages, user]);
 
   // ── Per-conversation latest message & unread tracking ──────────
   // Build a map of peer pubkey -> { latestTimestamp, latestFromOther, unreadCount }
@@ -216,16 +322,14 @@ export default function MessagesPage() {
       let latestTimestamp = 0;
       let unreadCount = 0;
 
-      dmEvents.forEach(ev => {
-        const isFromMe = ev.pubkey === user.pubkey && ev.tags.some((t: string[]) => t[0] === 'p' && t[1] === pubkey);
-        const isToMe = ev.pubkey === pubkey && ev.tags.some((t: string[]) => t[0] === 'p' && t[1] === user.pubkey);
-        if (!isFromMe && !isToMe) return;
+      dmMessages.forEach(message => {
+        if (message.peer !== pubkey) return;
 
         // Track the latest message in this convo (from either side)
-        if (ev.created_at > latestTimestamp) latestTimestamp = ev.created_at;
+        if (message.created_at > latestTimestamp) latestTimestamp = message.created_at;
 
         // Count unread: only messages FROM the other person, after last read time
-        if (isToMe && ev.created_at > readTime) {
+        if (message.from !== user.pubkey && message.created_at > readTime) {
           unreadCount++;
         }
       });
@@ -233,7 +337,7 @@ export default function MessagesPage() {
       map.set(pubkey, { latestTimestamp, unreadCount });
     }
     return map;
-  }, [conversations, dmEvents, user, convoReadTimes]);
+  }, [conversations, dmMessages, user, convoReadTimes]);
 
   // Sort primary conversations: unread first (by latest time), then read by latest time
   const sortedPrimaryConvos = useMemo(() => {
@@ -309,13 +413,34 @@ export default function MessagesPage() {
     }
   }, [selectedPubkey, handleMarkConvoRead]);
 
+  const handleMessageSent = useCallback((rumor: Rumor) => {
+    if (!user) return;
+    const peer = nip17ConversationPeer(rumor, user.pubkey);
+    if (!peer) return;
+    const message: DmMessage = {
+      id: rumor.id,
+      eventId: rumor.id,
+      from: rumor.pubkey.toLowerCase(),
+      peer,
+      content: rumor.content,
+      created_at: rumor.created_at,
+      legacy: false,
+      kind: rumor.kind,
+      decrypted: true,
+    };
+    setDmMessages(prev => {
+      if (prev.some(m => m.id === message.id)) return prev;
+      return [...prev, message].sort((a, b) => a.created_at - b.created_at);
+    });
+  }, [user]);
+
   if (!user) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4 p-4">
         <Lock className="w-16 h-16 text-muted-foreground/30" />
         <h2 className="text-lg font-semibold">Log in to access messages</h2>
         <p className="text-sm text-muted-foreground text-center">
-          Your direct messages are encrypted end-to-end using NIP-04.
+          Direct messages use NIP-17 gift wraps (NIP-44 encrypted). Old NIP-04 kind 4 messages stay readable and are marked as old kind.
         </p>
       </div>
     );
@@ -483,7 +608,11 @@ export default function MessagesPage() {
               peerPubkey={selectedPubkey}
               myPubkey={user.pubkey}
               onBack={() => setSelectedPubkey('')}
-              dmEvents={dmEvents}
+              messages={dmMessages}
+              decrypting={decrypting}
+              decryptError={decryptError}
+              onRetry={() => setDecryptAttempt(a => a + 1)}
+              onMessageSent={handleMessageSent}
             />
           )
         ) : (
@@ -686,64 +815,71 @@ function PendingRequestView({ peerPubkey, onBack, onAccept, onDecline }: {
   );
 }
 
-interface DecryptedMessage {
-  id: string;
-  pubkey: string;
-  content: string;
-  created_at: number;
-  decrypted: boolean;
-}
-
-// ── Helpers: detect media URLs in decrypted message content ─────────
+// ── Helpers: detect media URLs and inline NIP-17 file data in message content ──
 const IMAGE_URL_RE = /https?:\/\/\S+\.(?:jpg|jpeg|png|gif|webp|svg|bmp|avif)(?:\?\S*)?/gi;
 const VIDEO_URL_RE = /https?:\/\/\S+\.(?:mp4|webm|mov|mkv|avi)(?:\?\S*)?/gi;
+const INLINE_IMAGE_RE = /data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+/gi;
+const INLINE_VIDEO_RE = /data:video\/(?:mp4|webm|quicktime);base64,[A-Za-z0-9+/=]+/gi;
 
-/** Extract media URLs and remaining text from a message */
+/** Extract media URLs/data and remaining text from a message */
 function parseMessageMedia(content: string): { text: string; images: string[]; videos: string[] } {
-  const images = content.match(IMAGE_URL_RE) || [];
-  const videos = content.match(VIDEO_URL_RE) || [];
-  // Remove media URLs from text display
+  const images = [...(content.match(IMAGE_URL_RE) || []), ...(content.match(INLINE_IMAGE_RE) || [])];
+  const videos = [...(content.match(VIDEO_URL_RE) || []), ...(content.match(INLINE_VIDEO_RE) || [])];
+  // Remove media entries from text display
   let text = content;
   for (const url of [...images, ...videos]) {
     text = text.replace(url, '').trim();
   }
+  // Other inline kind 15 file data is shown as an attachment label, not raw base64.
+  if (text.startsWith('data:') && images.length === 0 && videos.length === 0) {
+    text = '[File attachment]';
+  }
   return { text, images, videos };
 }
 
-function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
-  peerPubkey: string; myPubkey: string; onBack: () => void; dmEvents: any[];
+function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptError, onRetry, onMessageSent }: {
+  peerPubkey: string; myPubkey: string; onBack: () => void;
+  messages: DmMessage[]; decrypting: boolean; decryptError: string | null;
+  onRetry: () => void; onMessageSent: (rumor: Rumor) => void;
 }) {
   const { profile } = useNostrProfile(peerPubkey);
   const peerName = useDisplayName(peerPubkey, profile, peerPubkey.slice(0, 12));
   const { publish } = useNostrPublish();
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
-  const [decryptedMessages, setDecryptedMessages] = useState<DecryptedMessage[]>([]);
-  const [decrypting, setDecrypting] = useState(false);
-  const [decryptError, setDecryptError] = useState<string | null>(null);
-  const [decryptAttempt, setDecryptAttempt] = useState(0);
+  const [sendError, setSendError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const decryptedCache = useRef(new Map<string, DecryptedMessage>());
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => getDeletedDMs());
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const conversationMessages = messages
+    .filter(m => m.peer === peerPubkey && !deletedIds.has(m.id))
+    .sort((a, b) => a.created_at - b.created_at);
+
   // ── Delete a DM ────────────────────────────────────────────────
   const handleDelete = useCallback(async (eventId: string) => {
     setDeleting(true);
+    const target = conversationMessages.find(m => m.id === eventId);
     try {
-      // Publish NIP-09 deletion request (kind 5)
-      await publish({
-        kind: 5,
-        content: 'Deleted',
-        tags: [['e', eventId]],
-        created_at: Math.floor(Date.now() / 1000),
-      });
+      if (target?.legacy) {
+        // Old kind 4 keeps the public NIP-09 deletion path.
+        await publish({
+          kind: 5,
+          content: 'Deleted',
+          tags: [['e', eventId]],
+          created_at: Math.floor(Date.now() / 1000),
+        });
+      } else {
+        // NIP-17 messages delete via a gift-wrapped kind 5.
+        const signer = getActiveNip44Signer();
+        if (!signer) throw new Error('NIP-44 signer unavailable');
+        await sendNip17Deletion(signer, peerPubkey, eventId);
+      }
     } catch (e) {
-      console.warn('Failed to publish deletion event:', e);
+      console.warn('Failed to publish deletion event:', e instanceof Error ? e.message : 'unknown error');
       // Still hide locally even if relay publish fails
     }
-    // Always hide locally
     markDMDeleted(eventId);
     setDeletedIds(prev => {
       const next = new Set(prev);
@@ -752,7 +888,11 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
     });
     setConfirmDeleteId(null);
     setDeleting(false);
-  }, [publish]);
+  }, [publish, conversationMessages, peerPubkey]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [conversationMessages.length]);
 
   // ── Media upload state ───────────────────────────────────────────
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -762,103 +902,6 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [pendingMedia, setPendingMedia] = useState<{ url: string; type: 'image' | 'video' | 'audio' }[]>([]);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
-
-  // Filter DMs for this conversation (excluding locally deleted)
-  const rawMessages = dmEvents
-    .filter(ev => {
-      if (deletedIds.has(ev.id)) return false;
-      const isFromMe = ev.pubkey === myPubkey && ev.tags.some((t: string[]) => t[0] === 'p' && t[1] === peerPubkey);
-      const isToMe = ev.pubkey === peerPubkey && ev.tags.some((t: string[]) => t[0] === 'p' && t[1] === myPubkey);
-      return isFromMe || isToMe;
-    })
-    .sort((a, b) => a.created_at - b.created_at);
-
-  // Decrypt messages. Show each message as soon as it is decrypted, stop the
-  // loop at the first signer timeout or connection error, and keep failed
-  // messages out of the cache so Retry tries them again.
-  useEffect(() => {
-    let cancelled = false;
-    if (rawMessages.length === 0) {
-      void Promise.resolve().then(() => {
-        if (cancelled) return;
-        setDecryptedMessages([]);
-        setDecrypting(false);
-        setDecryptError(null);
-      });
-      return () => { cancelled = true; };
-    }
-
-    const decryptAll = async () => {
-      setDecrypting(true);
-      setDecryptError(null);
-      const signer = (window as any).nostr;
-      const nextMessages: DecryptedMessage[] = [];
-      let someFailed = false;
-
-      for (const msg of rawMessages) {
-        if (cancelled) return;
-        const cached = decryptedCache.current.get(msg.id);
-        if (cached) {
-          nextMessages.push(cached);
-          continue;
-        }
-        if (!signer?.nip04?.decrypt) {
-          if (!cancelled) {
-            setDecryptedMessages([...nextMessages]);
-            setDecryptError('The signer is not available to decrypt messages. Retry when the wallet is connected.');
-            setDecrypting(false);
-          }
-          return;
-        }
-
-        try {
-          // Decrypt: the "sender" for decrypt is whoever is NOT us
-          const otherPubkey = msg.pubkey === myPubkey ? peerPubkey : msg.pubkey;
-          const plaintext = await signer.nip04.decrypt(otherPubkey, msg.content);
-          if (cancelled) return;
-          const decryptedMessage: DecryptedMessage = {
-            id: msg.id,
-            pubkey: msg.pubkey,
-            content: plaintext,
-            created_at: msg.created_at,
-            decrypted: true,
-          };
-          decryptedCache.current.set(msg.id, decryptedMessage);
-          nextMessages.push(decryptedMessage);
-          setDecryptedMessages([...nextMessages]);
-        } catch (e) {
-          if (cancelled) return;
-          if (isSignerUnavailableError(e)) {
-            setDecryptedMessages([...nextMessages]);
-            setDecryptError('Decryption stopped because the signer is unavailable. Reconnect the wallet and retry.');
-            setDecrypting(false);
-            return;
-          }
-          someFailed = true;
-          nextMessages.push({
-            id: msg.id,
-            pubkey: msg.pubkey,
-            content: '[Encrypted message — unable to decrypt]',
-            created_at: msg.created_at,
-            decrypted: false,
-          });
-          setDecryptedMessages([...nextMessages]);
-        }
-      }
-
-      if (cancelled) return;
-      setDecryptedMessages(nextMessages);
-      if (someFailed) setDecryptError('Some messages could not be decrypted. Retry.');
-      setDecrypting(false);
-    };
-
-    void decryptAll();
-    return () => { cancelled = true; };
-  }, [rawMessages.length, peerPubkey, myPubkey, decryptAttempt]);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [decryptedMessages.length]);
 
   // ── File upload handler ──────────────────────────────────────────
   const handleFileUpload = useCallback(async (file: File) => {
@@ -910,6 +953,7 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
     setMessage('');
     setPendingMedia([]);
     setUploadError(null);
+    setSendError(null);
 
     setSending(true);
     try {
@@ -921,18 +965,17 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
       }
       const fullMessage = parts.join('\n');
 
-      // NIP-04 encryption is mandatory for kind 4 messages. A missing or
-      // refused encrypt throws before publish, so readable text never leaves.
-      const encryptedContent = await encryptDirectMessage((window as any).nostr, peerPubkey, fullMessage);
-
-      await publish({
-        kind: 4,
-        content: encryptedContent,
-        tags: [['p', peerPubkey]],
-        created_at: Math.floor(Date.now() / 1000),
-      });
+      // New messages go out only as NIP-17 wraps. A signer without NIP-44
+      // fails here; there is no silent fallback to legacy kind 4.
+      const signer = getActiveNip44Signer();
+      if (!signer) {
+        throw new Error('NIP-44 encryption is required for private messages. The message was not sent.');
+      }
+      const { rumor } = await sendNip17DirectMessage(signer, peerPubkey, fullMessage);
+      onMessageSent(rumor);
     } catch (e) {
-      console.error('Failed to send DM:', e);
+      console.error('Failed to send DM:', e instanceof Error ? e.message : 'unknown error');
+      setSendError(e instanceof Error ? e.message : 'The message was not sent.');
       // Restore the message on failure so the user doesn't lose it
       setMessage(textToSend);
       setPendingMedia(mediaToSend);
@@ -962,7 +1005,7 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
               <VerifiedBadge nip05={profile?.nip05} pubkey={peerPubkey} size="xs" />
             </div>
             <p className="text-[10px] text-muted-foreground flex items-center gap-1">
-              <Lock className="w-2.5 h-2.5" /> Encrypted
+              <Lock className="w-2.5 h-2.5" /> NIP-17 encrypted
             </p>
           </div>
         </Link>
@@ -974,28 +1017,28 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
           <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2">
             <p className="text-[11px] text-amber-700 dark:text-amber-400">{decryptError}</p>
             <button
-              onClick={() => setDecryptAttempt(a => a + 1)}
+              onClick={onRetry}
               className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-[11px] font-medium hover:bg-muted"
             >
               <RefreshCw className="w-3 h-3" /> Retry
             </button>
           </div>
         )}
-        {decrypting && decryptedMessages.length === 0 ? (
+        {decrypting && conversationMessages.length === 0 ? (
           <div className="text-center py-8">
             <div className="w-6 h-6 border-2 border-primary/20 border-t-primary rounded-full animate-spin mx-auto mb-2" />
             <p className="text-sm text-muted-foreground">Decrypting messages...</p>
           </div>
-        ) : decryptedMessages.length === 0 && rawMessages.length === 0 ? (
+        ) : conversationMessages.length === 0 ? (
           <div className="text-center py-8">
             <Lock className="w-8 h-8 mx-auto text-muted-foreground/30 mb-2" />
             <p className="text-sm text-muted-foreground">Messages are encrypted end-to-end.</p>
             <p className="text-xs text-muted-foreground mt-1">Send a message to start the conversation.</p>
           </div>
         ) : (
-          decryptedMessages.filter(m => !deletedIds.has(m.id)).map((msg, i) => {
+          conversationMessages.map((msg, i) => {
             const { text, images, videos } = parseMessageMedia(msg.content);
-            const isMine = msg.pubkey === myPubkey;
+            const isMine = msg.from === myPubkey;
             const isConfirming = confirmDeleteId === msg.id;
 
             return (
@@ -1081,10 +1124,22 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
                     {/* Text content + timestamp */}
                     <div className="px-3 py-2">
                       {text && <p className="whitespace-pre-wrap break-words">{text}</p>}
-                      <p className={`text-[10px] ${text ? 'mt-0.5' : ''} ${
+                      <p className={`text-[10px] flex items-center gap-1.5 ${text ? 'mt-0.5' : ''} ${
                         isMine ? 'text-primary-foreground/60' : 'text-muted-foreground'
                       }`}>
-                        {timeAgo(msg.created_at)}
+                        <span>{timeAgo(msg.created_at)}</span>
+                        {msg.legacy && (
+                          <span
+                            className={`rounded px-1 py-px text-[9px] font-medium ${
+                              isMine
+                                ? 'bg-primary-foreground/15 text-primary-foreground/80'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                            }`}
+                            title="Old NIP-04 kind 4 message"
+                          >
+                            Old kind 4 (NIP-04)
+                          </span>
+                        )}
                       </p>
                     </div>
                   </div>
@@ -1095,6 +1150,17 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
         )}
         <div ref={messagesEndRef} />
       </div>
+
+      {sendError && (
+        <div className="border-t border-border px-3 pt-2">
+          <div className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20">
+            <p className="text-xs text-red-500 flex-1">{sendError}</p>
+            <button onClick={() => setSendError(null)} className="text-red-500 hover:text-red-400">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Media preview strip */}
       {(pendingMedia.length > 0 || uploadError) && (

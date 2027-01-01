@@ -27,7 +27,7 @@ const FAQ_SECTIONS: { title: string; icon: React.ReactNode; items: FAQItem[] }[]
       },
       {
         question: 'Is my data private?',
-        answer: 'Posts on Nostr are public by default — anyone can read them on any relay. Direct messages (DMs) are encrypted end-to-end using NIP-04, so only you and the recipient can read them. Your private key (nsec) should never be shared with anyone.',
+        answer: 'Posts on Nostr are public by default, anyone can read them on any relay. Direct messages (DMs) use NIP-17: kind 14 messages inside NIP-59 gift wraps with NIP-44 encryption, so only you and the recipient can read them. Old NIP-04 kind 4 messages stay readable and are marked as old kind. Your private key (nsec) should never be shared with anyone.',
       },
     ],
   },
