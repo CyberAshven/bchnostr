@@ -31,6 +31,10 @@ npx --no-install vite build
 
 The repository still has pre-existing TypeScript and ESLint errors from the recovered source snapshot. New code should not add to them.
 
+## Rust core
+
+The BCH Missions fiat-to-satoshi arithmetic lives in `rust/missions_math` and uses exact arbitrary-precision integer arithmetic with no external crates. It compiles to WebAssembly with the toolchain pinned in `rust-toolchain.toml`. `src/lib/rust/missionsMathWasm.ts` is generated from the Rust source and committed; rebuild it with `npm run build:wasm`. The GitHub build runs the Rust tests and checks that the generated file matches a fresh build. `missionsMath.ts` is the JavaScript API over the bundled core.
+
 ## WizardConnect NIP-06
 
 The extension and message format are documented in [docs/wizardconnect-nip06.md](docs/wizardconnect-nip06.md). The wallet side must derive the NIP-06 key from its own mnemonic and answer the `nostr_sign_event_request`, `nostr_nip44_*` and `nostr_nip04_*` messages. The client side is implemented in `src/lib/wizardconnect/nip06.ts`.

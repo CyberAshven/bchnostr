@@ -21,6 +21,12 @@ jobs:
           node-version: "22"
           cache: npm
 
+      - name: Test Rust core and verify generated WASM
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --target wasm32-unknown-unknown
+          cargo test --locked --manifest-path rust/missions_math/Cargo.toml
+          node scripts/build-rust-wasm.mjs --check
+
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
