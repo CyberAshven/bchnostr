@@ -71,8 +71,10 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { getReadRelays, getRelays, isRelayAllowed } from '../../hooks/useNostrPublish';
-import { giftWrap, unwrapGift } from '../giftwrap';
+import { getReadRelays, getRelays } from '../../hooks/useNostrPublish';
+import { isRelayAllowed } from '../relayPolicy';
+import { giftWrap, unwrapGift, type Nip44Signer, type Rumor } from '../giftwrap';
+import { createNip17GiftWraps } from '../nip17';
 import { signRelayAuthTemplate } from '../relayAuth';
 import { encodeNostrGroupData, decodeNostrGroupData, MARMOT_GROUP_DATA_EXT } from './groupData';
 import {
@@ -89,6 +91,11 @@ export const KIND_GROUP_EVENT = 445;
 export const KIND_CHAT = 9;
 export const KIND_FILE = 15;
 
+export type MlsVisibility = 'private' | 'open';
+
+/** NIP-17 suggests another scheme above ~10; private groups wrap each member. */
+export const PRIVATE_MLS_MAX_MEMBERS = 8;
+
 const CIPHERSUITE = 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519' as const;
 const CIPHERSUITE_ID = '0x0001';
 const KEY_PACKAGE_LIFETIME = 7 * 24 * 60 * 60;
@@ -103,7 +110,7 @@ export interface MlsGroupRecord {
   adminPubKeys: string[];
   memberPubKeys: string[];
   ownerPubKey: string;
-  visibility: 'open';
+  visibility: MlsVisibility;
   createdAt: number;
   lastCommitAt?: number;
 }
@@ -148,6 +155,47 @@ async function signTemplate(
   const unsigned: UnsignedEvent = { ...template, pubkey };
   const id = getEventHash(unsigned);
   return signer.signEvent({ ...unsigned, id });
+}
+
+async function wrapPrivateRumor(
+  rumor: Rumor,
+  recipients: string[],
+): Promise<Event[]> {
+  if (recipients.length === 0) return [];
+  const signer = getSigner() as unknown as Nip44Signer;
+  if (!signer.nip44?.encrypt || !signer.nip44?.decrypt) {
+    throw new Error('This signer does not support NIP-44 encryption required for private MLS groups.');
+  }
+  return createNip17GiftWraps(rumor, signer, recipients);
+}
+
+/** Private MLS rumor: unsigned kind 445 carrying raw MLS bytes, wrapped per member. */
+export function unsignedMlsRumor(
+  senderPubKey: string,
+  nostrGroupIdHex: string,
+  mlsMsg: MlsMessage,
+): Rumor {
+  const base: UnsignedEvent = {
+    kind: KIND_GROUP_EVENT,
+    pubkey: senderPubKey,
+    created_at: Math.floor(Date.now() / 1000),
+    content: bytesToHex(encodeMlsBytes(mlsMsg)),
+    tags: [['h', nostrGroupIdHex]],
+  };
+  return { ...base, id: getEventHash(base) };
+}
+
+export function assertPrivateGroupCapacity(memberPubKeys: string[], invitees: string[]): void {
+  const members = new Set(memberPubKeys.map((pk) => pk.toLowerCase()));
+  for (const invitee of invitees) {
+    const normalized = invitee.toLowerCase();
+    if (normalized) members.add(normalized);
+  }
+  if (members.size > PRIVATE_MLS_MAX_MEMBERS) {
+    throw new Error(
+      `Private groups are capped at ${PRIVATE_MLS_MAX_MEMBERS} members. Create an open MLS group for more.`,
+    );
+  }
 }
 
 function bytesToB64(bytes: Uint8Array): string {
@@ -301,7 +349,7 @@ function loadIndexSync(pubkey: string): MlsGroupRecord[] {
       adminPubKeys: Array.isArray(r.adminPubKeys) ? r.adminPubKeys.filter((u): u is string => typeof u === 'string') : [],
       memberPubKeys: Array.isArray(r.memberPubKeys) ? r.memberPubKeys.filter((u): u is string => typeof u === 'string') : [pubkey],
       ownerPubKey: pubkey,
-      visibility: 'open',
+      visibility: r.visibility === 'private' ? 'private' : 'open',
       createdAt: typeof r.createdAt === 'number' ? r.createdAt : Math.floor(Date.now() / 1000),
       lastCommitAt: typeof r.lastCommitAt === 'number' ? r.lastCommitAt : undefined,
     });
@@ -1041,6 +1089,7 @@ export async function createMlsGroup(
   name: string,
   description = '',
   relays: string[] = [],
+  opts?: { visibility?: MlsVisibility },
 ): Promise<MlsGroupRecord> {
   const { impl } = await ensureMlsCrypto();
   const bundle = await loadOrCreateKeyPackage(pubkey);
@@ -1082,7 +1131,7 @@ export async function createMlsGroup(
     adminPubKeys: [pubkey],
     memberPubKeys: [pubkey],
     ownerPubKey: pubkey,
-    visibility: 'open',
+    visibility: opts?.visibility ?? 'open',
     createdAt: Math.floor(Date.now() / 1000),
   };
   saveState(pubkey, record.nostrGroupIdHex, state);
@@ -1129,25 +1178,41 @@ async function publishCommit(
   // A commit is encrypted with the epoch that made it (the receiver's current
   // state). Persist the advanced ratchet before publishing so a failed ack
   // can never reuse the same MLS generation.
-  const commitEvent = await buildKind445(previousState, result.commit, nostrGroupIdHex);
+  let commitEvents: Event[];
+  if (record?.visibility === 'private') {
+    const recipients = (welcome
+      ? coalescedMemberPubKeys(previousState)
+      : coalescedMemberPubKeys(result.newState)
+    ).filter((pk) => pk.toLowerCase() !== pubkey.toLowerCase());
+    commitEvents = recipients.length > 0
+      ? await wrapPrivateRumor(unsignedMlsRumor(pubkey, nostrGroupIdHex, result.commit), recipients)
+      : [];
+  } else {
+    commitEvents = [await buildKind445(previousState, result.commit, nostrGroupIdHex)];
+  }
   const welcomeRelays = welcome ? allowedRelays(welcome.relays) : [];
   const welcomeEvent = welcome && result.welcome
     ? await giftWrap(
       welcome.recipient,
       bytesToHex(encodeMlsBytes(result.welcome)),
       KIND_WELCOME,
-      [['relays', ...welcomeRelays], ['e', welcome.keyPackageEventId]],
+      [
+        ['relays', ...welcomeRelays],
+        ['e', welcome.keyPackageEventId],
+        ['visibility', record?.visibility ?? 'open'],
+      ],
     )
     : null;
   saveState(pubkey, nostrGroupIdHex, result.newState);
   updateRecordFromState(pubkey, nostrGroupIdHex, result.newState);
   const updated = findGroup(pubkey, nostrGroupIdHex);
   if (updated) {
-    updated.lastCommitAt = Math.max(updated.lastCommitAt ?? 0, commitEvent.created_at);
+    const commitAt = commitEvents[0]?.created_at ?? Math.floor(Date.now() / 1000);
+    updated.lastCommitAt = Math.max(updated.lastCommitAt ?? 0, commitAt);
     rememberGroup(pubkey, updated);
   }
   if (welcomeEvent) await publishEvents([...welcomeRelays, ...relays], [welcomeEvent]);
-  await publishEvents(relays, [commitEvent]);
+  if (commitEvents.length > 0) await publishEvents(relays, commitEvents);
 }
 
 export async function addMlsMembers(
@@ -1159,6 +1224,14 @@ export async function addMlsMembers(
   if (!record) throw new Error('MLS group not found');
   if (!record.adminPubKeys.includes(pubkey.toLowerCase())) {
     throw new Error('Only a group admin can add members');
+  }
+  const normalizedInvitees = [...new Set(
+    invitees.map((invitee) => invitee.toLowerCase()).filter(Boolean),
+  )];
+  if (record.visibility === 'private') {
+    const existing = new Set(record.memberPubKeys.map((pk) => pk.toLowerCase()));
+    const newInvitees = normalizedInvitees.filter((invitee) => !existing.has(invitee));
+    assertPrivateGroupCapacity(record.memberPubKeys, newInvitees);
   }
   const state = loadState(pubkey, nostrGroupIdHex);
   if (!state) throw new Error('MLS group state not found');
@@ -1221,16 +1294,26 @@ export async function sendMlsMessage(
   await paceAfterCommit(record);
   const payload = JSON.stringify(innerKind9(pubkey, text));
   const sent = await encryptMlsMessage(state, payload);
-  const pacedEvent = await buildKind445(sent.newState, sent.message, nostrGroupIdHex);
+  let published: Event[];
+  if (record.visibility === 'private') {
+    const others = record.memberPubKeys.filter((pk) => pk.toLowerCase() !== pubkey.toLowerCase());
+    const recipients = others.length > 0 ? others : [pubkey];
+    published = await wrapPrivateRumor(
+      unsignedMlsRumor(pubkey, nostrGroupIdHex, sent.message),
+      recipients,
+    );
+  } else {
+    published = [await buildKind445(sent.newState, sent.message, nostrGroupIdHex)];
+  }
   saveState(pubkey, nostrGroupIdHex, sent.newState);
-  await publishEvents(groupRelays(record), [pacedEvent]);
+  if (published.length > 0) await publishEvents(groupRelays(record), published);
   return {
-    id: pacedEvent.id,
+    id: published[0]?.id ?? bytesToHex(random32()),
     nostrGroupIdHex,
     from: pubkey,
     text,
     kind: KIND_CHAT,
-    at: pacedEvent.created_at,
+    at: published[0]?.created_at ?? Math.floor(Date.now() / 1000),
     mine: true,
   };
 }
@@ -1286,8 +1369,19 @@ export async function leaveMlsGroup(pubkey: string, nostrGroupIdHex: string): Pr
     await paceAfterCommit(record);
     const { impl } = await ensureMlsCrypto();
     const proposal = await createSelfRemoveProposal({ context: mlsContext(impl), state });
-    const event = await buildKind445(state, proposal.message, nostrGroupIdHex);
-    await publishEvents(groupRelays(record), [event]);
+    if (record.visibility === 'private') {
+      const others = record.memberPubKeys.filter((pk) => pk.toLowerCase() !== pubkey.toLowerCase());
+      if (others.length > 0) {
+        const wraps = await wrapPrivateRumor(
+          unsignedMlsRumor(pubkey, nostrGroupIdHex, proposal.message),
+          others,
+        );
+        if (wraps.length > 0) await publishEvents(groupRelays(record), wraps);
+      }
+    } else {
+      const event = await buildKind445(state, proposal.message, nostrGroupIdHex);
+      await publishEvents(groupRelays(record), [event]);
+    }
   }
   deleteState(pubkey, nostrGroupIdHex);
   forgetGroupRecord(pubkey, nostrGroupIdHex);
@@ -1330,7 +1424,7 @@ export async function joinMlsGroupFromWelcome(
     adminPubKeys: groupData?.adminPubKeys ?? [],
     memberPubKeys: coalescedMemberPubKeys(state),
     ownerPubKey: pubkey,
-    visibility: 'open',
+    visibility: 'private',
     createdAt: Math.floor(Date.now() / 1000),
   };
   if (groupData) {
@@ -1345,6 +1439,136 @@ export async function joinMlsGroupFromWelcome(
   return record;
 }
 
+export interface ProcessedMlsMessage {
+  kind: 'message' | 'commit' | 'rejected' | 'pending';
+  newState?: ClientState;
+  message?: {
+    text: string;
+    from: string;
+    at?: number;
+    kind?: number;
+  };
+}
+
+export async function processMlsMessageForState(
+  state: ClientState,
+  mlsMsg: MlsMessage,
+  adminPubKeys: string[],
+  onAdd?: (kp: KeyPackage) => void,
+): Promise<ProcessedMlsMessage> {
+  if (
+    mlsMsg.wireformat !== wireformats.mls_private_message &&
+    mlsMsg.wireformat !== wireformats.mls_public_message
+  ) {
+    return { kind: 'rejected' };
+  }
+  try {
+    const { impl } = await ensureMlsCrypto();
+    const epoch = messageEpoch(mlsMsg);
+    const addedKeyPackages: KeyPackage[] = [];
+    const processed = await processMessage({
+      context: mlsContext(impl),
+      state,
+      message: mlsMsg,
+      callback: createMlsIncomingPolicy(state, adminPubKeys, (kp) => {
+        addedKeyPackages.push(kp);
+        onAdd?.(kp);
+      }),
+    });
+    if ('actionTaken' in processed && processed.actionTaken === 'reject') {
+      return { kind: 'rejected' };
+    }
+    if (!(await verifyAddedKeyPackages(state, processed.newState, addedKeyPackages))) {
+      return { kind: 'rejected' };
+    }
+    if (processed.kind === 'applicationMessage') {
+      const parsed = parseApplicationPayload(processed.message);
+      let senderTree = processed.newState.ratchetTree;
+      if (epoch !== null && epoch < state.groupContext.epoch) {
+        const historical = state.historicalReceiverData.get(epoch);
+        if (!historical) return { kind: 'rejected' };
+        senderTree = historical.ratchetTree;
+      }
+      const from = authenticatedSender(
+        processed.newState,
+        processed.senderLeafIndex,
+        parsed.from,
+        senderTree,
+      );
+      const currentMembers = new Set(
+        coalescedMemberPubKeys(processed.newState).map((pk) => pk.toLowerCase()),
+      );
+      if (!from || !currentMembers.has(from.toLowerCase())) {
+        return { kind: 'rejected' };
+      }
+      return {
+        kind: 'message',
+        newState: processed.newState,
+        message: {
+          text: parsed.text,
+          from,
+          at: parsed.at,
+          kind: parsed.kind,
+        },
+      };
+    }
+    return { kind: 'commit', newState: processed.newState };
+  } catch {
+    // An out-of-order event (for example a message from the new epoch that
+    // arrived before its commit) is retried later instead of being marked
+    // processed and dropped.
+    return { kind: 'pending' };
+  }
+}
+
+interface MlsApplyResult {
+  message: MlsChatMessage | null;
+  changed: boolean;
+  pending?: boolean;
+}
+
+async function applyMlsMessage(
+  pubkey: string,
+  h: string,
+  mlsMsg: MlsMessage,
+  meta: { eventId: string; createdAt: number },
+): Promise<MlsApplyResult> {
+  const record = findGroup(pubkey, h);
+  const state = loadState(pubkey, h);
+  if (!record || !state) return { message: null, changed: false };
+  if (loadProcessed(pubkey).has(meta.eventId)) return { message: null, changed: false };
+  const result = await processMlsMessageForState(state, mlsMsg, record.adminPubKeys);
+  if (result.kind === 'pending') {
+    return { message: null, changed: false, pending: true };
+  }
+  markProcessed(pubkey, meta.eventId);
+  if (result.kind === 'rejected' || !result.newState) {
+    return { message: null, changed: false };
+  }
+  saveState(pubkey, h, result.newState);
+  updateRecordFromState(pubkey, h, result.newState);
+  if (result.kind === 'message' && result.message) {
+    return {
+      message: {
+        id: meta.eventId,
+        nostrGroupIdHex: h,
+        from: result.message.from,
+        text: result.message.text,
+        kind: result.message.kind ?? KIND_CHAT,
+        at: result.message.at ?? meta.createdAt,
+        mine: result.message.from.toLowerCase() === pubkey.toLowerCase(),
+      },
+      changed: false,
+    };
+  }
+  const updated = findGroup(pubkey, h);
+  if (updated) {
+    updated.lastCommitAt = Math.max(updated.lastCommitAt ?? 0, meta.createdAt);
+    rememberGroup(pubkey, updated);
+  }
+  return { message: null, changed: true };
+}
+
 export async function processMlsGroupEvent(
   pubkey: string,
   event: { id: string; kind: number; content: string; tags: string[][]; created_at: number },
@@ -1356,93 +1580,113 @@ export async function processMlsGroupEvent(
   const state = loadState(pubkey, h);
   if (!record || !state) return { message: null, changed: false };
   if (loadProcessed(pubkey).has(event.id)) return { message: null, changed: false };
+  let mlsMsg: MlsMessage | null;
   try {
-    const mlsMsg = await decryptKind445Content(
+    mlsMsg = await decryptKind445Content(
       state,
       event.content,
       historicalExporterSecrets(pubkey, h, state),
     );
-    if (!mlsMsg) return { message: null, changed: false, pending: true };
-    if (
-      mlsMsg.wireformat !== wireformats.mls_private_message &&
-      mlsMsg.wireformat !== wireformats.mls_public_message
-    ) {
-      markProcessed(pubkey, event.id);
-      return { message: null, changed: false };
-    }
-    const { impl } = await ensureMlsCrypto();
-    const epoch = messageEpoch(mlsMsg);
-    const addedKeyPackages: KeyPackage[] = [];
-    const processed = await processMessage({
-      context: mlsContext(impl),
-      state,
-      message: mlsMsg,
-      callback: createMlsIncomingPolicy(state, record.adminPubKeys, (kp) => addedKeyPackages.push(kp)),
-    });
-    if ('actionTaken' in processed && processed.actionTaken === 'reject') {
-      markProcessed(pubkey, event.id);
-      return { message: null, changed: false };
-    }
-    if (!(await verifyAddedKeyPackages(state, processed.newState, addedKeyPackages))) {
-      markProcessed(pubkey, event.id);
-      return { message: null, changed: false };
-    }
-    saveState(pubkey, h, processed.newState);
-    updateRecordFromState(pubkey, h, processed.newState);
-    markProcessed(pubkey, event.id);
-    if (processed.kind === 'applicationMessage') {
-      const parsed = parseApplicationPayload(processed.message);
-      let senderTree = processed.newState.ratchetTree;
-      if (epoch !== null && epoch < state.groupContext.epoch) {
-        const historical = state.historicalReceiverData.get(epoch);
-        if (!historical) return { message: null, changed: false };
-        senderTree = historical.ratchetTree;
-      }
-      const from = authenticatedSender(
-        processed.newState,
-        processed.senderLeafIndex,
-        parsed.from,
-        senderTree,
-      );
-      if (!from) return { message: null, changed: false };
-      return {
-        message: {
-          id: event.id,
-          nostrGroupIdHex: h,
-          from,
-          text: parsed.text,
-          kind: parsed.kind ?? KIND_CHAT,
-          at: parsed.at ?? event.created_at,
-          mine: from.toLowerCase() === pubkey.toLowerCase(),
-        },
-        changed: false,
-      };
-    }
-    const updated = findGroup(pubkey, h);
-    if (updated) {
-      updated.lastCommitAt = Math.max(updated.lastCommitAt ?? 0, event.created_at);
-      rememberGroup(pubkey, updated);
-    }
-    return { message: null, changed: true };
   } catch {
-    // An out-of-order event (for example a message from the new epoch that
-    // arrived before its commit) is retried later instead of being marked
-    // processed and dropped.
     return { message: null, changed: false, pending: true };
+  }
+  if (!mlsMsg) return { message: null, changed: false, pending: true };
+  return applyMlsMessage(pubkey, h, mlsMsg, { eventId: event.id, createdAt: event.created_at });
+}
+
+async function hasPublicMlsGroupEvent(
+  nostrGroupIdHex: string,
+  relays: string[],
+): Promise<boolean> {
+  const targets = allowedRelays(relays);
+  if (targets.length === 0) return false;
+  try {
+    const events = await getPool().querySync(
+      targets,
+      { kinds: [KIND_GROUP_EVENT], '#h': [nostrGroupIdHex], limit: 1 },
+      queryAuthParams(3000),
+    );
+    return events.length > 0;
+  } catch {
+    return false;
   }
 }
 
-async function ingestGiftWrap(pubkey: string, event: Event): Promise<MlsGroupRecord | null> {
-  if (loadProcessed(pubkey).has(event.id)) return null;
-  const rumor = await unwrapGift(event);
-  if (rumor.kind !== KIND_WELCOME) {
-    markProcessed(pubkey, event.id);
-    return null;
+interface MlsIngestResult {
+  joined?: MlsGroupRecord;
+  message?: MlsChatMessage;
+  changed?: boolean;
+  pending?: boolean;
+}
+
+async function ingestGiftWrap(pubkey: string, event: Event): Promise<MlsIngestResult> {
+  if (loadProcessed(pubkey).has(event.id)) return {};
+  let rumor: Rumor;
+  try {
+    rumor = await unwrapGift(event);
+  } catch {
+    return {};
   }
-  const bytes = mlsContentBytes(rumor);
-  const joined = await joinMlsGroupFromWelcome(pubkey, bytes);
+  if (rumor.kind === KIND_WELCOME) {
+    const bytes = mlsContentBytes(rumor);
+    const joined = await joinMlsGroupFromWelcome(pubkey, bytes);
+    let visibility: MlsVisibility;
+    const tagVisibility = rumor.tags.find((t) => t[0] === 'visibility')?.[1];
+    if (tagVisibility === 'open' || tagVisibility === 'private') {
+      visibility = tagVisibility;
+    } else {
+      visibility = (await hasPublicMlsGroupEvent(joined.nostrGroupIdHex, joined.relays))
+        ? 'open'
+        : 'private';
+    }
+    if (joined.visibility !== visibility) {
+      joined.visibility = visibility;
+      rememberGroup(pubkey, joined);
+    }
+    markProcessed(pubkey, event.id);
+    return { joined };
+  }
+  if (rumor.kind === KIND_GROUP_EVENT) {
+    const h = rumor.tags.find((t) => t[0] === 'h')?.[1];
+    if (!h) {
+      markProcessed(pubkey, event.id);
+      return {};
+    }
+    const record = findGroup(pubkey, h);
+    if (!record) {
+      markProcessed(pubkey, event.id);
+      return {};
+    }
+    if (rumor.pubkey.toLowerCase() === pubkey.toLowerCase()) {
+      markProcessed(pubkey, event.id);
+      return {};
+    }
+    if (!/^[0-9a-f]+$/i.test(rumor.content)) {
+      markProcessed(pubkey, event.id);
+      return {};
+    }
+    let mlsMsg: MlsMessage | null;
+    try {
+      mlsMsg = decodeMlsBytes(hexToBytes(rumor.content));
+    } catch {
+      mlsMsg = null;
+    }
+    if (!mlsMsg) {
+      markProcessed(pubkey, event.id);
+      return {};
+    }
+    const out = await applyMlsMessage(pubkey, h, mlsMsg, {
+      eventId: event.id,
+      createdAt: rumor.created_at,
+    });
+    return {
+      message: out.message ?? undefined,
+      changed: out.changed,
+      pending: out.pending,
+    };
+  }
   markProcessed(pubkey, event.id);
-  return joined;
+  return {};
 }
 
 export async function refetchMlsInbox(
@@ -1456,16 +1700,19 @@ export async function refetchMlsInbox(
     .catch(() => [] as Event[]);
   for (const wrap of giftWraps) {
     try {
-      await ingestGiftWrap(pubkey, wrap);
+      const result = await ingestGiftWrap(pubkey, wrap);
+      if (result.message) messages.push(result.message);
     } catch {
-      /* not an MLS welcome for us */
+      /* not an MLS welcome or private message for us */
     }
   }
   const groups = loadIndexSync(pubkey);
-  const groupIds = groups.map((g) => g.nostrGroupIdHex);
-  if (groupIds.length > 0) {
+  const openGroupIds = groups
+    .filter((g) => g.visibility === 'open')
+    .map((g) => g.nostrGroupIdHex);
+  if (openGroupIds.length > 0) {
     const groupEvents = await pool
-      .querySync(relays, { kinds: [KIND_GROUP_EVENT], '#h': groupIds }, queryAuthParams(6000))
+      .querySync(relays, { kinds: [KIND_GROUP_EVENT], '#h': openGroupIds }, queryAuthParams(6000))
       .catch(() => [] as Event[]);
     groupEvents.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
     let pending = groupEvents;
@@ -1498,7 +1745,7 @@ export function subscribeMls(pubkey: string, callbacks: MlsSessionCallbacks): ()
   };
 
   const subscribeGroup = (group: MlsGroupRecord) => {
-    if (closed || groupIds.has(group.nostrGroupIdHex)) return;
+    if (closed || group.visibility !== 'open' || groupIds.has(group.nostrGroupIdHex)) return;
     groupIds.add(group.nostrGroupIdHex);
     const closer = pool.subscribeMany(
       allowedRelays(group.relays),
@@ -1535,11 +1782,17 @@ export function subscribeMls(pubkey: string, callbacks: MlsSessionCallbacks): ()
       onevent: (event) => {
         const handle = (attempt: number) => {
           void ingestGiftWrap(pubkey, event)
-            .then((joined) => {
+            .then((result) => {
               if (closed) return;
-              if (joined) {
-                subscribeGroup(joined);
+              if (result.joined && result.joined.visibility === 'open') {
+                subscribeGroup(result.joined);
+              }
+              if (result.joined || result.message || result.changed) {
                 callbacks.onGroupsChanged?.(loadIndexSync(pubkey));
+              }
+              if (result.message) callbacks.onMessage?.(result.message);
+              if (result.pending && attempt < 5 && !loadProcessed(pubkey).has(event.id)) {
+                setTimeout(() => { if (!closed) handle(attempt + 1); }, 800);
               }
             })
             .catch(() => {

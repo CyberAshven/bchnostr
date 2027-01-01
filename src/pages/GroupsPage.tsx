@@ -15,6 +15,7 @@ import {
   ensureMlsKeyPackagePublished,
   leaveMlsGroup,
   loadMlsGroups,
+  PRIVATE_MLS_MAX_MEMBERS,
   refetchMlsInbox,
   removeMlsMember,
   sendMlsMessage,
@@ -94,6 +95,7 @@ export default function GroupsPage() {
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupMembers, setNewGroupMembers] = useState('');
+  const [newGroupVisibility, setNewGroupVisibility] = useState<'private' | 'open'>('private');
   const [inviteInput, setInviteInput] = useState('');
   const [messageText, setMessageText] = useState('');
   const [membersOpen, setMembersOpen] = useState(false);
@@ -209,11 +211,19 @@ export default function GroupsPage() {
       setError(e instanceof Error ? e.message : 'Invalid member list');
       return;
     }
+    const others = [...new Set(invitees.filter((pk) => pk !== user.pubkey.toLowerCase()))];
+    if (
+      newGroupVisibility === 'private'
+      && others.length > PRIVATE_MLS_MAX_MEMBERS - 1
+    ) {
+      setError(`Private groups can have at most ${PRIVATE_MLS_MAX_MEMBERS} members including you.`);
+      return;
+    }
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      const record = await createMlsGroup(user.pubkey, name, '', []);
+      const record = await createMlsGroup(user.pubkey, name, '', [], { visibility: newGroupVisibility });
       setGroups(await loadMlsGroups(user.pubkey));
       setSelectedId(record.nostrGroupIdHex);
       setNewGroupName('');
@@ -345,6 +355,35 @@ export default function GroupsPage() {
                 maxLength={80}
                 className="w-full bg-muted rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
               />
+              <div className="flex gap-1 bg-muted/60 rounded-lg p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setNewGroupVisibility('private')}
+                  className={`flex-1 py-1.5 rounded-md text-[11px] font-medium transition-colors ${
+                    newGroupVisibility === 'private'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Lock className="w-3 h-3 inline mr-1" /> Private (max {PRIVATE_MLS_MAX_MEMBERS})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewGroupVisibility('open')}
+                  className={`flex-1 py-1.5 rounded-md text-[11px] font-medium transition-colors ${
+                    newGroupVisibility === 'open'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Open (kind 445)
+                </button>
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                {newGroupVisibility === 'private'
+                  ? 'Gift-wrapped to each member; relays do not see a group id.'
+                  : 'Group events are published on relays with an opaque h tag.'}
+              </p>
               <textarea
                 value={newGroupMembers}
                 onChange={(e) => setNewGroupMembers(e.target.value)}
@@ -401,7 +440,7 @@ export default function GroupsPage() {
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold truncate">{group.name}</p>
                     <p className="text-[10px] text-muted-foreground">
-                      {group.memberPubKeys.length} member{group.memberPubKeys.length === 1 ? '' : 's'} · MLS
+                      {group.visibility === 'private' ? 'Private' : 'Open'} · {group.memberPubKeys.length} member{group.memberPubKeys.length === 1 ? '' : 's'}
                     </p>
                   </div>
                 </div>
@@ -426,7 +465,7 @@ export default function GroupsPage() {
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold truncate">{selected.name}</p>
               <p className="text-[11px] text-muted-foreground truncate">
-                {selected.memberPubKeys.length} member{selected.memberPubKeys.length === 1 ? '' : 's'} · MLS group {shortKey(selected.nostrGroupIdHex)}
+                {selected.visibility === 'private' ? 'Private' : 'Open'} · {selected.memberPubKeys.length} member{selected.memberPubKeys.length === 1 ? '' : 's'} · MLS group {shortKey(selected.nostrGroupIdHex)}
               </p>
             </div>
             <button
@@ -507,7 +546,9 @@ export default function GroupsPage() {
                 <MessageCircle className="w-10 h-10 opacity-30" />
                 <p className="text-sm">No messages yet.</p>
                 <p className="text-xs max-w-xs">
-                  Messages are MLS application messages; relays only see encrypted kind 445 events.
+                  {selected.visibility === 'private'
+                    ? 'Messages are gift-wrapped to each member; relays do not see the group id.'
+                    : 'Messages are MLS application messages; relays see encrypted kind 445 events.'}
                 </p>
               </div>
             ) : (

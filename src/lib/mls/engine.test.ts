@@ -1,12 +1,17 @@
 import { describe, it, expect } from 'vitest';
 import {
   acceptAll,
+  createCommit,
   createGroup,
   defaultProposalTypes,
+  encode,
   joinGroup,
   nodeTypes,
   makeCustomExtension,
+  mlsMessageEncoder,
+  privateKeyPackageEncoder,
   processMessage,
+  protocolVersions,
   wireformats,
 } from 'ts-mls';
 import {
@@ -22,9 +27,21 @@ import {
   mlsContext,
   parseApplicationPayload,
   authenticatedSender,
+  createMlsGroup,
   createMlsIncomingPolicy,
   leafIdentityContinuity,
+  loadMlsGroups,
+  joinMlsGroupFromWelcome,
+  addMlsMembers,
+  KIND_GROUP_EVENT,
+  PRIVATE_MLS_MAX_MEMBERS,
+  processMlsMessageForState,
+  unsignedMlsRumor,
+  assertPrivateGroupCapacity,
 } from './engine';
+import { getPublicKey } from 'nostr-tools';
+import { createNsecSigner } from '../nsecSigner';
+import { createNip17GiftWraps, unwrapNip17Wrap } from '../nip17';
 import { decodeNostrGroupData, encodeNostrGroupData, MARMOT_GROUP_DATA_EXT } from './groupData';
 import { hexToBytes } from '@noble/hashes/utils.js';
 
@@ -253,4 +270,169 @@ describe('MLS Marmot engine', () => {
     const crafted = { ...withB.newState, ratchetTree: tree };
     expect(leafIdentityContinuity(withB.newState, crafted, [cKp.publicPackage])).toBe(false);
   });
+  it('caps private MLS groups at 8 members', async () => {
+    expect(PRIVATE_MLS_MAX_MEMBERS).toBe(8);
+    const members = Array.from({ length: 8 }, (_, i) => i.toString(16).padStart(2, '0').repeat(32));
+    const ninth = '99'.repeat(32);
+    expect(() => assertPrivateGroupCapacity(members, [])).not.toThrow();
+    expect(() => assertPrivateGroupCapacity(members.slice(0, 7), [members[7]!])).not.toThrow();
+    expect(() => assertPrivateGroupCapacity(members, [ninth])).toThrow(/capped at 8 members/i);
+    // Already counted members do not consume another slot.
+    expect(() => assertPrivateGroupCapacity(members, [members[0]!])).not.toThrow();
+
+    const owner = 'e1'.repeat(32);
+    const group = await createMlsGroup(owner, 'private crew', '', [], { visibility: 'private' });
+    expect(group.visibility).toBe('private');
+    const indexKey = `bchnostr:mls:index:${owner}`;
+    const stored = JSON.parse(localStorage.getItem(indexKey) || '[]') as Array<Record<string, unknown>>;
+    const rec = stored.find((r) => r.nostrGroupIdHex === group.nostrGroupIdHex);
+    expect(rec).toBeDefined();
+    rec!.memberPubKeys = [owner, ...members.slice(0, 7)];
+    localStorage.setItem(indexKey, JSON.stringify(stored));
+    await expect(addMlsMembers(owner, group.nostrGroupIdHex, [ninth])).rejects.toThrow(/capped at 8 members/i);
+  });
+
+  it('stores open/private visibility on created groups', async () => {
+    const owner = 'e2'.repeat(32);
+    const open = await createMlsGroup(owner, 'open crew');
+    const priv = await createMlsGroup(owner, 'secret crew', '', [], { visibility: 'private' });
+    expect(open.visibility).toBe('open');
+    expect(priv.visibility).toBe('private');
+    const groups = await loadMlsGroups(owner);
+    expect(groups.find((g) => g.nostrGroupIdHex === open.nostrGroupIdHex)?.visibility).toBe('open');
+    expect(groups.find((g) => g.nostrGroupIdHex === priv.nostrGroupIdHex)?.visibility).toBe('private');
+  });
+
+  it('gift-wraps private MLS rumors without exposing h or text on the outer wrap', async () => {
+    const aliceSk = new Uint8Array(32).fill(0x11);
+    const bobSk = new Uint8Array(32).fill(0x22);
+    const alicePk = getPublicKey(aliceSk);
+    const bobPk = getPublicKey(bobSk);
+    const alice = createNsecSigner(aliceSk);
+    const bob = createNsecSigner(bobSk);
+    const { impl } = await ensureMlsCrypto();
+    const aKp = await generateMlsKeyPackage(alicePk);
+    const bKp = await generateMlsKeyPackage(bobPk);
+    const aState = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(61),
+      keyPackage: aKp.publicPackage,
+      privateKeyPackage: aKp.privatePackage,
+    });
+    const added = await commitAddMember(aState, bKp.publicPackage);
+    const bState = await joinGroup({
+      context: mlsContext(impl),
+      welcome: added.welcome!.welcome,
+      keyPackage: bKp.publicPackage,
+      privateKeys: bKp.privatePackage,
+    });
+    const payload = JSON.stringify(innerKind9(alicePk, 'hidden private group text'));
+    const sent = await encryptMlsMessage(added.newState, payload);
+    const h = 'ab'.repeat(32);
+    const rumor = unsignedMlsRumor(alicePk, h, sent.message);
+    expect(rumor.kind).toBe(KIND_GROUP_EVENT);
+    expect(rumor.tags).toEqual([['h', h]]);
+    expect(rumor.content).toMatch(/^[0-9a-f]+$/);
+
+    const wraps = await createNip17GiftWraps(rumor, alice, [bobPk]);
+    const forBob = wraps.find((w) => w.tags.some((t) => t[0] === 'p' && t[1] === bobPk))!;
+    expect(forBob).toBeDefined();
+    expect(forBob.kind).toBe(1059);
+    expect(forBob.tags.some((t) => t[0] === 'h')).toBe(false);
+    expect(JSON.stringify(forBob)).not.toContain('hidden private group text');
+    expect(JSON.stringify(forBob)).not.toContain(h);
+
+    const opened = await unwrapNip17Wrap(forBob, bob);
+    expect(opened.rumor.kind).toBe(KIND_GROUP_EVENT);
+    expect(opened.rumor.content).toBe(rumor.content);
+    const mlsMsg = decodeMlsBytes(hexToBytes(opened.rumor.content));
+    expect(mlsMsg).not.toBeNull();
+    const processed = await processMessage({
+      context: mlsContext(impl),
+      state: bState,
+      message: mlsMsg!,
+      callback: acceptAll,
+    });
+    expect(processed.kind).toBe('applicationMessage');
+    if (processed.kind === 'applicationMessage') {
+      expect(parseApplicationPayload(processed.message).text).toBe('hidden private group text');
+    }
+  });
+
+  it('does not duplicate a group when the same welcome is replayed', async () => {
+    const owner = 'e3'.repeat(32);
+    const joiner = 'e4'.repeat(32);
+    const { impl } = await ensureMlsCrypto();
+    const ownerKp = await generateMlsKeyPackage(owner);
+    const joinerKp = await generateMlsKeyPackage(joiner);
+    const ownerState = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(71),
+      keyPackage: ownerKp.publicPackage,
+      privateKeyPackage: ownerKp.privatePackage,
+    });
+    const added = await commitAddMember(ownerState, joinerKp.publicPackage);
+    expect(added.welcome).toBeDefined();
+    const toB64 = (bytes: Uint8Array) => {
+      let bin = '';
+      for (const b of bytes) bin += String.fromCharCode(b);
+      return btoa(bin);
+    };
+    const publicB64 = toB64(encode(mlsMessageEncoder, {
+      version: protocolVersions.mls10,
+      wireformat: wireformats.mls_key_package,
+      keyPackage: joinerKp.publicPackage,
+    }));
+    const privateB64 = toB64(encode(privateKeyPackageEncoder, joinerKp.privatePackage));
+    localStorage.setItem(
+      `bchnostr:mls:kp:${joiner}`,
+      JSON.stringify({ publicB64, privateB64 }),
+    );
+    const welcomeBytes = encodeMlsBytes(added.welcome!);
+    const first = await joinMlsGroupFromWelcome(joiner, welcomeBytes);
+    expect(first.visibility).toBe('private');
+    const second = await joinMlsGroupFromWelcome(joiner, welcomeBytes);
+    const groups = await loadMlsGroups(joiner);
+    expect(groups).toHaveLength(1);
+    expect(second.nostrGroupIdHex).toBe(first.nostrGroupIdHex);
+  });
+
+  it('rejects a message sent by a removed member after the removal commit', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const aKp = await generateMlsKeyPackage('a1'.repeat(32));
+    const bKp = await generateMlsKeyPackage('b1'.repeat(32));
+    const aState = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(81),
+      keyPackage: aKp.publicPackage,
+      privateKeyPackage: aKp.privatePackage,
+    });
+    const added = await commitAddMember(aState, bKp.publicPackage);
+    const bState = await joinGroup({
+      context: mlsContext(impl),
+      welcome: added.welcome!.welcome,
+      keyPackage: bKp.publicPackage,
+      privateKeys: bKp.privatePackage,
+    });
+    const removed = await createCommit({
+      context: mlsContext(impl),
+      state: added.newState,
+      extraProposals: [{
+        proposalType: defaultProposalTypes.remove,
+        remove: { removed: 1 },
+      }],
+    });
+    const sentByRemoved = await encryptMlsMessage(
+      bState,
+      JSON.stringify(innerKind9('b1'.repeat(32), 'from removed member')),
+    );
+    const outcome = await processMlsMessageForState(
+      removed.newState,
+      sentByRemoved.message,
+      ['a1'.repeat(32)],
+    );
+    expect(outcome.kind).toBe('rejected');
+    expect(outcome.message).toBeUndefined();
+  });
+
 });
