@@ -8,6 +8,7 @@ import { useAppContext } from '../hooks/useAppContext';
 import PostCard, { useCommunityGate, TipSocialProof, computeTipSummary } from '../components/PostCard';
 import { resolveTipTokens } from '../lib/tipTokens';
 import NoteContent from '../components/NoteContent';
+import ContentWarningGate from '../components/ContentWarningGate';
 import BCHTipButton from '../components/BCHTipButton';
 import UserBadges from '../components/UserBadges';
 import EmojiPicker from '../components/EmojiPicker';
@@ -925,7 +926,9 @@ function ReplyThread({
           </div>
 
           {/* Post text */}
-          <NoteContent content={event.content} tags={event.tags} collapsible collapseHeight={560} />
+          <ContentWarningGate tags={event.tags}>
+            <NoteContent content={event.content} tags={event.tags} collapsible collapseHeight={560} />
+          </ContentWarningGate>
 
           {/* Translation */}
           {translation && (

@@ -4,6 +4,9 @@ import { ExternalLink, Globe, Play, Pause, Volume2, X, ZoomIn, Download, Chevron
 import { nip19 } from 'nostr-tools';
 import { useNostrProfile, useNostrEvent, findProfileByName } from '../hooks/useNostrQuery';
 import TokenCard from './TokenCard';
+import { getSubject } from '../lib/nip14';
+import { parseCustomEmojiTags } from '../lib/nip30';
+import { isSensitiveContent } from '../lib/nip36';
 
 interface NoteContentProps {
   content: string;
@@ -19,6 +22,7 @@ interface NoteContentProps {
 
 export default function NoteContent({ content, tags = [], collapsible = false, collapseHeight = 480, fadeFromClass = 'from-background' }: NoteContentProps) {
   const parts = parseContent(content, tags);
+  const subject = getSubject(tags);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
   // ── Collapse tall content behind a "Show more" toggle ──────────────
@@ -98,6 +102,9 @@ export default function NoteContent({ content, tags = [], collapsible = false, c
 
   return (
     <div className="text-sm leading-relaxed">
+      {subject && (
+        <div className="font-semibold text-sm mb-1 break-words">{subject}</div>
+      )}
       <div
         ref={collapseRef}
         className={`whitespace-pre-wrap break-words${isCollapsed ? ' relative overflow-hidden' : ''}`}
@@ -155,6 +162,17 @@ export default function NoteContent({ content, tags = [], collapsible = false, c
           );
           if (p.type === 'token') return (
             <TokenCard key={i} symbol={p.value} />
+          );
+          if (p.type === 'emoji') return (
+            <img
+              key={i}
+              src={p.url}
+              alt={`:${p.value}:`}
+              title={`:${p.value}:`}
+              className="inline-block w-[1.35em] h-[1.35em] align-text-bottom mx-0.5 object-contain"
+              loading="lazy"
+              decoding="async"
+            />
           );
           if (p.type === 'mention') return (
             <ProfileMention key={i} pubkey={p.value} />
@@ -1100,11 +1118,12 @@ function LinkPreview({ url }: { url: string }) {
 
 // ── Content Parser ────────────────────────────────────────────────
 interface ContentPart {
-  type: 'text' | 'url' | 'image' | 'video' | 'audio' | 'embed' | 'hashtag' | 'mention' | 'nostr' | 'link' | 'at-mention' | 'token';
+  type: 'text' | 'url' | 'image' | 'video' | 'audio' | 'embed' | 'hashtag' | 'mention' | 'nostr' | 'link' | 'at-mention' | 'token' | 'emoji';
   value: string;   // URL for links, text for display; ticker symbol for 'token'
   display?: string; // display text for 'link' type
   noteId?: string; // for nevent/note links
   mime?: string; // explicit mime type from imeta tags
+  url?: string; // custom emoji image URL (NIP-30)
 }
 
 // ── Profile Mention (hex pubkey → display name) ──────────────────
@@ -1177,7 +1196,9 @@ function EmbeddedNote({ noteId }: { noteId: string }) {
   }
 
   const name = profile?.display_name || profile?.name || event.pubkey.slice(0, 8);
-  const preview = event.content.trim().slice(0, 280);
+  const preview = isSensitiveContent(event.tags)
+    ? 'Sensitive content hidden until opened'
+    : event.content.trim().slice(0, 280);
 
   return (
     <Link
@@ -1267,6 +1288,7 @@ const URL_REGEX = new RegExp(
 function parseContent(content: string, tags: string[][]): ContentPart[] {
   const parts: ContentPart[] = [];
   const urlParts = content.split(URL_REGEX);
+  const customEmoji = parseCustomEmojiTags(tags);
 
   // Build a map of URL -> mime type from imeta tags so we can identify
   // Blossom URLs (bare sha256 hashes) that have no file extension
@@ -1327,7 +1349,7 @@ function parseContent(content: string, tags: string[][]): ContentPart[] {
     } else {
       let lastIndex = 0;
       // Detect: #hashtags, nostr: bech32 mentions, #[idx] legacy tag refs, and @username raw mentions
-      const combinedRegex = /(?:#(\w{2,})|nostr:(npub1[a-z0-9]+|nprofile1[a-z0-9]+|note1[a-z0-9]+|nevent1[a-z0-9]+|naddr1[a-z0-9]+)|#\[(\d+)\]|(?:^|[\s(])(@[a-zA-Z0-9_]{1,64})|(?:^|[\s(])\$([A-Za-z][A-Za-z0-9]{1,9})\b)/g;
+      const combinedRegex = /(?:#(\w{2,})|nostr:(npub1[a-z0-9]+|nprofile1[a-z0-9]+|note1[a-z0-9]+|nevent1[a-z0-9]+|naddr1[a-z0-9]+)|#\[(\d+)\]|(?:^|[\s(])(@[a-zA-Z0-9_]{1,64})|(?:^|[\s(])\$([A-Za-z][A-Za-z0-9]{1,9})\b|:([A-Za-z0-9_-]+):)/g;
       let match;
 
       while ((match = combinedRegex.exec(segment)) !== null) {
@@ -1387,6 +1409,10 @@ function parseContent(content: string, tags: string[][]): ContentPart[] {
             parts.push({ type: 'text', value: matched.slice(0, prefixLen) });
           }
           parts.push({ type: 'token', value: ticker });
+        } else if (match[6]) {
+          const emoji = customEmoji.get(match[6]);
+          if (emoji) parts.push({ type: 'emoji', value: emoji.name, url: emoji.url });
+          else parts.push({ type: 'text', value: match[0] });
         }
         lastIndex = match.index + match[0].length;
       }

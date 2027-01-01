@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNostrQuery } from './useNostrQuery';
 import { useNostrPublish, getReadRelays } from './useNostrPublish';
+import { useNostrCount } from './useNostrCount';
 
 // ══════════════════════════════════════════════════════════════════
 //  FOLLOW LIST — priority-relay architecture
@@ -517,6 +518,18 @@ export function useFollowers(pubkey: string | undefined) {
     });
   }, [events, pubkey]);
 
-  return { followers, followerCount: followers.length, loading };
+  // NIP-45: ask relays for a COUNT so the displayed follower total is not
+  // capped by the 1000-event subscription limit. Relays without COUNT return
+  // nothing and the count falls back to the loaded list.
+  const { count: relayFollowerCount } = useNostrCount({
+    filters: pubkey ? [{ kinds: [3], '#p': [pubkey] }] : [],
+    enabled: !!pubkey,
+  });
+
+  return {
+    followers,
+    followerCount: Math.max(followers.length, relayFollowerCount),
+    loading,
+  };
 }
 

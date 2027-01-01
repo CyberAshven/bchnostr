@@ -7,6 +7,7 @@ import { useNostrPublish } from '../hooks/useNostrPublish';
 import { useNostrQuery, useNostrProfile } from '../hooks/useNostrQuery';
 import MentionTextarea from './MentionTextarea';
 import NoteContent from './NoteContent';
+import ContentWarningGate from './ContentWarningGate';
 import { timeAgo } from '../lib/utils';
 import { safeUrl } from '../lib/podcast';
 
@@ -292,7 +293,9 @@ function CommentItem({
             <span className="text-[11px] text-muted-foreground">· {timeAgo(comment.created_at)}</span>
           </div>
           <div className="text-sm mt-0.5 break-words">
-            <NoteContent content={comment.content} tags={comment.tags} />
+            <ContentWarningGate tags={comment.tags}>
+              <NoteContent content={comment.content} tags={comment.tags} />
+            </ContentWarningGate>
           </div>
 
           <div className="mt-1">

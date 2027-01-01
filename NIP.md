@@ -2137,6 +2137,9 @@ client implements in this repository.
 | NIP-07 | Yes | `window.nostr` signer interface for nsec, extensions and business identities. |
 | NIP-09 | Yes | Kind 5 deletion requests. |
 | NIP-10 | Yes | Reply/root `e` tags and thread views. |
+| NIP-11 | Yes | Relay Settings fetches NIP-11 documents and shows name, description, supported NIPs, limits, minimum PoW and terms (`nip11.ts`). |
+| NIP-13 | Yes | Opt-in composer difficulty (8–16 bits). Mining runs in a Web Worker with progress and a 2 second timeout; the publisher refuses an unmet target. Relay minimum PoW is shown from NIP-11 (`nip13.ts`, `powWorker.ts`). |
+| NIP-14 | Yes | Subject tag in post options, shown above note content and copied on inline replies (`nip14.ts`). |
 | NIP-17 | Yes | 1:1 private messages in Messages and Exchange trade chat: kind 14 rumor in NIP-59 seal/gift wrap, NIP-44 v2 encryption, kind 10050 DM relay list, and the Paytaca discovery relay; old kind 4 messages stay readable and are marked old kind. Interop vectors and a local relay exchange with OPTN Wallet and Paytaca NIP-17 code pass (`src/lib/nip17.ts`, `src/lib/nip17Relay.ts`). |
 | NIP-18 | Yes | Kind 6 / 16 reposts. |
 | NIP-19 | Yes | `npub`, `nsec`, `note`, `nevent`, `nprofile`, `naddr` and cashaddr handling through nostr-tools. |
@@ -2145,11 +2148,16 @@ client implements in this repository.
 | NIP-23 | Yes | Kind 30023 long-form articles and drafts. |
 | NIP-25 | Yes | Kind 7 reactions. |
 | NIP-27 | Yes | `nostr:` mentions and event references in notes. |
+| NIP-30 | Yes | `emoji` tags parsed and `:shortcode:` replaced with custom emoji images in note content (`nip30.ts`). |
 | NIP-32 | Yes | Kind 1985 labels and NIP-32 content origin labels. |
+| NIP-36 | Yes | Content warning tag in post options, click-to-reveal gate on notes and sensitive preview markers (`nip36.ts`). |
+| NIP-37 | Yes | Kind 31234 draft wraps, kind 1234 checkpoints and kind 10013 private relay lists; composer can save an encrypted draft to relays (`nip37.ts`). |
 | NIP-40 | Yes | `expiration` tags for expiring ad/boost events. |
 | NIP-42 | Yes | Relay AUTH challenges (kind 22242) are signed and answered; auth-required publish and REQ flows resend after AUTH completes (`relayAuth.ts`, relay pool, publish sockets and MLS pool). |
 | NIP-44 | Yes | Versioned encrypted payloads through the active signer. |
+| NIP-45 | Yes | `COUNT` transport with approximate counts and HyperLogLog parsing, merging and offset helpers; follower totals use relay COUNT when available (`nip45.ts`, `nip45Client.ts`, `useNostrCount.ts`). |
 | NIP-46 | Yes | Bunker remote signer login and session signer. |
+| NIP-49 | Yes | `ncryptsec` export in Your Keys with NFKC password normalization and selectable scrypt cost 16–18 (`nip49.ts`). |
 | NIP-50 | Yes | Full-text profile and post search over NIP-50 relays. |
 | NIP-51 | Yes | Kind 10000 mute list, 10003 bookmarks, 30005 playlists. |
 | NIP-52 | Yes | Calendar date/time events (31922/31923) and RSVPs (31925). |
@@ -2159,7 +2167,10 @@ client implements in this repository.
 | NIP-57 | Partial | Kind 9735 receipts used for BCH tips/pledges; Lightning zaps are not offered. |
 | NIP-58 | Yes | Kind 8 / 30009 badge awards and definitions. |
 | NIP-59 | Yes | Gift wrap (kind 13 seal, 1059 wrap) for private messages, MLS welcomes and private MLS group events. |
+| NIP-62 | Yes | Kind 62 request to vanish in Security, with global `ALL_RELAYS` broadcast or selected relay targets and confirmation (`nip62.ts`). |
 | NIP-65 | Yes | Kind 10002 relay list read/write configuration. |
+| NIP-67 | Yes | EOSE completeness hints (`finish`, `more`, `auth`) parsed in the relay query hook; `hasMore` is exposed and unknown hints are ignored (`nip67.ts`). |
+| NIP-70 | Yes | Protected `["-"]` tag in post options. Publishing answers relay AUTH before resend, and reposts of protected events do not embed the event JSON (`nip70.ts`). |
 | NIP-71 | Yes | Addressable video events (34235 / 34236). |
 | NIP-72 | Yes | Kind 34550 communities and kind 4550 approvals/removals. |
 | NIP-73 | Yes | External content ids for podcasts, videos and merchant campaigns. |
@@ -2174,4 +2185,4 @@ client implements in this repository.
 | NIP-B7 | Yes | Blossom uploads and blob URLs (BUD-02 kind 24242 auth). |
 | NIP-EE / Marmot | Yes | Open and private MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events for open groups, gift-wrapped kind 445 rumors to each member for private groups (capped at 8 members), unsigned kind 9 payloads with the NIP-01 id (inbound kind 15 payloads are parsed), OPTN 0xF2F1 account-identity proof generation (raw-key signers) and peer verification, current Paytaca NIP-44 exporter kind 445 and Paytaca text credentials, plus the legacy Paytaca kind 30078 envelope (30117/30118/30119) and both `paytaca:mls-key-package` / `paytaca:mls-kp` key package forms as best effort (`src/lib/mls/engine.ts`, `identityProof.ts`). Interop vectors and local relay tests with OPTN and Paytaca code pass. NIP-EE is now marked unrecommended in favor of the adopted Marmot profile; Marmot v2 proof 0x8009 and 442 PQ welcomes are not implemented yet. |
 
-Not implemented in this client: NIP-11 relay info UI, NIP-13 proof of work, NIP-14 subject, NIP-30 custom emoji, NIP-36 content warning, NIP-37 draft wraps, NIP-45 COUNT requests, NIP-47 Nostr Wallet Connect, NIP-49 `ncryptsec` export, NIP-60/61 Cashu, NIP-62 request to vanish, NIP-64 chess PGN events, NIP-67 EOSE hints, NIP-68 picture-first feeds, NIP-69 P2P order events, NIP-70 protected events, NIP-75 zap goals, NIP-77 negentropy, NIP-82 software applications, NIP-84 highlights, NIP-85 trusted assertions, NIP-87 Cashu/Fedimint discovery, NIP-A0 voice messages, NIP-A3 payto, NIP-A4 public messages, NIP-C0 code snippets, NIP-C7 chats and NIP-F4 podcasts.
+Not implemented in this client: NIP-47 Nostr Wallet Connect, NIP-60/61 Cashu, NIP-64 chess PGN events, NIP-68 picture-first feeds, NIP-69 P2P order events, NIP-75 zap goals, NIP-77 negentropy, NIP-82 software applications, NIP-84 highlights, NIP-85 trusted assertions, NIP-87 Cashu/Fedimint discovery, NIP-A0 voice messages, NIP-A3 payto, NIP-A4 public messages, NIP-C0 code snippets, NIP-C7 chats and NIP-F4 podcasts.

@@ -1,7 +1,8 @@
 import { useCallback } from 'react';
-import { getEventHash, type UnsignedEvent, type Event } from 'nostr-tools';
+import { getEventHash, verifyEvent, type UnsignedEvent, type Event } from 'nostr-tools';
 import { answerRelayAuth } from '../lib/relayAuth';
 import { isRelayAllowed } from '../lib/relayPolicy';
+import { MAX_BROWSER_POW_DIFFICULTY, mineEventPow, readNonceTag } from '../lib/nip13';
 
 // ── Client identification tag (NIP-89) ─────────────────────────────
 // Full NIP-89 client tag: ["client", name, handler-address, relay-hint]
@@ -121,12 +122,67 @@ export function getLocalEvents(): Event[] {
   return localEvents;
 }
 
+export interface PublishOptions {
+  /** Override the configured write relays (used by NIP-62 targeted vanish
+   *  requests and private-content relay lists). Policy filtering still applies. */
+  relays?: string[];
+}
+
+export type PublishInput = Omit<UnsignedEvent, 'pubkey'> & Partial<Pick<Event, 'id' | 'sig' | 'pubkey'>>;
+
+interface PublishSigner {
+  getPublicKey(): Promise<string>;
+  signEvent(event: UnsignedEvent & { id: string }): Promise<Event>;
+}
+
 export function useNostrPublish() {
-  const publish = useCallback(async (event: Omit<UnsignedEvent, 'pubkey'>) => {
-    if (!(window as any).nostr) {
-      throw new Error('No Nostr extension found');
+  const publish = useCallback(async (event: PublishInput, options?: PublishOptions) => {
+    const isPreSigned = typeof event.id === 'string'
+      && typeof event.sig === 'string'
+      && typeof event.pubkey === 'string';
+    let pubkey: string;
+    let signed: Event;
+
+    if (isPreSigned) {
+      const candidate: Event = {
+        kind: event.kind,
+        content: event.content,
+        created_at: event.created_at,
+        tags: event.tags || [],
+        pubkey: event.pubkey as string,
+        id: event.id as string,
+        sig: event.sig as string,
+      };
+      if (!verifyEvent(candidate)) throw new Error('Cannot publish an event with an invalid signature');
+      pubkey = candidate.pubkey;
+      signed = candidate;
+    } else {
+      const signer = (window as unknown as { nostr?: PublishSigner }).nostr;
+      if (!signer) {
+        throw new Error('No Nostr extension found');
+      }
+      pubkey = await signer.getPublicKey();
+      let tags = event.tags || [];
+
+      // Inject client tag on content-creating events so we can count
+      // BCHNostr-specific users (not all #bch posters across the network)
+      if (CLIENT_TAG_KINDS.has(event.kind) && !tags.some(t => t[0] === 'client')) {
+        tags = [...tags, CLIENT_TAG];
+      }
+
+      let unsigned: UnsignedEvent & { id?: string } = { ...event, tags, pubkey };
+      // NIP-13: a nonce tag with a committed target difficulty asks the
+      // publisher to mine the event hash before signing.
+      const nonceTag = readNonceTag(tags);
+      if (nonceTag && nonceTag.targetDifficulty !== undefined && nonceTag.targetDifficulty > 0) {
+        if (nonceTag.targetDifficulty > MAX_BROWSER_POW_DIFFICULTY) {
+          throw new Error(`This client caps browser proof of work at ${MAX_BROWSER_POW_DIFFICULTY} bits.`);
+        }
+        unsigned = await mineEventPow(unsigned, nonceTag.targetDifficulty);
+      }
+      const id = unsigned.id ?? getEventHash(unsigned);
+      signed = await signer.signEvent({ ...unsigned, id });
     }
-    const pubkey = await (window as any).nostr.getPublicKey();
 
     // ── Identity guard ────────────────────────────────────────────
     // The signer (window.nostr) and the active identity (current-user) must
@@ -144,17 +200,6 @@ export function useNostrPublish() {
       throw err;
     }
 
-    // Inject client tag on content-creating events so we can count
-    // BCHNostr-specific users (not all #bch posters across the network)
-    let tags = event.tags || [];
-    if (CLIENT_TAG_KINDS.has(event.kind) && !tags.some(t => t[0] === 'client')) {
-      tags = [...tags, CLIENT_TAG];
-    }
-
-    const unsigned: UnsignedEvent = { ...event, tags, pubkey };
-    const id = getEventHash(unsigned as any);
-    const signed: Event = await (window as any).nostr.signEvent({ ...unsigned, id });
-
     // Store locally so it appears in feeds immediately + survives page reload.
     // For replaceable events (kind 0, 3, 10000-19999, 30000-39999), prune
     // stale versions so old kind 3 events don't contaminate follow list queries.
@@ -166,7 +211,7 @@ export function useNostrPublish() {
     if (editOfTag?.[1]) {
       localEvents = localEvents.filter(e => e.id !== editOfTag[1]);
     }
-    if (signed.kind !== 5) {
+    if (signed.kind !== 5 && signed.kind !== 62 && signed.kind !== 31234 && signed.kind !== 1234) {
       localEvents.unshift(signed);
     }
     localEvents = pruneReplaceableEvents(localEvents);
@@ -177,7 +222,10 @@ export function useNostrPublish() {
     // client uses the public defaults and the user's configured write list.
     // Contact lists also reach purplepag.es, and mentions/replies/community
     // events reach well-known public relays so other clients see them.
-    const baseRelays = getRelays();
+    const customRelays = options?.relays
+      ? [...new Set(options.relays.filter((url) => isRelayAllowed(url)))]
+      : [];
+    const baseRelays = customRelays.length > 0 ? customRelays : getRelays();
     const CONTACT_PRIORITY_RELAYS = ['wss://purplepag.es'];
     const REPLY_PROPAGATION_RELAYS = [
       'wss://nos.lol',
@@ -195,13 +243,15 @@ export function useNostrPublish() {
       'wss://relay.nostr.net',
     ];
     const isCommunityEvent = signed.kind === 1111 || signed.kind === 34550 || signed.kind === 4550;
-    const relays = (event.kind === 3 || event.kind === 0)
-      ? [...new Set([...CONTACT_PRIORITY_RELAYS, ...baseRelays])]
-      : needsWideReach
-        ? [...new Set([...REPLY_PROPAGATION_RELAYS, ...baseRelays])]
-        : isCommunityEvent
-          ? [...new Set([...COMMUNITY_PROPAGATION_RELAYS, ...baseRelays])]
-          : baseRelays;
+    const relays = customRelays.length > 0
+      ? customRelays
+      : (event.kind === 3 || event.kind === 0)
+        ? [...new Set([...CONTACT_PRIORITY_RELAYS, ...baseRelays])]
+        : needsWideReach
+          ? [...new Set([...REPLY_PROPAGATION_RELAYS, ...baseRelays])]
+          : isCommunityEvent
+            ? [...new Set([...COMMUNITY_PROPAGATION_RELAYS, ...baseRelays])]
+            : baseRelays;
 
     // Each relay resolves to a result describing whether it ACCEPTED the
     // event. Previously any relay response (or even a rejection / timeout)

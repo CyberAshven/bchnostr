@@ -4,6 +4,7 @@ import { type Event, nip19 } from 'nostr-tools';
 import { Heart, MessageCircle, Repeat2, Share, MoreHorizontal, Coins, User, VolumeX, Volume2, Flag, BarChart3, CornerDownRight, Pencil, Trash2, X, Send, Quote, Rocket, Bookmark, Copy, Share2, QrCode, Check, ShieldAlert, Languages, Pin, Image as ImageIcon, Loader2, Tag, Eye } from 'lucide-react';
 import CrossPostModal from './CrossPostModal';
 import NoteContent from './NoteContent';
+import ContentWarningGate from './ContentWarningGate';
 import FollowButton from './FollowButton';
 import UserBadges from './UserBadges';
 import VerifiedBadge from './VerifiedBadge';
@@ -25,6 +26,8 @@ import { OPERATOR_PUBKEY, isDataSaverEnabled } from '../lib/platform';
 import { MEMBERSHIP_KIND, membershipDTag, parseMembership, COMMUNITY_DEFINITION_KIND, COMMUNITY_POST_KIND, communityATag } from '../lib/communities';
 import { getBCHPrice } from '../hooks/useBCHPrice';
 import { resolveTipTokens, findTipToken, findTipTokenByCategory, baseUnitsToWhole } from '../lib/tipTokens';
+import { isProtectedEvent } from '../lib/nip70';
+import { buildReplySubjectTag } from '../lib/nip14';
 
 // Profile loading is now handled by the batched profile system in useNostrQuery
 // No more IntersectionObserver needed — profiles are fetched in bulk
@@ -511,7 +514,8 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
       const relayHint = getRelays()[0] || '';
       await publish({
         kind: 6,
-        content: JSON.stringify(event),
+        // NIP-70: reposts of protected events must not embed the event JSON.
+        content: isProtectedEvent(event.tags) ? '' : JSON.stringify(event),
         tags: [['e', event.id, relayHint], ['p', event.pubkey]],
         created_at: Math.floor(Date.now() / 1000),
       });
@@ -570,6 +574,8 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
       }
       tags.push(['e', event.id, '', 'reply']);
       tags.push(['p', event.pubkey]);
+      const parentSubject = buildReplySubjectTag(event.tags);
+      if (parentSubject) tags.push(parentSubject);
 
       if (asCommunityComment) {
         const aTag = communityATag(communityCreator, communityDTag);
@@ -1003,6 +1009,7 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
               <p className="text-[10px] text-muted-foreground">Tip: Ctrl+Enter to save · Esc to cancel</p>
             </div>
           ) : (
+            <ContentWarningGate tags={event.tags}>
             <>
               <NoteContent content={displayContent} tags={event.tags} collapsible collapseHeight={420} />
               {isEdited && (
@@ -1060,7 +1067,6 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
                 </button>
               )}
             </>
-          )}
 
           {/* Quoted note */}
           <QuotedNote event={event} />
@@ -1091,6 +1097,8 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
           {/* Poll */}
           {isPoll && pollOptions.length > 0 && (
             <PollDisplay options={pollOptions} eventId={event.id} eventPubkey={event.pubkey} tags={event.tags} />
+          )}
+            </ContentWarningGate>
           )}
 
           {/* Actions */}

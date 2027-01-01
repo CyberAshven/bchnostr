@@ -5,6 +5,7 @@ import { getMaxRelays } from '../lib/platform';
 import { recordEvents, getCachedMatching } from '../lib/eventCache';
 import { recordForCoordination } from '../lib/coordinationDetector';
 import { answerRelayAuth } from '../lib/relayAuth';
+import { parseEoseMessage } from '../lib/nip67';
 
 // ══════════════════════════════════════════════════════════════════
 //  LOCAL EVENT MATCHING — merge locally published events into queries
@@ -372,6 +373,7 @@ export function useNostrQuery({ filters, enabled = true, dedupe = true, allRelay
     return deduplicateEvents(merged);
   });
   const [loading, setLoading] = useState(!cached && initialLocalEvents.length === 0 && !!filterKey);
+  const [hasMore, setHasMore] = useState(false);
 
   const seenIds = useRef(new Set<string>());
   const pendingBatch = useRef<Event[]>([]);
@@ -509,6 +511,11 @@ export function useNostrQuery({ filters, enabled = true, dedupe = true, allRelay
           batchTimer.current = setTimeout(() => { batchTimer.current = null; flush(); }, 50);
         }
       } else if (data[0] === 'EOSE' && data[1] === subId) {
+        // NIP-67: "more" tells us pagination would find older events,
+        // "finish" confirms completeness. Missing hints keep the legacy path.
+        const eose = parseEoseMessage(data);
+        if (eose?.hints.more) setHasMore(true);
+        else if (eose?.hints.finish) setHasMore(false);
         if (!eoseReceived) {
           eoseReceived = true;
           doneRef.current = true;
@@ -587,6 +594,9 @@ export function useNostrQuery({ filters, enabled = true, dedupe = true, allRelay
           batchTimer.current = setTimeout(() => { batchTimer.current = null; flush(); }, 50);
         }
       } else if (data[0] === 'EOSE' && data[1] === subId) {
+        const eose = parseEoseMessage(data);
+        if (eose?.hints.more) setHasMore(true);
+        else if (eose?.hints.finish) setHasMore(false);
         if (!eoseReceived) {
           eoseReceived = true;
           if (batchTimer.current) { clearTimeout(batchTimer.current); batchTimer.current = null; }
@@ -599,7 +609,7 @@ export function useNostrQuery({ filters, enabled = true, dedupe = true, allRelay
     relays.forEach(url => sendReq(url, subId, filters));
   }, [filterKey, dedupe, flush, filters]);
 
-  return { events, loading, refetch };
+  return { events, loading, refetch, hasMore };
 }
 
 // ══════════════════════════════════════════════════════════════════
