@@ -1,8 +1,8 @@
-// Inline Namecoin (.bit) resolution status row for the search bar.
+// Inline decentralized-name resolution status row for the search bar.
 //
-// When the search query looks like a Namecoin identifier (.bit, d/…, id/…,
-// or alice@example.bit), this row runs a debounced in-browser ElectrumX
-// lookup and renders the outcome:
+// Handles Namecoin (.bit, d/…, id/…), ENS (.eth), Unstoppable Domains
+// (.crypto, .nft, .x, ...), and Handshake names (alice/, alice.hns, ...).
+// The lookup is debounced and runs directly from the browser:
 //
 //   loading   → spinner + query
 //   success   → profile row that links to /profile/<hex>
@@ -17,11 +17,12 @@ import { useNostrQuery } from '../hooks/useNostrQuery';
 import UserBadges from './UserBadges';
 import FollowButton from './FollowButton';
 import {
-  type NamecoinResolveOutcome,
-  describeNamecoinIdentifier,
-  looksLikeNamecoinIdentifier,
-  resolveNamecoin,
-} from '../lib/namecoin';
+  decentralizedProviderLabel,
+  describeDecentralizedIdentifier,
+  looksLikeDecentralizedIdentifier,
+  resolveDecentralizedName,
+  type DecentralizedResolveOutcome,
+} from '../lib/decentralizedNames';
 
 interface Props {
   /** Raw search query — the parent decides whether this looks like a name. */
@@ -32,8 +33,8 @@ interface Props {
 
 export default function NamecoinResolutionRow({ query, debounceMs = 400 }: Props) {
   const trimmed = query.trim();
-  const isNamecoin = useMemo(() => looksLikeNamecoinIdentifier(trimmed), [trimmed]);
-  const [settled, setSettled] = useState<{ query: string; result: NamecoinResolveOutcome } | null>(null);
+  const isDecentralized = useMemo(() => looksLikeDecentralizedIdentifier(trimmed), [trimmed]);
+  const [settled, setSettled] = useState<{ query: string; result: DecentralizedResolveOutcome } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -41,12 +42,12 @@ export default function NamecoinResolutionRow({ query, debounceMs = 400 }: Props
     if (timerRef.current) clearTimeout(timerRef.current);
     if (abortRef.current) abortRef.current.abort();
 
-    if (!isNamecoin) return;
+    if (!isDecentralized) return;
 
     timerRef.current = setTimeout(() => {
       const controller = new AbortController();
       abortRef.current = controller;
-      resolveNamecoin(trimmed, controller.signal).then((result) => {
+      resolveDecentralizedName(trimmed, controller.signal).then((result) => {
         if (!controller.signal.aborted) setSettled({ query: trimmed, result });
       });
     }, debounceMs);
@@ -55,11 +56,11 @@ export default function NamecoinResolutionRow({ query, debounceMs = 400 }: Props
       if (timerRef.current) clearTimeout(timerRef.current);
       if (abortRef.current) abortRef.current.abort();
     };
-  }, [trimmed, isNamecoin, debounceMs]);
+  }, [trimmed, isDecentralized, debounceMs]);
 
-  if (!isNamecoin) return null;
+  if (!isDecentralized) return null;
 
-  const kind = describeNamecoinIdentifier(trimmed);
+  const kind = describeDecentralizedIdentifier(trimmed);
   const loading = settled?.query !== trimmed;
   const state = loading
     ? { loading: true, result: null }
@@ -80,7 +81,7 @@ function Body({
   state,
   query,
 }: {
-  state: { loading: boolean; result: NamecoinResolveOutcome | null };
+  state: { loading: boolean; result: DecentralizedResolveOutcome | null };
   query: string;
 }) {
   if (state.loading) {
@@ -91,7 +92,7 @@ function Body({
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium truncate">{query}</p>
-          <p className="text-xs text-muted-foreground">Resolving via Namecoin…</p>
+          <p className="text-xs text-muted-foreground">Resolving via {decentralizedProviderLabel(query)}…</p>
         </div>
       </div>
     );
@@ -116,25 +117,27 @@ function Body({
   );
 }
 
-function errorMessage(r: NamecoinResolveOutcome): string {
+function errorMessage(r: DecentralizedResolveOutcome): string {
+  if (r.status === 'not-a-decentralized-name' || r.status === 'success') return '';
+  const label = r.providerLabel;
   switch (r.status) {
-    case 'name-not-found': return `No Namecoin record for ${r.name}`;
-    case 'name-expired': return `Namecoin record ${r.name} has expired`;
+    case 'name-not-found': return `No ${label} record for ${r.name}`;
+    case 'name-expired': return `${label} record ${r.name} has expired`;
     case 'no-nostr-field': return r.localPart && r.localPart !== '_'
       ? `${r.name} has no nostr entry for ${r.localPart}`
       : `${r.name} has no nostr field`;
     case 'malformed-record': return `${r.name} record is malformed`;
-    case 'servers-unreachable': return `Namecoin lookup failed (${r.message || 'servers unreachable'})`;
-    case 'timeout': return 'Namecoin lookup timed out';
-    case 'network-error': return `Namecoin lookup failed (${r.message})`;
-    default: return 'Namecoin lookup failed';
+    case 'servers-unreachable': return `${label} lookup failed (${r.message || 'servers unreachable'})`;
+    case 'timeout': return `${label} lookup timed out`;
+    case 'network-error': return `${label} lookup failed (${r.message})`;
+    default: return `${label} lookup failed`;
   }
 }
 
 function ResolvedProfile({
   result,
 }: {
-  result: Extract<NamecoinResolveOutcome, { status: 'success' }>;
+  result: Extract<DecentralizedResolveOutcome, { status: 'success' }>;
 }) {
   const { pubkey, name, localPart, relays } = result;
 
@@ -158,9 +161,11 @@ function ResolvedProfile({
     } catch { /* ignore malformed profile */ }
   }
 
-  const namecoinLabel = localPart && localPart !== '_'
-    ? `${localPart}@${name.replace(/^d\//, '')}.bit`
-    : `${name}`;
+  const nameLabel = result.displayName ?? (
+    localPart && localPart !== '_'
+      ? `${localPart}@${name.replace(/^d\//, '')}.bit`
+      : name
+  );
 
   return (
     <div className="flex items-center gap-3 px-4 py-3 hover:bg-muted/50 transition-colors">
@@ -180,8 +185,8 @@ function ResolvedProfile({
           </p>
           <UserBadges pubkey={pubkey} size="sm" />
         </div>
-        <p className="text-xs text-primary truncate" title={namecoinLabel}>
-          🔐 {namecoinLabel}
+        <p className="text-xs text-primary truncate" title={nameLabel}>
+          🔐 {nameLabel}
         </p>
         {(nip05 || about) && (
           <p className="text-xs text-muted-foreground mt-0.5 line-clamp-1">
