@@ -200,6 +200,7 @@ describe('Namecoin lookup cancellation', () => {
   it('aborts an in-flight ElectrumX call promptly', async () => {
     let sent = 0;
     let closed = 0;
+    let sockets = 0;
     class FakeWebSocket {
       static OPEN = 1;
       static CLOSED = 3;
@@ -209,6 +210,7 @@ describe('Namecoin lookup cancellation', () => {
       onerror: ((event: unknown) => void) | null = null;
       onmessage: ((event: { data: string }) => void) | null = null;
       constructor(public url: string) {
+        sockets += 1;
         setTimeout(() => {
           this.readyState = FakeWebSocket.OPEN;
           this.onopen?.({});
@@ -237,5 +239,14 @@ describe('Namecoin lookup cancellation', () => {
     expect(Date.now() - started).toBeLessThan(1000);
     expect(sent).toBe(1);
     expect(closed).toBeGreaterThan(0);
+
+    // A new lookup after abort starts fresh work instead of joining the old entry.
+    const secondController = new AbortController();
+    const second = resolveNamecoin('id/alice', secondController.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(sockets).toBe(2);
+    expect(sent).toBe(2);
+    secondController.abort();
+    await expect(second).resolves.toEqual({ status: 'network-error', message: 'aborted' });
   });
 });

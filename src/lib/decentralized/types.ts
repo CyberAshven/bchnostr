@@ -129,7 +129,7 @@ export async function fetchLimited(
         bytes = buffer;
       }
     } catch (err) {
-      if (err && typeof err === 'object' && 'code' in err) throw err;
+      if (errorCode(err) === 'TOO_LARGE') throw err;
       if (timedOut) throw codedError('TIMEOUT', 'request timeout');
       if (signal?.aborted) throw codedError('ABORTED', 'aborted');
       if (err instanceof Error && err.name === 'AbortError') throw codedError('TIMEOUT', 'request timeout');

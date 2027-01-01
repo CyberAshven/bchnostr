@@ -51,4 +51,36 @@ describe('fetchLimited', () => {
       code: 'TIMEOUT',
     });
   });
+  it('maps reader-read abort and timeout DOMExceptions to coded errors', async () => {
+    const stalledBody = (init?: RequestInit) => ({
+      getReader: () => ({
+        read: () => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const error = Object.assign(new Error('The operation was aborted.'), {
+              name: 'AbortError',
+              code: 20,
+            });
+            reject(error);
+          }, { once: true });
+        }),
+        cancel: async () => {},
+      }),
+    });
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: stalledBody(init),
+    }) as unknown as Response);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const controller = new AbortController();
+    const aborted = fetchLimited('https://example.test', {}, 5000, 1024, controller.signal);
+    setTimeout(() => controller.abort(), 5);
+    await expect(aborted).rejects.toMatchObject({ code: 'ABORTED' });
+
+    await expect(fetchLimited('https://example.test', {}, 10, 1024)).rejects.toMatchObject({
+      code: 'TIMEOUT',
+    });
+  });
 });

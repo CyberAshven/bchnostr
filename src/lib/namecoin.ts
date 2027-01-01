@@ -714,7 +714,12 @@ async function resolveNamecoinUncached(
 
 // ── Public resolver with cache and in-flight coalescing ────────────────
 
-const inflight = new Map<string, Promise<NamecoinResolveOutcome>>();
+interface NamecoinInflightEntry {
+  promise: Promise<NamecoinResolveOutcome>;
+  controller: AbortController;
+  waiters: number;
+}
+const inflight = new Map<string, NamecoinInflightEntry>();
 const cache = new Map<string, { at: number; result: NamecoinResolveOutcome }>();
 const MAX_NAME_CACHE_ENTRIES = 200;
 
@@ -763,12 +768,18 @@ export async function resolveNamecoin(
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
   if (cached) cache.delete(key);
 
-  let work = inflight.get(key);
-  if (!work) {
-    work = (async () => {
+  let entry = inflight.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const created: NamecoinInflightEntry = {
+      controller,
+      waiters: 0,
+      promise: Promise.resolve({ status: 'not-a-namecoin-identifier', identifier }),
+    };
+    created.promise = (async () => {
       try {
-        const result = await resolveNamecoinUncached(identifier, signal);
-        if (!signal?.aborted) cacheNamecoin(key, result);
+        const result = await resolveNamecoinUncached(identifier, controller.signal);
+        if (!controller.signal.aborted) cacheNamecoin(key, result);
         return result;
       } catch (e) {
         return {
@@ -776,21 +787,38 @@ export async function resolveNamecoin(
           message: e instanceof Error ? e.message : 'lookup failed',
         };
       } finally {
-        inflight.delete(key);
+        if (inflight.get(key) === created) inflight.delete(key);
       }
     })();
-    inflight.set(key, work);
+    entry = created;
+    inflight.set(key, created);
   }
+  const activeEntry = entry;
+  activeEntry.waiters += 1;
 
-  if (!signal) return work;
   return new Promise((resolve) => {
-    const onAbort = () => {
-      resolve({ status: 'network-error', message: 'aborted' });
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    void work!.then((result) => {
-      signal.removeEventListener('abort', onAbort);
+    let settled = false;
+    const finish = (result: NamecoinResolveOutcome) => {
+      if (settled) return;
+      settled = true;
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+      signal?.removeEventListener('abort', onAbort);
       resolve(result);
-    });
+    };
+    const onAbort = () => {
+      if (activeEntry.waiters <= 1) {
+        activeEntry.controller.abort();
+        if (inflight.get(key) === activeEntry) inflight.delete(key);
+      }
+      finish({ status: 'network-error', message: 'aborted' });
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    void activeEntry.promise.then((result) => finish(result));
   });
 }
