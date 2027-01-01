@@ -11,11 +11,13 @@ stages:
 test:
   stage: test
   script:
+    - npm ci --ignore-scripts
     - npm run test
 
 pages:
   stage: deploy
   script:
+    - npm ci --ignore-scripts
     - npm run build
     - rm -rf public
     - mv dist public
