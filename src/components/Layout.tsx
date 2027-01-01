@@ -21,7 +21,7 @@ import {
    Home, Compass, Search, Settings, Radio, Activity,
    Store, Briefcase, MessageCircle, MessageSquarePlus, Award, Target,
    Mic2, Bell, Menu, X, Moon, Sun, LogIn, LogOut, User, Users, ChevronDown, Wallet, HelpCircle, Droplets, ArrowLeftRight, Bookmark, Info, ShoppingBag, BarChart3, ExternalLink, PenLine, Gift, CalendarClock, Clock, Trash2, CheckCircle, AlertTriangle, RotateCw, Image as ImageIcon, Music, Film, Crown, BadgeCheck, Heart, Zap, Repeat2, AtSign, CheckCheck, SlidersHorizontal, BellRing, Star, Coins,
-   Play, Pause, SkipForward, Disc3, Loader2, Podcast, Video, Feather, Globe, ShieldAlert,
+   Play, Pause, SkipForward, Disc3, Loader2, Podcast, Video, Feather, Globe, ShieldAlert, Lock,
 } from 'lucide-react';
 import { useRadioPlayer } from '../contexts/RadioPlayerContext';
 import { formatDuration } from '../lib/radio';
@@ -43,6 +43,7 @@ const NAV_ITEMS: NavItem[] = [
   { path: '/search', label: 'Search', icon: Search },
   { path: '/notifications', label: 'Notifications', icon: Bell, auth: true },
   { path: '/messages', label: 'Messages', icon: MessageCircle, auth: true },
+  { path: '/groups', label: 'MLS Groups', icon: Lock, auth: true },
   { path: '/bookmarks', label: 'Bookmarks', icon: Bookmark, auth: true },
 
   { divider: true, sectionLabel: 'BCH Tools' },

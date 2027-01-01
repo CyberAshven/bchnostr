@@ -2106,3 +2106,57 @@ on-chain-indexer implementation now and a BCHpay.cash implementation as a future
 - Validate `8802.reward_quote` against the campaign reward at the claimed revision (§9).
 - Ignore unknown `action` values; v0.1.0 = `purchase` only.
 - Rewards fiat-denominated: compute sats at payout, honor the quote TTL, record rate+timestamp.
+
+## Standard NIP support
+
+BCHNostr reuses standard NIPs wherever they fit. The table records what the
+client implements in this repository.
+
+| NIP | Support | Where / notes |
+| --- | --- | --- |
+| NIP-01 | Yes | Events, filters, subscriptions, OK/CLOSE/EOSE handling; `useNostrQuery`, `useNostrPublish`. |
+| NIP-02 | Yes | Kind 3 follow lists. |
+| NIP-04 | Legacy | Kind 4 direct messages and room signals; new private messages use NIP-17 / NIP-44 where available. |
+| NIP-05 | Yes | Local directory verification, signed live grants, directory-only badge (`nip05verify.ts`). |
+| NIP-06 | Yes | WizardConnect `nostr_nip06` derives at `m/44'/1237'/0'/0/0`; the key stays in the wallet. |
+| NIP-07 | Yes | `window.nostr` signer interface for nsec, extensions and business identities. |
+| NIP-09 | Yes | Kind 5 deletion requests. |
+| NIP-10 | Yes | Reply/root `e` tags and thread views. |
+| NIP-17 | Yes | Private gift-wrapped messages (kind 14 rumors) over NIP-59. |
+| NIP-18 | Yes | Kind 6 / 16 reposts. |
+| NIP-19 | Yes | `npub`, `nsec`, `note`, `nevent`, `nprofile`, `naddr` and cashaddr handling through nostr-tools. |
+| NIP-21 | Yes | `nostr:` URI references in note content. |
+| NIP-22 | Yes | Kind 1111 comments on communities, videos, podcasts and external ids. |
+| NIP-23 | Yes | Kind 30023 long-form articles and drafts. |
+| NIP-25 | Yes | Kind 7 reactions. |
+| NIP-27 | Yes | `nostr:` mentions and event references in notes. |
+| NIP-32 | Yes | Kind 1985 labels and NIP-32 content origin labels. |
+| NIP-40 | Yes | `expiration` tags for expiring ad/boost events. |
+| NIP-42 | Yes | Relay AUTH challenges (kind 22242) are signed and answered; auth-required publish and REQ flows resend after AUTH completes (`relayAuth.ts`, relay pool, publish sockets and MLS pool). |
+| NIP-44 | Yes | Versioned encrypted payloads through the active signer. |
+| NIP-46 | Yes | Bunker remote signer login and session signer. |
+| NIP-50 | Yes | Full-text profile and post search over NIP-50 relays. |
+| NIP-51 | Yes | Kind 10000 mute list, 10003 bookmarks, 30005 playlists. |
+| NIP-52 | Yes | Calendar date/time events (31922/31923) and RSVPs (31925). |
+| NIP-53 | Yes | Live streams (30311), live chat (1311), rooms (30312) and presence (10312). |
+| NIP-55 | Yes | Amber signing callbacks and Android signer flow. |
+| NIP-56 | Partial | Kind 1984 reports for operator moderation; community flags use the app's 7687 flags. |
+| NIP-57 | Partial | Kind 9735 receipts used for BCH tips/pledges; Lightning zaps are not offered. |
+| NIP-58 | Yes | Kind 8 / 30009 badge awards and definitions. |
+| NIP-59 | Yes | Gift wrap (kind 13 seal, 1059 wrap) for private messages and MLS welcomes. |
+| NIP-65 | Yes | Kind 10002 relay list read/write configuration. |
+| NIP-71 | Yes | Addressable video events (34235 / 34236). |
+| NIP-72 | Yes | Kind 34550 communities and kind 4550 approvals/removals. |
+| NIP-73 | Yes | External content ids for podcasts, videos and merchant campaigns. |
+| NIP-78 | Yes | Kind 30078 application data (feature keys listed above). |
+| NIP-88 | Yes | Polls (1068) and votes (1018). |
+| NIP-89 | Yes | `client` tag on authored content events. |
+| NIP-92 | Yes | `imeta` media attachments. |
+| NIP-94 | Yes | Kind 1063 file metadata. |
+| NIP-96 | Yes | HTTP file storage upload flow (kept beside Blossom). |
+| NIP-98 | Yes | Kind 27235 HTTP auth for uploads. |
+| NIP-99 | Yes | Kind 30402 classified listings. |
+| NIP-B7 | Yes | Blossom uploads and blob URLs (BUD-02 kind 24242 auth). |
+| NIP-EE / Marmot | Yes | MLS group chat in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events and unsigned kind 9/15 payloads; see `src/lib/mls/engine.ts`. |
+
+Not implemented in this client: NIP-11 relay info UI, NIP-13 proof of work, NIP-14 subject, NIP-30 custom emoji, NIP-36 content warning, NIP-37 draft wraps, NIP-45 COUNT requests, NIP-47 Nostr Wallet Connect, NIP-49 `ncryptsec` export, NIP-60/61 Cashu, NIP-62 request to vanish, NIP-64 chess PGN events, NIP-67 EOSE hints, NIP-68 picture-first feeds, NIP-69 P2P order events, NIP-70 protected events, NIP-75 zap goals, NIP-77 negentropy, NIP-82 software applications, NIP-84 highlights, NIP-85 trusted assertions, NIP-87 Cashu/Fedimint discovery, NIP-A0 voice messages, NIP-A3 payto, NIP-A4 public messages, NIP-C0 code snippets, NIP-C7 chats and NIP-F4 podcasts.

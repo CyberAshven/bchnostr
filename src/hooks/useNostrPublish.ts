@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { getEventHash, type UnsignedEvent, type Event } from 'nostr-tools';
+import { answerRelayAuth } from '../lib/relayAuth';
 
 // ── Client identification tag (NIP-89) ─────────────────────────────
 // Full NIP-89 client tag: ["client", name, handler-address, relay-hint]
@@ -229,6 +230,17 @@ export function useNostrPublish() {
 
           const ws = new WebSocket(url);
           let finished = false;
+          let authInFlight: Promise<boolean> | null = null;
+          let authDone = false;
+          let authOk = false;
+          let authRequired = false;
+
+          const resendAfterAuth = () => {
+            if (finished || !authRequired || !authDone || !authOk) return;
+            authRequired = false;
+            authOk = false;
+            sendEvent();
+          };
 
           const done = (accepted: boolean, reason?: string) => {
             if (finished) return;
@@ -239,8 +251,7 @@ export function useNostrPublish() {
             resolve({ url, accepted, reason });
           };
 
-          ws.onopen = () => {
-            console.log('[NOSTR] Connected:', url);
+          const sendEvent = () => {
             try {
               ws.send(JSON.stringify(['EVENT', signed]));
               console.log('[NOSTR] Sent event:', url);
@@ -250,21 +261,49 @@ export function useNostrPublish() {
             }
           };
 
+          ws.onopen = () => {
+            console.log('[NOSTR] Connected:', url);
+            sendEvent();
+          };
+
           ws.onmessage = (event) => {
             console.log('[NOSTR] Relay response:', url, event.data);
 
             try {
               const msg = JSON.parse(event.data);
 
+              // NIP-42: answer a challenge, then resend an auth-required EVENT once.
+              if (Array.isArray(msg) && msg[0] === 'AUTH' && typeof msg[1] === 'string') {
+                const challenge = msg[1];
+                authDone = false;
+                authOk = false;
+                authInFlight = (authInFlight ?? Promise.resolve(false))
+                  .then(() => answerRelayAuth(ws, url, challenge))
+                  .then((ok) => {
+                    authDone = true;
+                    authOk = ok;
+                    resendAfterAuth();
+                    return ok;
+                  });
+                return;
+              }
+
               // NIP-01 OK response: ["OK", <id>, <accepted:boolean>, <message>]
               if (Array.isArray(msg) && msg[0] === 'OK' && msg[1] === signed.id) {
                 const accepted = msg[2] === true;
                 if (accepted) {
                   console.log('[NOSTR] Accepted by relay:', url);
-                } else {
-                  console.warn('[NOSTR] REJECTED by relay:', url, msg[3]);
+                  done(true);
+                  return;
                 }
-                done(accepted, typeof msg[3] === 'string' ? msg[3] : undefined);
+                const reason = typeof msg[3] === 'string' ? msg[3] : '';
+                console.warn('[NOSTR] REJECTED by relay:', url, reason);
+                if (/auth-required|restricted/i.test(reason)) {
+                  authRequired = true;
+                  resendAfterAuth();
+                  return;
+                }
+                done(false, reason || undefined);
                 return;
               }
 

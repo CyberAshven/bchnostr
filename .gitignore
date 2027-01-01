@@ -36,3 +36,6 @@ yarn.lock
 
 # Rust build output
 rust/**/target/
+
+# Vendored ts-mls type declarations (package types path)
+!vendor/ts-mls/dist/
