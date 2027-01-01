@@ -1,0 +1,377 @@
+// NIP-17 private direct messages (1:1 DMs), matching OPTN Wallet and Paytaca.
+//
+// Wire format from OPTN `src/platform/desktop/nostr/chat.ts` and Paytaca
+// `src/wallet/nostr.ts` / `src/wallet/nostr-room-wrap.js`:
+//
+//   rumor — unsigned kind 14, pubkey = sender, p tag for every member other
+//           than the sender, optional subject / e (replyTo) / edit (editOf),
+//           id = canonical event hash
+//   seal  — kind 13 signed by the sender, tags [], created_at randomized in
+//           the past two days, content = NIP-44(sender -> recipient, rumor JSON)
+//   wrap  — kind 1059 signed by a throwaway key, created_at randomized in the
+//           past two days, tags [["p", recipient]] (+ ["self"] on the sender's
+//           copy), content = NIP-44(throwaway -> recipient, seal JSON)
+//
+// The sender gets a copy addressed to themselves (nostr-tools wrapManyEvents
+// and Paytaca's wrapManyEventsForRoom) so sent history is recovered through
+// the #p filter. Paytaca also makes a self-signed archive wrap, which this
+// reader accepts because the wrap signature and seal check are the same.
+//
+// Signing and NIP-44 encryption go through the active signer so nsec, NIP-07,
+// NIP-46 and WizardConnect identities work without exporting private keys.
+
+import {
+  finalizeEvent,
+  generateSecretKey,
+  getEventHash,
+  nip44,
+  verifyEvent,
+  type Event,
+  type UnsignedEvent,
+} from 'nostr-tools';
+import { GIFT_WRAP_KIND, SEAL_KIND, type Nip44Signer, type Rumor } from './giftwrap';
+
+export const NIP17_RUMOR_KIND = 14;
+export const NIP17_DM_RELAY_LIST_KIND = 10050;
+export const NIP17_DISCOVERY_RELAYS: readonly string[] = ['wss://relay.paytaca.com'];
+
+const TWO_DAYS = 2 * 24 * 60 * 60;
+const HEX_PUBKEY_RE = /^[0-9a-f]{64}$/i;
+const RELAY_URL_RE = /^wss?:\/\/[^\s]+$/i;
+
+function nowSec(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+function randomPastTimestamp(): number {
+  return nowSec() - Math.floor(Math.random() * TWO_DAYS);
+}
+
+function normalizePubkey(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!HEX_PUBKEY_RE.test(trimmed)) {
+    throw new Error(`${label} must be a 64-character hex pubkey`);
+  }
+  return trimmed.toLowerCase();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isStringMatrix(value: unknown): value is string[][] {
+  return Array.isArray(value) && value.every(
+    (row) => Array.isArray(row) && row.every((cell) => typeof cell === 'string'),
+  );
+}
+
+function normalizeRelayUrls(relays: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of relays) {
+    if (typeof raw !== 'string') continue;
+    const url = raw.trim();
+    if (!RELAY_URL_RE.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    out.push(url);
+  }
+  return out;
+}
+
+export interface CreateKind14Input {
+  content: string;
+  senderPubKey: string;
+  members: string[];
+  subject?: string | null;
+  replyTo?: string;
+  editOf?: string;
+  createdAt?: number;
+}
+
+/** Unsigned kind 14 chat rumor, shaped exactly like OPTN and Paytaca input. */
+export function createUnsignedKind14({
+  content,
+  senderPubKey,
+  members,
+  subject,
+  replyTo,
+  editOf,
+  createdAt,
+}: CreateKind14Input): Rumor {
+  const sender = normalizePubkey(senderPubKey, 'sender pubkey');
+  const tags: string[][] = [];
+  const seen = new Set<string>();
+  for (const member of members) {
+    const pubkey = normalizePubkey(member, 'member pubkey');
+    if (pubkey === sender || seen.has(pubkey)) continue;
+    seen.add(pubkey);
+    tags.push(['p', pubkey]);
+  }
+  if (subject !== undefined && subject !== null) tags.push(['subject', subject]);
+  if (replyTo) tags.push(['e', replyTo]);
+  if (editOf) tags.push(['edit', editOf]);
+
+  const base: UnsignedEvent = {
+    kind: NIP17_RUMOR_KIND,
+    pubkey: sender,
+    created_at: createdAt ?? nowSec(),
+    content,
+    tags,
+  };
+  return { ...base, id: getEventHash(base) };
+}
+
+/** Unsigned wrapped kind-5 deletion rumor (Paytaca/OPTN use e + k=14 tags). */
+export function createDeletionRumor(
+  senderPubKey: string,
+  messageId: string,
+  createdAt = nowSec(),
+): Rumor {
+  const sender = normalizePubkey(senderPubKey, 'sender pubkey');
+  const base: UnsignedEvent = {
+    kind: 5,
+    pubkey: sender,
+    created_at: createdAt,
+    content: '',
+    tags: [['e', messageId], ['k', String(NIP17_RUMOR_KIND)]],
+  };
+  return { ...base, id: getEventHash(base) };
+}
+
+function parseSeal(value: unknown): Event {
+  if (!isRecord(value)) throw new Error('seal is not an event object');
+  if (value.kind !== SEAL_KIND) {
+    throw new Error(`unexpected seal kind ${String(value.kind)}, expected ${SEAL_KIND}`);
+  }
+  if (
+    typeof value.id !== 'string'
+    || typeof value.sig !== 'string'
+    || typeof value.pubkey !== 'string'
+    || typeof value.content !== 'string'
+    || typeof value.created_at !== 'number'
+    || !isStringMatrix(value.tags)
+  ) {
+    throw new Error('seal event is malformed');
+  }
+  const seal = value as unknown as Event;
+  if (!verifyEvent(seal)) throw new Error('seal signature is invalid');
+  return seal;
+}
+
+function parseRumor(value: unknown): Rumor {
+  if (!isRecord(value)) throw new Error('rumor is not an event object');
+  if (typeof value.kind !== 'number' || !Number.isFinite(value.kind)) {
+    throw new Error('rumor kind is missing');
+  }
+  if (typeof value.pubkey !== 'string' || !HEX_PUBKEY_RE.test(value.pubkey)) {
+    throw new Error('rumor pubkey is invalid');
+  }
+  if (typeof value.created_at !== 'number' || !Number.isFinite(value.created_at)) {
+    throw new Error('rumor created_at is invalid');
+  }
+  if (typeof value.content !== 'string') throw new Error('rumor content is invalid');
+  if (!isStringMatrix(value.tags)) throw new Error('rumor tags are invalid');
+
+  const base: UnsignedEvent = {
+    kind: value.kind,
+    pubkey: value.pubkey.toLowerCase(),
+    created_at: value.created_at,
+    tags: value.tags,
+    content: value.content,
+  };
+  const expectedId = getEventHash(base);
+  if (value.id !== undefined && value.id !== expectedId) {
+    throw new Error('rumor id does not match its fields');
+  }
+  return { ...base, id: expectedId };
+}
+
+async function createSeal(
+  rumor: Rumor,
+  senderPubkey: string,
+  recipientPubkey: string,
+  signer: Nip44Signer,
+): Promise<Event> {
+  const content = await signer.nip44.encrypt(recipientPubkey, JSON.stringify(rumor));
+  const unsigned: UnsignedEvent = {
+    kind: SEAL_KIND,
+    created_at: randomPastTimestamp(),
+    tags: [],
+    content,
+    pubkey: senderPubkey,
+  };
+  const signed = await signer.signEvent({ ...unsigned, id: getEventHash(unsigned) });
+  if (!signed || signed.kind !== SEAL_KIND || typeof signed.pubkey !== 'string') {
+    throw new Error('Signer returned an invalid seal event');
+  }
+  if (signed.pubkey.toLowerCase() !== senderPubkey) {
+    throw new Error('Signer pubkey does not match the active identity');
+  }
+  if (!verifyEvent(signed)) throw new Error('Signer returned an invalid seal signature');
+  return signed;
+}
+
+export interface CreateNip17WrapsOptions {
+  /** Add a copy addressed to the sender (default true, like OPTN/Paytaca). */
+  includeSelfCopy?: boolean;
+}
+
+/**
+ * Build one NIP-59 gift wrap per recipient (plus the sender's own copy).
+ * Fails explicitly if the signer lacks NIP-44 or signs as a different key.
+ */
+export async function createNip17GiftWraps(
+  rumor: Rumor,
+  signer: Nip44Signer,
+  recipientPubKeys: string[],
+  options: CreateNip17WrapsOptions = {},
+): Promise<Event[]> {
+  if (!signer?.nip44?.encrypt || !signer?.nip44?.decrypt) {
+    throw new Error('This signer does not support NIP-44 encryption required for private messages.');
+  }
+  if (!recipientPubKeys || recipientPubKeys.length === 0) {
+    throw new Error('At least one recipient is required.');
+  }
+  if (!HEX_PUBKEY_RE.test(rumor.pubkey)) throw new Error('Rumor pubkey is invalid');
+
+  const senderPubkey = normalizePubkey(await signer.getPublicKey(), 'signer pubkey');
+  if (rumor.pubkey.toLowerCase() !== senderPubkey) {
+    throw new Error('Rumor pubkey does not match the active signer');
+  }
+
+  const includeSelfCopy = options.includeSelfCopy !== false;
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const add = (pubkey: string) => {
+    if (seen.has(pubkey)) return;
+    seen.add(pubkey);
+    ordered.push(pubkey);
+  };
+  if (includeSelfCopy) add(senderPubkey);
+  for (const raw of recipientPubKeys) {
+    add(normalizePubkey(raw, 'recipient pubkey'));
+  }
+
+  const wraps: Event[] = [];
+  for (const recipient of ordered) {
+    const seal = await createSeal(rumor, senderPubkey, recipient, signer);
+    const ephemeralKey = generateSecretKey();
+    const wrapKey = nip44.v2.utils.getConversationKey(ephemeralKey, recipient);
+    const content = nip44.v2.encrypt(JSON.stringify(seal), wrapKey);
+    const tags: string[][] = [['p', recipient]];
+    if (recipient === senderPubkey) tags.push(['self']);
+    wraps.push(finalizeEvent({
+      kind: GIFT_WRAP_KIND,
+      created_at: randomPastTimestamp(),
+      tags,
+      content,
+    }, ephemeralKey));
+  }
+  return wraps;
+}
+
+export interface Nip44Decryptor {
+  nip44: {
+    decrypt(senderPubkey: string, ciphertext: string): Promise<string>;
+  };
+}
+
+export interface UnwrappedNip17 {
+  rumor: Rumor;
+  sealPubkey: string;
+}
+
+/**
+ * Open a kind-1059 NIP-17 wrap addressed to the active signer.
+ * Verifies the wrap signature, the seal signature, and that the inner rumor
+ * sender is the seal signer (rejects a rumor claiming someone else's pubkey).
+ */
+export async function unwrapNip17Wrap(wrap: Event, signer: Nip44Decryptor): Promise<UnwrappedNip17> {
+  if (!signer?.nip44?.decrypt) {
+    throw new Error('This signer does not support NIP-44 decryption required for private messages.');
+  }
+  if (!wrap || wrap.kind !== GIFT_WRAP_KIND) {
+    throw new Error(`unexpected wrap kind ${String(wrap?.kind)}, expected ${GIFT_WRAP_KIND}`);
+  }
+  if (!isStringMatrix(wrap.tags)) throw new Error('gift wrap tags are invalid');
+  if (!verifyEvent(wrap)) throw new Error('gift wrap signature is invalid');
+
+  const sealedJson = await signer.nip44.decrypt(wrap.pubkey, wrap.content);
+  let sealValue: unknown;
+  try {
+    sealValue = JSON.parse(sealedJson);
+  } catch {
+    throw new Error('gift wrap content is not valid JSON');
+  }
+  const seal = parseSeal(sealValue);
+
+  const rumorJson = await signer.nip44.decrypt(seal.pubkey, seal.content);
+  let rumorValue: unknown;
+  try {
+    rumorValue = JSON.parse(rumorJson);
+  } catch {
+    throw new Error('seal content is not valid JSON');
+  }
+  const rumor = parseRumor(rumorValue);
+  if (rumor.pubkey !== seal.pubkey.toLowerCase()) {
+    throw new Error(`rumor pubkey ${rumor.pubkey} does not match seal pubkey ${seal.pubkey}`);
+  }
+  return { rumor, sealPubkey: seal.pubkey.toLowerCase() };
+}
+
+/** Unsigned kind-10050 DM relay list template (Paytaca/OPTN field names). */
+export function buildKind10050Template(
+  relays: string[],
+  createdAt = nowSec(),
+): { kind: number; created_at: number; tags: string[][]; content: string } {
+  const urls = normalizeRelayUrls(relays);
+  if (urls.length === 0) throw new Error('DM relay list needs at least one relay URL');
+  return {
+    kind: NIP17_DM_RELAY_LIST_KIND,
+    created_at: createdAt,
+    tags: urls.map((url) => ['relay', url]),
+    content: '',
+  };
+}
+
+/** Sign a kind-10050 DM relay list with the active signer. */
+export async function createKind10050(relays: string[], signer: Nip44Signer): Promise<Event> {
+  const template = buildKind10050Template(relays);
+  const pubkey = normalizePubkey(await signer.getPublicKey(), 'signer pubkey');
+  const unsigned: UnsignedEvent = { ...template, pubkey };
+  const signed = await signer.signEvent({ ...unsigned, id: getEventHash(unsigned) });
+  if (!signed || signed.kind !== NIP17_DM_RELAY_LIST_KIND) {
+    throw new Error('Signer returned an invalid DM relay list');
+  }
+  if (typeof signed.pubkey !== 'string' || signed.pubkey.toLowerCase() !== pubkey) {
+    throw new Error('Signer pubkey does not match the active identity');
+  }
+  if (!verifyEvent(signed)) throw new Error('Signer returned an invalid DM relay list signature');
+  return signed;
+}
+
+/** Extract the relay URLs from a verified kind-10050 event. */
+export function parseKind10050(event: Event): string[] {
+  if (!event || event.kind !== NIP17_DM_RELAY_LIST_KIND) {
+    throw new Error(`unexpected event kind ${String(event?.kind)}, expected ${NIP17_DM_RELAY_LIST_KIND}`);
+  }
+  if (!isStringMatrix(event.tags)) throw new Error('DM relay list tags are invalid');
+  if (!verifyEvent(event)) throw new Error('DM relay list signature is invalid');
+  return normalizeRelayUrls(
+    event.tags.filter((tag) => tag[0] === 'relay' && tag[1]).map((tag) => tag[1]),
+  );
+}
+
+/** The other side of a 1:1 rumor from the active user's point of view. */
+export function nip17ConversationPeer(
+  rumor: Pick<Rumor, 'pubkey' | 'tags'>,
+  myPubkey: string,
+): string | null {
+  const me = myPubkey.toLowerCase();
+  const sender = rumor.pubkey.toLowerCase();
+  if (sender !== me) return sender;
+  const peer = rumor.tags.find(
+    (tag) => tag[0] === 'p' && typeof tag[1] === 'string' && tag[1].toLowerCase() !== me,
+  )?.[1];
+  return peer ? peer.toLowerCase() : null;
+}

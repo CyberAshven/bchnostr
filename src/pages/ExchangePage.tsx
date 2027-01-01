@@ -19,6 +19,7 @@ import {
 } from '../lib/exchange';
 import UserBadges from '../components/UserBadges';
 import { timeAgo } from '../lib/utils';
+import { getActiveNip44Signer, sendNip17DirectMessage } from '../lib/nip17Relay';
 
 type Tab = 'buy' | 'sell' | 'my';
 
@@ -204,7 +205,6 @@ export default function ExchangePage() {
           bchPriceUSD={bchPriceUSD}
           tipWallet={tipWallet}
           user={user}
-          publish={publish}
           onClose={() => setSelectedOffer(null)}
         />
       )}
@@ -657,9 +657,9 @@ function PostOfferModal({ bchPriceUSD, onClose, onPosted, publish, user }: {
 }
 
 // ── Trade Modal ───────────────────────────────────────────────────
-function TradeModal({ offer, bchPriceUSD, tipWallet, user, publish, onClose }: {
+function TradeModal({ offer, bchPriceUSD, tipWallet, user, onClose }: {
   offer: Offer; bchPriceUSD: number; tipWallet: any;
-  user: any; publish: any; onClose: () => void;
+  user: any; onClose: () => void;
 }) {
   const { profile } = useNostrProfile(offer.pubkey);
   const [amountUsd, setAmountUsd] = useState('');
@@ -690,10 +690,9 @@ function TradeModal({ offer, bchPriceUSD, tipWallet, user, publish, onClose }: {
   const sendDM = async (msg: string) => {
     if (!user) return;
     try {
-      const nostr = (window as any).nostr;
-      if (!nostr?.nip04?.encrypt) throw new Error('No NIP-04 signer');
-      const ciphertext = await nostr.nip04.encrypt(offer.pubkey, msg);
-      await publish({ kind: 4, content: ciphertext, tags: [['p', offer.pubkey]], created_at: Math.floor(Date.now() / 1000) });
+      const signer = getActiveNip44Signer();
+      if (!signer) throw new Error('NIP-44 encryption is required for private messages');
+      await sendNip17DirectMessage(signer, offer.pubkey, msg);
       setMessageSent(true);
     } catch (e) {
       setError('Failed to send message: ' + (e instanceof Error ? e.message : String(e)));

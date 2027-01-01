@@ -1,25 +1,31 @@
 import { describe, it, expect, vi } from 'vitest';
-import { encryptDirectMessage } from './directMessage';
+import { decryptLegacyDirectMessage, isSignerUnavailableError } from './directMessage';
 
-describe('encryptDirectMessage', () => {
-  it('returns ciphertext from the active signer', async () => {
-    const encrypt = vi.fn().mockResolvedValue('ciphertext');
-    await expect(encryptDirectMessage({ nip04: { encrypt } }, 'peer', 'secret text')).resolves.toBe('ciphertext');
-    expect(encrypt).toHaveBeenCalledWith('peer', 'secret text');
+describe('decryptLegacyDirectMessage', () => {
+  it('returns plaintext from the active signer for old kind 4 events', async () => {
+    const decrypt = vi.fn().mockResolvedValue('legacy secret');
+    await expect(decryptLegacyDirectMessage({ nip04: { decrypt } }, 'peer', 'ciphertext')).resolves.toBe('legacy secret');
+    expect(decrypt).toHaveBeenCalledWith('peer', 'ciphertext');
   });
 
-  it('throws when the signer has no nip04 encryption', async () => {
-    await expect(encryptDirectMessage(undefined, 'peer', 'secret text')).rejects.toThrow(/encryption is not available/);
-    await expect(encryptDirectMessage({}, 'peer', 'secret text')).rejects.toThrow(/encryption is not available/);
+  it('throws when the signer has no nip04 decryption', async () => {
+    await expect(decryptLegacyDirectMessage(undefined, 'peer', 'ciphertext')).rejects.toThrow(/cannot decrypt legacy NIP-04/);
+    await expect(decryptLegacyDirectMessage({}, 'peer', 'ciphertext')).rejects.toThrow(/cannot decrypt legacy NIP-04/);
   });
 
-  it('throws and never returns readable text when encryption is refused', async () => {
-    const encrypt = vi.fn().mockRejectedValue(new Error('user declined'));
-    await expect(encryptDirectMessage({ nip04: { encrypt } }, 'peer', 'secret text')).rejects.toThrow('user declined');
+  it('propagates signer refusal instead of returning ciphertext', async () => {
+    const decrypt = vi.fn().mockRejectedValue(new Error('user declined'));
+    await expect(decryptLegacyDirectMessage({ nip04: { decrypt } }, 'peer', 'ciphertext')).rejects.toThrow('user declined');
   });
 
-  it('throws when the signer returns an empty ciphertext', async () => {
-    const encrypt = vi.fn().mockResolvedValue('');
-    await expect(encryptDirectMessage({ nip04: { encrypt } }, 'peer', 'secret text')).rejects.toThrow(/empty encrypted message/);
+  it('rejects an empty result', async () => {
+    const decrypt = vi.fn().mockResolvedValue(undefined);
+    await expect(decryptLegacyDirectMessage({ nip04: { decrypt } }, 'peer', 'ciphertext')).rejects.toThrow(/empty legacy message/);
+  });
+
+  it('recognises signer-unavailable error codes', () => {
+    expect(isSignerUnavailableError({ code: 'timeout' })).toBe(true);
+    expect(isSignerUnavailableError({ code: 'not_connected' })).toBe(true);
+    expect(isSignerUnavailableError(new Error('other'))).toBe(false);
   });
 });

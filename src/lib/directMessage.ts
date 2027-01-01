@@ -1,28 +1,28 @@
-// Direct message encryption boundary.
+// Legacy NIP-04 kind 4 read path.
 //
-// A private message must never be published as readable text. If the active
-// signer cannot encrypt, or refuses, the send must fail and leave the text
-// with the user.
+// New private messages go out as NIP-17 gift wraps (src/lib/nip17.ts); there
+// is no kind 4 send path and no silent fallback. Old kind 4 messages stay
+// readable through this helper and the UI marks them as old kind 4.
 
-export interface DirectMessageSigner {
+export interface LegacyDirectMessageSigner {
   nip04?: {
-    encrypt?: (peerPubkey: string, plaintext: string) => Promise<string>;
+    decrypt?: (senderPubkey: string, ciphertext: string) => Promise<string>;
   };
 }
 
-export async function encryptDirectMessage(
-  signer: DirectMessageSigner | null | undefined,
-  peerPubkey: string,
-  plaintext: string,
+export async function decryptLegacyDirectMessage(
+  signer: LegacyDirectMessageSigner | null | undefined,
+  senderPubkey: string,
+  ciphertext: string,
 ): Promise<string> {
-  if (!signer?.nip04?.encrypt) {
-    throw new Error('NIP-04 encryption is not available in the active signer. The message was not sent.');
+  if (!signer?.nip04?.decrypt) {
+    throw new Error('This signer cannot decrypt legacy NIP-04 messages.');
   }
-  const ciphertext = await signer.nip04.encrypt(peerPubkey, plaintext);
-  if (typeof ciphertext !== 'string' || ciphertext.length === 0) {
-    throw new Error('The signer returned an empty encrypted message. The message was not sent.');
+  const plaintext = await signer.nip04.decrypt(senderPubkey, ciphertext);
+  if (typeof plaintext !== 'string') {
+    throw new Error('The signer returned an empty legacy message.');
   }
-  return ciphertext;
+  return plaintext;
 }
 
 /** Errors that mean the signer is temporarily unavailable, so a decrypt loop should stop and offer retry. */
