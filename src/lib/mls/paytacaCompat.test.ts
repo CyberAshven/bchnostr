@@ -4,7 +4,9 @@ import {
   clientStateDecoder,
   createGroup,
   decode,
+  defaultLifetime,
   encode,
+  generateKeyPackageWithKey,
   joinGroup,
   mlsMessageDecoder,
   mlsMessageEncoder,
@@ -13,7 +15,8 @@ import {
   protocolVersions,
   wireformats,
 } from 'ts-mls';
-import { getEventHash, getPublicKey, type UnsignedEvent } from 'nostr-tools';
+import { finalizeEvent, getEventHash, getPublicKey, type UnsignedEvent } from 'nostr-tools';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { hexToBytes } from '@noble/hashes/utils.js';
 import { getConversationKey, decrypt as nip44Decrypt } from 'nostr-tools/nip44';
 import {
@@ -37,13 +40,19 @@ import {
   encodeMlsBytes,
   encryptMlsMessage,
   ensureMlsCrypto,
+  eventTagsWithinLimits,
   generateMlsKeyPackage,
+  groupMessagePayload,
+  handlePaytacaEnvelope,
   innerKind9,
+  joinMlsGroupFromWelcome,
+  keyPackageEventSignedBy,
   keyPackageFromEvent,
   KIND_PAYTACA_ENVELOPE,
   MLS_KIND_APP,
   MLS_KIND_COMMIT,
   MLS_KIND_WELCOME,
+  loadMlsGroups,
   mlsContext,
   nostrExporterKey,
   parseApplicationPayload,
@@ -78,8 +87,20 @@ function concat(chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
+function persistKeyPackage(pubkey: string, kp: Awaited<ReturnType<typeof generateMlsKeyPackage>>): void {
+  const toB64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+  localStorage.setItem(`bchnostr:mls:kp:${pubkey}`, JSON.stringify({
+    publicB64: toB64(encode(mlsMessageEncoder, {
+      version: protocolVersions.mls10,
+      wireformat: wireformats.mls_key_package,
+      keyPackage: kp.publicPackage,
+    })),
+    privateB64: toB64(encode(privateKeyPackageEncoder, kp.privatePackage)),
+  }));
+}
+
 describe('Paytaca legacy MLS envelope (kind 30078)', () => {
-  it('builds the OPTN envelope fields and decodes inner kinds 30117/30118/30119', async () => {
+  it('builds Paytaca envelope fields with p tags and unique d tags, and decodes inner kinds 30117/30118/30119', async () => {
     const kp = await generateMlsKeyPackage('aa'.repeat(32));
     const msg = {
       version: protocolVersions.mls10,
@@ -88,14 +109,22 @@ describe('Paytaca legacy MLS envelope (kind 30078)', () => {
     } as const;
     const mlsGroupId = 'bb'.repeat(32);
     const roomId = 'room-123';
+    const members = ['cc'.repeat(32), 'dd'.repeat(32), 'CC'.repeat(32)];
+    const seenD = new Set<string>();
     for (const kind of [MLS_KIND_APP, MLS_KIND_COMMIT, MLS_KIND_WELCOME]) {
-      const evt = buildPaytacaMlsEvent(msg, kind, mlsGroupId, roomId);
+      const evt = buildPaytacaMlsEvent(msg, kind, mlsGroupId, roomId, members);
       expect(evt.kind).toBe(KIND_PAYTACA_ENVELOPE);
-      expect(evt.tags).toEqual([
-        ['d', `paytaca:mls:${mlsGroupId}:${kind}`],
+      const d = evt.tags[0];
+      expect(d?.[0]).toBe('d');
+      expect(d?.[1]).toMatch(new RegExp(`^paytaca:mls-msg:${kind}:${mlsGroupId}:[0-9a-f-]{36}$`));
+      expect(seenD.has(d?.[1] ?? '')).toBe(false);
+      seenD.add(d?.[1] ?? '');
+      expect(evt.tags.slice(1)).toEqual([
         ['h', mlsGroupId],
         ['r', roomId],
         ['k', String(kind)],
+        ['p', 'cc'.repeat(32)],
+        ['p', 'dd'.repeat(32)],
       ]);
       const json = JSON.parse(evt.content) as {
         name: string;
@@ -135,6 +164,13 @@ describe('Paytaca legacy MLS envelope (kind 30078)', () => {
       tags: Array.from({ length: 200 }, () => ['p', 'a'.repeat(64)]),
       content: 'ab'.repeat(16),
     })).toBeNull();
+    expect(eventTagsWithinLimits([['p', 'x'.repeat(2048)]])).toBe(true);
+    expect(eventTagsWithinLimits([['p', 'x'.repeat(2049)]])).toBe(false);
+    expect(eventTagsWithinLimits(Array.from({ length: 200 }, () => ['p', 'a'.repeat(2048)]))).toBe(false);
+    expect(keyPackageFromEvent({
+      tags: [['d', PAYTACA_MLS_KEY_PACKAGE_D], ['p', 'x'.repeat(5000)]],
+      content: fixture.paytaca.key_package_event.content,
+    })).toBeNull();
 
     const pk = 'cd'.repeat(32);
     expect(keyPackageEventsFilter(pk)).toEqual({
@@ -160,28 +196,39 @@ describe('Paytaca legacy MLS envelope (kind 30078)', () => {
     });
   });
 
-  it('regenerates stored key packages that lack the update proposal capability', async () => {
+  it('regenerates stored key packages, archives the old key, forces republish and joins pending welcomes', async () => {
     const pk = 'ef'.repeat(32);
-    const oldBundle = await generateMlsKeyPackage(pk);
-    const oldPublic = {
-      ...oldBundle.publicPackage,
-      leafNode: {
-        ...oldBundle.publicPackage.leafNode,
-        capabilities: {
-          ...oldBundle.publicPackage.leafNode.capabilities,
-          proposals: oldBundle.publicPackage.leafNode.capabilities.proposals.filter((p) => p !== 2),
-        },
+    const { impl } = await ensureMlsCrypto();
+    const sigPrivateKey = new Uint8Array(32).fill(0x44);
+    const oldBundle = await generateKeyPackageWithKey({
+      credential: {
+        credentialType: defaultCredentialTypes.basic,
+        identity: hexToBytes(pk),
       },
-    };
+      capabilities: {
+        versions: [protocolVersions.mls10],
+        ciphersuites: [1],
+        extensions: [6, 0xf2ee, 10],
+        proposals: [8, 10],
+        credentials: [defaultCredentialTypes.basic],
+      },
+      lifetime: defaultLifetime(),
+      extensions: [],
+      signatureKeyPair: { signKey: sigPrivateKey, publicKey: ed25519.getPublicKey(sigPrivateKey) },
+      cipherSuite: impl,
+    });
+    expect(oldBundle.publicPackage.leafNode.capabilities.proposals).not.toContain(2);
     const storedKey = `bchnostr:mls:kp:${pk}`;
-    localStorage.setItem(storedKey, JSON.stringify({
+    const oldEntry = {
       publicB64: btoa(String.fromCharCode(...encode(mlsMessageEncoder, {
         version: protocolVersions.mls10,
         wireformat: wireformats.mls_key_package,
-        keyPackage: oldPublic,
+        keyPackage: oldBundle.publicPackage,
       }))),
       privateB64: btoa(String.fromCharCode(...encode(privateKeyPackageEncoder, oldBundle.privatePackage))),
-    }));
+    };
+    localStorage.setItem(storedKey, JSON.stringify(oldEntry));
+    localStorage.setItem(`bchnostr:mls:kp-published:${pk}`, String(Math.floor(Date.now() / 1000)));
     await createMlsGroup(pk, 'migration test');
     const stored = JSON.parse(localStorage.getItem(storedKey) || '{}') as { publicB64?: string };
     expect(stored.publicB64).toBeTruthy();
@@ -192,6 +239,25 @@ describe('Paytaca legacy MLS envelope (kind 30078)', () => {
       keyPackage?: { leafNode: { capabilities: { proposals: number[] } } };
     } | null;
     expect(decoded?.keyPackage?.leafNode.capabilities.proposals).toContain(2);
+    expect(localStorage.getItem(`bchnostr:mls:kp-published:${pk}`)).toBeNull();
+    const archive = JSON.parse(localStorage.getItem(`bchnostr:mls:kp-archive:${pk}`) || '[]') as Array<{
+      publicB64?: string;
+    }>;
+    expect(archive).toHaveLength(1);
+    expect(archive[0]?.publicB64).toBe(oldEntry.publicB64);
+
+    // A welcome encrypted to the previously published key package still opens.
+    const owner = '12'.repeat(32);
+    const ownerKp = await generateMlsKeyPackage(owner);
+    const ownerState = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(0x42),
+      keyPackage: ownerKp.publicPackage,
+      privateKeyPackage: ownerKp.privatePackage,
+    });
+    const step = await commitAddMember(ownerState, oldBundle.publicPackage);
+    const joined = await joinMlsGroupFromWelcome(pk, encodeMlsBytes(step.welcome!));
+    expect(joined.mlsGroupIdHex).toBe('42'.repeat(32));
   });
 
   it('parses Paytaca and OPTN key package envelope content shapes', async () => {
@@ -305,6 +371,112 @@ describe('Paytaca group metadata and NIP-44 exporter kind 445', () => {
   });
 });
 
+describe('Paytaca legacy welcome replay and application plaintext', () => {
+  it('does not flip an existing private group when a legacy kind 30078 welcome is replayed', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const ownerSk = new Uint8Array(32).fill(0x12);
+    const ownerPk = getPublicKey(ownerSk);
+    const joinerPk = '34'.repeat(32);
+    const ownerKp = await generateMlsKeyPackage(ownerPk);
+    const joinerKp = await generateMlsKeyPackage(joinerPk);
+    persistKeyPackage(joinerPk, joinerKp);
+    const groupId = new Uint8Array(32).fill(0x71);
+    const ownerState = await createGroup({
+      context: mlsContext(impl),
+      groupId,
+      keyPackage: ownerKp.publicPackage,
+      privateKeyPackage: ownerKp.privatePackage,
+    });
+    const step = await commitAddMember(ownerState, joinerKp.publicPackage);
+    const welcomeBytes = encodeMlsBytes(step.welcome!);
+    const joined = await joinMlsGroupFromWelcome(joinerPk, welcomeBytes);
+    expect(joined.visibility).toBe('private');
+    const originalRoomId = joined.roomId;
+
+    const legacy = buildPaytacaMlsEvent(
+      step.welcome!,
+      MLS_KIND_WELCOME,
+      '71'.repeat(32),
+      'attacker-room',
+      [ownerPk, joinerPk],
+    );
+    const replay = finalizeEvent(legacy, ownerSk);
+    await handlePaytacaEnvelope(joinerPk, replay);
+    const groups = await loadMlsGroups(joinerPk);
+    const record = groups.find((g) => g.mlsGroupIdHex === '71'.repeat(32));
+    expect(groups).toHaveLength(1);
+    expect(record?.visibility).toBe('private');
+    expect(record?.wire).toBe('nip-ee');
+    expect(record?.paytacaDual).toBe(false);
+    expect(record?.preferNip44Exporter).toBe(false);
+    expect(record?.roomId).toBe(originalRoomId);
+  });
+
+  it('marks a brand new legacy kind 30078 welcome group as open Paytaca dual', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const ownerSk = new Uint8Array(32).fill(0x21);
+    const ownerPk = getPublicKey(ownerSk);
+    const joinerPk = '43'.repeat(32);
+    const ownerKp = await generateMlsKeyPackage(ownerPk);
+    const joinerKp = await generateMlsKeyPackage(joinerPk);
+    persistKeyPackage(joinerPk, joinerKp);
+    const groupId = new Uint8Array(32).fill(0x72);
+    const ownerState = await createGroup({
+      context: mlsContext(impl),
+      groupId,
+      keyPackage: ownerKp.publicPackage,
+      privateKeyPackage: ownerKp.privatePackage,
+    });
+    const step = await commitAddMember(ownerState, joinerKp.publicPackage);
+    const legacy = buildPaytacaMlsEvent(
+      step.welcome!,
+      MLS_KIND_WELCOME,
+      '72'.repeat(32),
+      'legacy-room',
+      [ownerPk, joinerPk],
+    );
+    const evt = finalizeEvent(legacy, ownerSk);
+    const result = await handlePaytacaEnvelope(joinerPk, evt);
+    expect(result.joined?.visibility).toBe('open');
+    expect(result.joined?.wire).toBe('paytaca');
+    expect(result.joined?.paytacaDual).toBe(true);
+    expect(result.joined?.preferNip44Exporter).toBe(true);
+    expect(result.joined?.roomId).toBe('legacy-room');
+  });
+
+  it('sends raw text for Paytaca groups and JSON kind 9 for native groups', async () => {
+    const pubkey = 'ab'.repeat(32);
+    const nativeRecord = { preferNip44Exporter: false, paytacaDual: false, wire: 'nip-ee' as const };
+    const nativePayload = groupMessagePayload(nativeRecord, null, pubkey, 'hello', 1700000000);
+    expect(parseApplicationPayload(new TextEncoder().encode(nativePayload)).text).toBe('hello');
+    expect(JSON.parse(nativePayload).kind).toBe(9);
+
+    for (const record of [
+      { ...nativeRecord, preferNip44Exporter: true },
+      { ...nativeRecord, paytacaDual: true },
+      { ...nativeRecord, wire: 'paytaca' as const },
+    ]) {
+      expect(groupMessagePayload(record, null, pubkey, 'hello', 1700000000)).toBe('hello');
+    }
+
+    const { impl } = await ensureMlsCrypto();
+    const paytacaKp = keyPackageFromEvent({
+      tags: fixture.paytaca.key_package_event.tags,
+      content: fixture.paytaca.key_package_event.content,
+    });
+    const owner = 'cd'.repeat(32);
+    const ownerKp = await generateMlsKeyPackage(owner);
+    const state = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(0x73),
+      keyPackage: ownerKp.publicPackage,
+      privateKeyPackage: ownerKp.privatePackage,
+    });
+    const step = await commitAddMember(state, paytacaKp!);
+    expect(groupMessagePayload(nativeRecord, step.newState, owner, 'mixed', 1700000000)).toBe('mixed');
+  });
+});
+
 describe('Paytaca key package group compatibility', () => {
   it('adds a real Paytaca key package to a group created by createMlsGroup', async () => {
     const owner = 'ab'.repeat(32);
@@ -386,6 +558,26 @@ describe('Step 4 interop fixtures from actual OPTN and Paytaca code', () => {
       ]),
     );
     expect(fixture.paytaca.envelope.tags.some((tag) => tag[0] === 'p')).toBe(true);
+  });
+
+  it('accepts event-signed real Paytaca legacy and OPTN key packages', () => {
+    const paytacaSig = hexToBytes(fixture.paytaca.key_package_leaf_signature_hex);
+    expect(keyPackageEventSignedBy(
+      fixture.paytaca.key_package_event,
+      fixture.paytaca.pubkey_hex,
+      paytacaSig,
+    )).toBe(true);
+    expect(keyPackageEventSignedBy(
+      fixture.paytaca.key_package_event,
+      fixture.optn.pubkey_hex,
+      paytacaSig,
+    )).toBe(false);
+    const optnSig = hexToBytes(fixture.optn.proof.mls_signature_public_key_hex);
+    expect(keyPackageEventSignedBy(
+      fixture.optn.key_package_event,
+      fixture.optn.pubkey_hex,
+      optnSig,
+    )).toBe(true);
   });
 
   it('parses actual Paytaca and OPTN key package events', () => {

@@ -116,9 +116,13 @@ anyone can publish an event with any `d` tag.
 
 Paytaca legacy MLS compatibility also uses kind `30078`: inner kinds
 `30117` (application), `30118` (commit) and `30119` (welcome) inside
-`{ name, data: { mlsKind, mlsMessage } }` with `d = paytaca:mls-...`, and the
-key package at `d = paytaca:mls-key-package` (Paytaca's older `paytaca:mls-kp`
-spelling is also read). This is best effort only. NIP-78 was updated on
+`{ name, data: { mlsKind, mlsMessage } }` with unique `d = paytaca:mls-msg:...`
+tags and member `p` tags. Key packages are written both at
+`d = paytaca:mls-key-package` (`data.mlsMessage`, OPTN form) and
+`d = paytaca:mls-kp` (`data.mlsKeyPackage`, Paytaca form), each with a self `p`
+tag; both spellings are read. Groups with Paytaca members receive raw UTF-8
+application plaintext (OPTN falls back to it), while native groups carry the
+JSON kind 9 payload. This is best effort only. NIP-78 was updated on
 2026-09-03 to say 30078 is not a generic interchange format and that relays
 SHOULD require NIP-42 AUTH and serve these events only to the author. Native
 chat and MLS use dedicated kinds (`14`/`1059`, `443`/`30443`, `444`, `445`,
@@ -2168,6 +2172,6 @@ client implements in this repository.
 | NIP-98 | Yes | Kind 27235 HTTP auth for uploads. |
 | NIP-99 | Yes | Kind 30402 classified listings. |
 | NIP-B7 | Yes | Blossom uploads and blob URLs (BUD-02 kind 24242 auth). |
-| NIP-EE / Marmot | Yes | Open and private MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events for open groups, gift-wrapped kind 445 rumors to each member for private groups (capped at 8 members), unsigned kind 9 payloads with the NIP-01 id (inbound kind 15 payloads are parsed), OPTN 0xF2F1 account-identity proof generation (raw-key signers) and peer verification, current Paytaca NIP-44 exporter kind 445 and Paytaca text credentials, plus the legacy Paytaca kind 30078 envelope (30117/30118/30119) and `paytaca:mls-key-package` lookup as best effort (`src/lib/mls/engine.ts`, `identityProof.ts`). Interop vectors and local relay tests with OPTN and Paytaca code pass. NIP-EE is now marked unrecommended in favor of the adopted Marmot profile; Marmot v2 proof 0x8009 and 442 PQ welcomes are not implemented yet. |
+| NIP-EE / Marmot | Yes | Open and private MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events for open groups, gift-wrapped kind 445 rumors to each member for private groups (capped at 8 members), unsigned kind 9 payloads with the NIP-01 id (inbound kind 15 payloads are parsed), OPTN 0xF2F1 account-identity proof generation (raw-key signers) and peer verification, current Paytaca NIP-44 exporter kind 445 and Paytaca text credentials, plus the legacy Paytaca kind 30078 envelope (30117/30118/30119) and both `paytaca:mls-key-package` / `paytaca:mls-kp` key package forms as best effort (`src/lib/mls/engine.ts`, `identityProof.ts`). Interop vectors and local relay tests with OPTN and Paytaca code pass. NIP-EE is now marked unrecommended in favor of the adopted Marmot profile; Marmot v2 proof 0x8009 and 442 PQ welcomes are not implemented yet. |
 
 Not implemented in this client: NIP-11 relay info UI, NIP-13 proof of work, NIP-14 subject, NIP-30 custom emoji, NIP-36 content warning, NIP-37 draft wraps, NIP-45 COUNT requests, NIP-47 Nostr Wallet Connect, NIP-49 `ncryptsec` export, NIP-60/61 Cashu, NIP-62 request to vanish, NIP-64 chess PGN events, NIP-67 EOSE hints, NIP-68 picture-first feeds, NIP-69 P2P order events, NIP-70 protected events, NIP-75 zap goals, NIP-77 negentropy, NIP-82 software applications, NIP-84 highlights, NIP-85 trusted assertions, NIP-87 Cashu/Fedimint discovery, NIP-A0 voice messages, NIP-A3 payto, NIP-A4 public messages, NIP-C0 code snippets, NIP-C7 chats and NIP-F4 podcasts.
