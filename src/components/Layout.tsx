@@ -526,6 +526,17 @@ function WalletBalanceCard() {
           <span className="text-sm font-mono font-bold text-primary">{displayBalance}</span>
         )}
       </Link>
+      {tipWallet.error && !tipWallet.hasWallet && (
+        <div className="mx-4 mb-2 rounded-xl bg-red-500/10 border border-red-500/20 px-3 py-2 space-y-1.5">
+          <p className="text-[10px] text-red-500 break-words">{tipWallet.error}</p>
+          <button
+            onClick={() => { void tipWallet.init().catch(() => {}); }}
+            className="flex items-center gap-1 text-[10px] font-semibold text-primary hover:underline"
+          >
+            <RotateCw className="w-3 h-3" /> Retry
+          </button>
+        </div>
+      )}
       {showBackupWarning && (
         <div className="flex items-start gap-2 mx-4 mb-2 rounded-xl bg-amber-500/10 border border-amber-500/20 px-3 py-2 relative">
           <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
@@ -767,7 +778,7 @@ function SidebarContent({ user, login, logout, location, price, change24h, theme
         )}
         <div className="flex items-center justify-between">
           {user && (
-            <button onClick={() => { logout(); window.location.href = '/'; }} className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-red-500 transition-colors">
+            <button onClick={() => { void logout().then(() => { window.location.href = '/'; }); }} className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-red-500 transition-colors">
               <LogOut className="w-3.5 h-3.5" /> Log out
             </button>
           )}

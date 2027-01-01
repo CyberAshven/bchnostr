@@ -649,52 +649,6 @@ function GetVerifiedBanner({ pubkey }: { pubkey: string }) {
   );
 }
 
-const RELAY_BANNER_DISMISSED_KEY = 'bchnostr:relay-banner-dismissed';
-
-/** CTA to join the BCH Nostr relay — shown for logged-in users who haven't
- *  added relay.bchnostr.com to their relay list yet. Links to the relay
- *  website where they can request whitelisting. */
-function JoinRelayBanner() {
-  const [dismissed, setDismissed] = React.useState(() => {
-    try { return localStorage.getItem(RELAY_BANNER_DISMISSED_KEY) === '1'; } catch { return false; }
-  });
-
-  // Check if user already has the relay configured
-  const hasRelay = React.useMemo(() => {
-    try {
-      const cfg = JSON.parse(localStorage.getItem('nostr:app-config') || '{}');
-      const relays: { url: string }[] = cfg.relayMetadata?.relays || [];
-      return relays.some(r => r.url.includes('relay.bchnostr.com'));
-    } catch { return false; }
-  }, []);
-
-  if (dismissed || hasRelay) return null;
-
-  return (
-    <div className="mx-3 mb-2 flex items-center gap-3 rounded-xl border border-primary/20 bg-primary/5 px-4 py-2.5" style={{ minHeight: 52 }}>
-      <Radio className="w-5 h-5 text-primary shrink-0" />
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-semibold">Join the BCH Nostr Relay</p>
-        <p className="text-xs text-muted-foreground">Faster posts &amp; a dedicated BCH community relay</p>
-      </div>
-      <a
-        href="https://relay.bchnostr.com"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="shrink-0 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-bold hover:bg-primary/90 transition-colors"
-      >
-        Join relay
-      </a>
-      <button
-        onClick={() => { try { localStorage.setItem(RELAY_BANNER_DISMISSED_KEY, '1'); } catch {} setDismissed(true); }}
-        className="text-muted-foreground hover:text-foreground shrink-0 p-0.5"
-      >
-        <X className="w-3.5 h-3.5" />
-      </button>
-    </div>
-  );
-}
-
 /** Live countdown showing time remaining on a boost.
  *  Uses a self-contained ref + DOM update to avoid triggering parent re-renders
  *  every 60 seconds. This is critical for feed stability — a setState call here
@@ -1890,9 +1844,6 @@ export default function Index() {
 
         {/* Get Verified CTA — only for logged-in users without @bchnostr.com */}
         {user && <GetVerifiedBanner pubkey={user.pubkey} />}
-
-        {/* Join Relay CTA — for users who haven't added relay.bchnostr.com */}
-        {user && <JoinRelayBanner />}
 
         {/* Who to Follow — shown when user has few follows */}
         <WhoToFollowWidget myPubkey={user?.pubkey} follows={follows} communityEvents={communityEvents ?? []} />

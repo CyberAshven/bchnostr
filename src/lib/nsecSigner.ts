@@ -474,7 +474,7 @@ function lockWindowNostr() {
 
 /** Install an app-held signer (nsec / business) and protect it from being
  *  clobbered by a re-injecting extension. */
-function installAppSigner(signer: unknown): void {
+export function installAppSigner(signer: unknown): void {
   _appSigner = signer;
   lockWindowNostr();
 }

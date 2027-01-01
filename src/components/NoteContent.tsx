@@ -1077,94 +1077,23 @@ function getEmbedUrl(url: string): string | null {
 }
 
 // ── Link Preview Card ─────────────────────────────────────────────
-const previewCache: Map<string, { title?: string; description?: string; image?: string; siteName?: string } | null> = new Map();
-
+// No automatic fetch: showing a post must not reveal the reader's IP, time or
+// exact link to the linked host. Only the domain name is shown as a plain link
+// card; bchnostr.com and its subdomains are never requested.
 function LinkPreview({ url }: { url: string }) {
-  const [meta, setMeta] = useState<{ title?: string; description?: string; image?: string; siteName?: string } | null>(
-    previewCache.get(url) ?? null
-  );
-  const [loaded, setLoaded] = useState(previewCache.has(url));
-
-  useEffect(() => {
-    if (previewCache.has(url)) {
-      setMeta(previewCache.get(url)!);
-      setLoaded(true);
-      return;
-    }
-
-    let cancelled = false;
-
-    // Fetch the page HTML and parse OG tags
-    (async () => {
-      try {
-        const proxyUrl = `https://proxy.shakespeare.diy/?url=${encodeURIComponent(url)}`;
-        const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(6000) });
-        if (!res.ok) throw new Error('fetch failed');
-        const html = await res.text();
-
-        // Parse OG tags from HTML
-        const getTag = (prop: string): string | undefined => {
-          const match = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, 'i'))
-            || html.match(new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, 'i'));
-          return match?.[1];
-        };
-
-        const title = getTag('og:title') || getTag('twitter:title') || html.match(/<title[^>]*>([^<]+)/i)?.[1];
-        const description = getTag('og:description') || getTag('twitter:description') || getTag('description');
-        const image = getTag('og:image') || getTag('twitter:image');
-        const siteName = getTag('og:site_name');
-
-        if (!cancelled && (title || description || image)) {
-          const data = { title: title?.slice(0, 120), description: description?.slice(0, 200), image, siteName };
-          previewCache.set(url, data);
-          setMeta(data);
-        } else {
-          previewCache.set(url, null);
-        }
-      } catch {
-        previewCache.set(url, null);
-      } finally {
-        if (!cancelled) setLoaded(true);
-      }
-    })();
-
-    return () => { cancelled = true; };
-  }, [url]);
-
-  if (!loaded || !meta) return null;
-
-  const domain = (() => { try { return new URL(url).hostname; } catch { return ''; } })();
-
+  const domain = (() => {
+    try { return new URL(url).hostname.replace(/^www\./i, ''); } catch { return ''; }
+  })();
+  if (!domain) return null;
   return (
     <a
       href={url}
       target="_blank"
       rel="noopener noreferrer"
-      className="mt-2 block rounded-lg border border-border overflow-hidden hover:bg-muted/30 transition-colors"
+      className="mt-2 flex items-center gap-1.5 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground hover:bg-muted/50 transition-colors"
     >
-      {meta.image && (
-        <div className="aspect-[2/1] max-h-48 overflow-hidden bg-muted">
-          <img
-            src={meta.image}
-            alt=""
-            className="w-full h-full object-cover"
-            loading="lazy"
-            onError={(e) => { (e.target as HTMLImageElement).parentElement!.style.display = 'none'; }}
-          />
-        </div>
-      )}
-      <div className="px-3 py-2.5">
-        <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground mb-0.5">
-          <Globe className="w-3 h-3" />
-          <span>{meta.siteName || domain}</span>
-        </div>
-        {meta.title && (
-          <p className="text-xs font-semibold line-clamp-2 leading-snug">{meta.title}</p>
-        )}
-        {meta.description && (
-          <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2">{meta.description}</p>
-        )}
-      </div>
+      <Globe className="w-3.5 h-3.5 shrink-0" />
+      <span className="truncate">{domain}</span>
     </a>
   );
 }

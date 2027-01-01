@@ -45,7 +45,6 @@ const NOTIF_PREFS_KEY = 'bchnostr:notif-prefs';
 // queries include these so a mention is found even when it wasn't written
 // to the user's own read relays — the cause of "no mention notification".
 const NOTIF_RELAYS = [
-  'wss://relay.bchnostr.com',
   'wss://nos.lol',
   'wss://relay.primal.net',
   'wss://relay.nostr.net',

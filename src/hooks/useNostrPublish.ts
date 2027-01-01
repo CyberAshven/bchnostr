@@ -8,8 +8,6 @@ import { getEventHash, type UnsignedEvent, type Event } from 'nostr-tools';
 const CLIENT_TAG = [
   'client',
   'BCHNostr',
-  '31990:df5bcaba9e74cc1764c9773ae160299dde5acf79416e2c96758dba225e6707cc:bchstr24-1',
-  'wss://relay.bchnostr.com',
 ];
 
 // Kinds that should carry the client tag — content the user authored.
@@ -42,12 +40,6 @@ const DEFAULT_RELAYS = [
   'wss://relay.ditto.pub',
 ];
 
-// The app's home relay. Every user must ALWAYS read from and write to this
-// relay regardless of their personal relay config, so BCHNostr content is
-// consistently discoverable and mentions/notifications are never missed
-// just because someone's relay list happens to exclude it.
-const CORE_RELAY = 'wss://relay.bchnostr.com';
-
 // Relay URLs to always skip — local network addresses, known-dead relays,
 // or anything that causes unnecessary failed connections / AV false positives
 const RELAY_BLOCKLIST = [
@@ -58,10 +50,11 @@ const RELAY_BLOCKLIST = [
   '10.0.',
   '10.1.',
   '172.16.',
+  'relay.bchnostr.com', // former operator relay is never contacted
   'relay.nostr.bg', // frequently down
 ];
 
-function isRelayAllowed(url: string): boolean {
+export function isRelayAllowed(url: string): boolean {
   return !RELAY_BLOCKLIST.some(blocked => url.includes(blocked));
 }
 
@@ -192,53 +185,35 @@ export function useNostrPublish() {
     if (localEvents.length > 50) localEvents.length = 50;
     saveLocalEvents();
 
-    // Publish to relays.
-    // For kind 3 (contact list) and kind 0 (profile), always include
-    // relay.bchnostr.com and purplepag.es so we have authoritative copies.
-    // For replies (kind 1 with e-tags), also include high-traffic relays
-    // so the original post author can always see the comment regardless
-    // of which relays the commenter has configured.
+    // Publish to relays. No operator relay is injected here: the local
+    // client uses the public defaults and the user's configured write list.
+    // Contact lists also reach purplepag.es, and mentions/replies/community
+    // events reach well-known public relays so other clients see them.
     const baseRelays = getRelays();
-    const CONTACT_PRIORITY_RELAYS = ['wss://relay.bchnostr.com', 'wss://purplepag.es'];
+    const CONTACT_PRIORITY_RELAYS = ['wss://purplepag.es'];
     const REPLY_PROPAGATION_RELAYS = [
-      'wss://relay.bchnostr.com',
       'wss://nos.lol',
       'wss://relay.primal.net',
       'wss://relay.nostr.net',
     ];
     const isReply = signed.kind === 1 && signed.tags?.some((t: string[]) => t[0] === 'e');
-    // Any kind-1 note that p-tags other users (a mention, or a reply) MUST
-    // reach well-known relays, otherwise the mentioned person's client and
-    // the push dispatcher — which read a fixed relay set, not the author's
-    // private write relays — never see it. This was the cause of "my friend
-    // can't find my post" and "no mention notification": plain posts were
-    // published ONLY to the author's own write relays.
     const mentionsOthers =
       signed.kind === 1 &&
       signed.tags?.some((t: string[]) => t[0] === 'p' && typeof t[1] === 'string');
     const needsWideReach = isReply || mentionsOthers;
-    // Community posts (kind 1111) and community definitions (kind 34550)
-    // must propagate to well-known relays so they're discoverable by everyone
     const COMMUNITY_PROPAGATION_RELAYS = [
-      'wss://relay.bchnostr.com',
       'wss://nos.lol',
       'wss://relay.primal.net',
       'wss://relay.nostr.net',
     ];
     const isCommunityEvent = signed.kind === 1111 || signed.kind === 34550 || signed.kind === 4550;
-    // Every top-level kind-1 post should at least reach relay.bchnostr.com
-    // so it's discoverable in the app's global feed, even if the author's
-    // configured write relays are unusual or offline.
-    const isTopLevelPost = signed.kind === 1 && !isReply;
     const relays = (event.kind === 3 || event.kind === 0)
       ? [...new Set([...CONTACT_PRIORITY_RELAYS, ...baseRelays])]
       : needsWideReach
         ? [...new Set([...REPLY_PROPAGATION_RELAYS, ...baseRelays])]
         : isCommunityEvent
           ? [...new Set([...COMMUNITY_PROPAGATION_RELAYS, ...baseRelays])]
-          : isTopLevelPost
-            ? [...new Set(['wss://relay.bchnostr.com', ...baseRelays])]
-            : baseRelays;
+          : baseRelays;
 
     // Each relay resolves to a result describing whether it ACCEPTED the
     // event. Previously any relay response (or even a rejection / timeout)
@@ -360,12 +335,10 @@ export function getRelays(): string[] {
         .filter((r: any) => r.write !== false)
         .map((r: any) => r.url)
         .filter(isRelayAllowed);
-      // Always write to the home relay too, so every post is discoverable
-      // in the app's global feed regardless of the user's write config.
-      return [...new Set([CORE_RELAY, ...configured])];
+      return [...new Set(configured)];
     }
   } catch(e) {}
-  return [...new Set([CORE_RELAY, ...DEFAULT_RELAYS])];
+  return [...new Set(DEFAULT_RELAYS)];
 }
 
 export function getReadRelays(): string[] {
@@ -376,13 +349,10 @@ export function getReadRelays(): string[] {
         .filter((r: any) => r.read !== false)
         .map((r: any) => r.url)
         .filter(isRelayAllowed);
-      // Guarantee the home relay is always read from (deduped), so BCHNostr
-      // content published there is never invisible to a user whose relay
-      // list happens to omit it. Prepended so it survives the top-N cap.
-      return [...new Set([CORE_RELAY, ...configured])];
+      return [...new Set(configured)];
     }
   } catch(e) {}
-  return [...new Set([CORE_RELAY, ...DEFAULT_RELAYS])];
+  return [...new Set(DEFAULT_RELAYS)];
 }
 
 /**

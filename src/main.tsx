@@ -4,7 +4,6 @@ import './index.css';
 import App from './App';
 import { preconnectRelays } from './hooks/useNostrQuery';
 import { loadEventCache } from './lib/eventCache';
-import { preloadWallet } from './hooks/useTipWallet';
 import { initBCHPrice } from './hooks/useBCHPrice';
 import { captureReferral } from './lib/referral';
 import { initNip05Verification } from './lib/nip05verify';
@@ -27,7 +26,7 @@ function showCrashRecovery(error: unknown) {
           Your wallet keys and login are preserved.
         </p>
         <div style="display:flex;flex-direction:column;gap:0.75rem">
-          <button onclick="try{var p=['bchnostr:current-user','bchnostr:login-method','bchnostr:business-identities','bchnostr:owner-session'];var s={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k&&(p.indexOf(k)>=0||k.indexOf('tip-wallet-wif')>=0||k.indexOf('nsec')>=0)){s[k]=localStorage.getItem(k)}}localStorage.clear();sessionStorage.clear();for(var k in s)localStorage.setItem(k,s[k])}catch(e){}location.href='/'"
+          <button onclick="try{var p=['bchnostr:current-user','bchnostr:login-method','bchnostr:business-identities','bchnostr:owner-session','bchnostr:wizardconnect-nip06'];var s={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k&&(p.indexOf(k)>=0||k.indexOf('tip-wallet-wif')>=0||k.indexOf('nsec')>=0)){s[k]=localStorage.getItem(k)}}localStorage.clear();sessionStorage.clear();for(var k in s)localStorage.setItem(k,s[k])}catch(e){}location.href='/'"
             style="padding:0.75rem;border-radius:0.75rem;border:none;background:linear-gradient(135deg,#10b981,#0d9488);color:white;font-weight:700;cursor:pointer;font-size:0.9rem">
             Clear Cache &amp; Reload
           </button>
@@ -75,9 +74,6 @@ try { preconnectRelays(); } catch {}
 // — the local-DB approach that keeps content consistent across relays.
 try { void loadEventCache(); } catch {}
 
-// Preload mainnet-js in background so tip wallet is instant when needed
-setTimeout(() => { try { preloadWallet(); } catch {} }, 2000);
-
 // Start fetching BCH price immediately so tip dropdown has it cached
 try { initBCHPrice(); } catch {}
 
@@ -118,7 +114,8 @@ try {
     } catch {
       // Corrupt JSON — remove it, but preserve wallet WIF and login keys
       if (!key.includes('tip-wallet-wif') && !key.includes('nsec') &&
-          key !== 'bchnostr:current-user' && key !== 'bchnostr:login-method') {
+          key !== 'bchnostr:current-user' && key !== 'bchnostr:login-method' &&
+          key !== 'bchnostr:wizardconnect-nip06') {
         console.warn('[Sanitize] Removing corrupted localStorage key:', key);
         localStorage.removeItem(key);
       }

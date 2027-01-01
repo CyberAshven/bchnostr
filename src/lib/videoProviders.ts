@@ -444,7 +444,7 @@ export async function fetchVideoMetadata(raw: string): Promise<FetchedMetadata |
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
     const res = await fetch(
-      `https://proxy.shakespeare.diy/?url=${encodeURIComponent(oembed)}`,
+      oembed,
       { signal: controller.signal },
     );
     if (!res.ok) throw new Error('lookup failed');

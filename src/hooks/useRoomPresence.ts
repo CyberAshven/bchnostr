@@ -85,10 +85,14 @@ export function useRoomPresence({
   // ── Publish our own presence ────────────────────────────────────
   const handRef = useRef(handRaised);
   useEffect(() => { handRef.current = handRaised; }, [handRaised]);
+  const presenceInFlightRef = useRef(false);
 
   const publishPresence = useCallback(async () => {
     const signer = (window as unknown as { nostr?: NostrSigner }).nostr;
     if (!signer || !selfPubkey || !coordinate) return;
+    // A slow wallet prompt must not pile up one presence request per beat.
+    if (presenceInFlightRef.current) return;
+    presenceInFlightRef.current = true;
 
     const tags: string[][] = [['a', coordinate, '', 'root']];
     if (handRef.current) tags.push(['hand', '1']);
@@ -119,6 +123,7 @@ export function useRoomPresence({
         } catch { /* skip relay */ }
       }
     } catch { /* signer refused — next beat will retry */ }
+    finally { presenceInFlightRef.current = false; }
   }, [selfPubkey, coordinate]);
 
   useEffect(() => {

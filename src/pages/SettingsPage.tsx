@@ -11,6 +11,7 @@ import {
 } from '../lib/nsecSigner';
 import { validatePin } from '../lib/keyEncryption';
 import { uploadImage } from '../lib/imageUpload';
+import { qrDataUrl } from '../lib/qr';
 import { nip19 } from 'nostr-tools';
 import { BCHLogo } from '../components/Layout';
 import { WizardConnectPanel } from '../components/WizardConnect';
@@ -315,7 +316,7 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
       // Check if this NIP-05 actually resolves to their pubkey
       try {
         const claimedName = trimmedNip05.replace('@bchnostr.com', '');
-        const resp = await fetch(`https://bchnostr.com/.well-known/nostr.json?name=${encodeURIComponent(claimedName)}`);
+        const resp = await fetch('/.well-known/nostr.json');
         const data = await resp.json();
         const resolvedPubkey = data?.names?.[claimedName];
         if (resolvedPubkey !== user.pubkey) {
@@ -2571,11 +2572,6 @@ function YourKeys({ pubkey, loginMethod }: { pubkey: string; loginMethod?: strin
 // to be invisible to other BCHNostr users or common Nostr clients.
 const CRITICAL_RELAYS = [
   {
-    url: 'wss://relay.bchnostr.com',
-    label: 'BCHNostr Relay',
-    reason: 'The main relay for BCHNostr. Without write access, your posts won\'t be visible to other BCHNostr users.',
-  },
-  {
     url: 'wss://nos.lol',
     label: 'nos.lol',
     reason: 'High-availability relay used by many Nostr clients.',
@@ -3227,7 +3223,7 @@ function WalletSettings() {
 
                   <div className="p-3 bg-white rounded-xl border shadow-sm mx-auto w-fit">
                     <img
-                      src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(displayFull)}&ecc=H&margin=4`}
+                      src={qrDataUrl(displayFull, { cellSize: 5, margin: 4, ecc: 'H' })}
                       alt={isToken ? 'Token deposit QR Code' : 'Deposit QR Code'}
                       className="w-44 h-44 rounded-lg"
                       loading="eager"

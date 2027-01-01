@@ -11,6 +11,7 @@ import { useNip05Verified } from '../hooks/useNip05Verified';
 import { Link, useSearchParams } from 'react-router-dom';
 import { nip19 } from 'nostr-tools';
 import { timeAgo } from '../lib/utils';
+import { qrDataUrl } from '../lib/qr';
 import {
   CAMPAIGN_KIND, CAMPAIGN_D_TAG_PREFIX, CAMPAIGN_TAG, PLEDGE_KIND, PLEDGE_TAG,
   CROWDFUND_FEE_PERCENT, calculateCrowdfundFee, canSendCrowdfundFeeOutput,
@@ -3661,7 +3662,7 @@ function CampaignQRCard({
   const [confirmDone, setConfirmDone] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(bchAddress)}&ecc=M&margin=1`;
+  const qrUrl = qrDataUrl(bchAddress, { cellSize: 5, margin: 2, ecc: 'M' });
 
   const handleCopy = () => {
     navigator.clipboard.writeText(bchAddress).catch(() => {});

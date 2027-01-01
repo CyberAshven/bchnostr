@@ -6,7 +6,7 @@
 //   1. User pays the BCH verification fee (see Nip05ClaimSection in
 //      SettingsPage) and publishes a kind 30078 claim event.
 //   2. An administrator / backend adds the user to the authoritative
-//      `https://bchnostr.com/.well-known/nostr.json` directory.
+//      `/.well-known/nostr.json` directory bundled with this client.
 //   3. This module is the *only* thing that grants the badge: it fetches
 //      that directory and confirms name → pubkey matches the user.
 //
@@ -32,7 +32,9 @@ import { verifyEvent, type Event } from 'nostr-tools';
 import { GRANT_ISSUERS } from './platform';
 
 const NIP05_DOMAIN = 'bchnostr.com';
-const DIRECTORY_URL = `https://${NIP05_DOMAIN}/.well-known/nostr.json`;
+// Served from the local build output, so reading it never contacts the
+// operator server. The snapshot is the same public directory file.
+const DIRECTORY_URL = '/.well-known/nostr.json';
 
 // ── Live operator grants ─────────────────────────────────────────
 //
@@ -46,7 +48,6 @@ const DIRECTORY_URL = `https://${NIP05_DOMAIN}/.well-known/nostr.json`;
 const GRANT_KIND = 30078;
 const GRANT_D_PREFIX = 'bchnostr/nip05-override/';
 const GRANT_RELAYS = [
-  'wss://relay.bchnostr.com',
   'wss://nos.lol',
   'wss://relay.primal.net',
   'wss://relay.nostr.net',

@@ -11,7 +11,6 @@
 // using only global fetch / crypto / WebSocket / atob.
 
 const RELAYS = [
-  'wss://relay.bchnostr.com',
   'wss://nos.lol',
   'wss://relay.primal.net',
   'wss://relay.nostr.net',

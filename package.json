@@ -11,10 +11,13 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.100.5",
+    "@wizardconnect/core": "0.2.16",
+    "@wizardconnect/dapp": "0.2.14",
     "clsx": "^2.1.1",
     "decimal.js": "^10.6.0",
     "lucide-react": "^1.11.0",
     "nostr-tools": "^2.23.3",
+    "qrcode-generator": "2.0.4",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
     "react-router-dom": "^7.14.2",

@@ -77,20 +77,17 @@ function fail(platform: PodcastPlatform, error: ResolveErrorKind, message?: stri
   };
 }
 
-// ── Shared fetch through the read-only proxy ──────────────────────
+// ── Shared direct fetch ───────────────────────────────────────────
 //
-// Directory pages and lookup APIs rarely send CORS headers, so the browser
-// can't read them directly. We reuse the same read-only proxy the feed
-// fetcher uses. It adds nothing to the request — no credentials, no user
-// data — and we only ever fetch small text/JSON documents here, never audio.
+// Directory pages and lookup APIs are fetched directly. Hosts that do not
+// allow browser reading fail closed as null; no third-party proxy sees them.
 
-const PROXY = 'https://proxy.shakespeare.diy/?url=';
 const DISCOVERY_TIMEOUT_MS = 15000;
 /** Cap discovery payloads — a directory page shouldn't be megabytes. */
 const MAX_DISCOVERY_BYTES = 4 * 1024 * 1024;
 
 function proxied(url: string): string {
-  return `${PROXY}${encodeURIComponent(url)}`;
+  return url;
 }
 
 /** Fetch text through the proxy. Returns null on any failure — never throws. */

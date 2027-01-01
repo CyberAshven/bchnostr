@@ -30,7 +30,6 @@ function siteOrigin(url) {
 }
 
 const RELAYS = [
-  'wss://relay.bchnostr.com',
   'wss://nos.lol',
   'wss://relay.primal.net',
   'wss://relay.nostr.net',

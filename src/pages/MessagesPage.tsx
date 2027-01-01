@@ -10,6 +10,7 @@ import { useNostrPublish, getReadRelays } from '../hooks/useNostrPublish';
 import { useFollows } from '../hooks/useFollows';
 import { timeAgo } from '../lib/utils';
 import { uploadMedia, UploadSizeError, type CompressionProgress } from '../lib/imageUpload';
+import { encryptDirectMessage, isSignerUnavailableError } from '../lib/directMessage';
 
 // ── Per-conversation last-read tracking ───────────────────────────
 // Tracks the timestamp of the last message the user has seen in each
@@ -716,8 +717,10 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
   const [sending, setSending] = useState(false);
   const [decryptedMessages, setDecryptedMessages] = useState<DecryptedMessage[]>([]);
   const [decrypting, setDecrypting] = useState(false);
+  const [decryptError, setDecryptError] = useState<string | null>(null);
+  const [decryptAttempt, setDecryptAttempt] = useState(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const decryptedIds = useRef(new Set<string>());
+  const decryptedCache = useRef(new Map<string, DecryptedMessage>());
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => getDeletedDMs());
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -767,53 +770,88 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
     })
     .sort((a, b) => a.created_at - b.created_at);
 
-  // Decrypt messages
+  // Decrypt messages. Show each message as soon as it is decrypted, stop the
+  // loop at the first signer timeout or connection error, and keep failed
+  // messages out of the cache so Retry tries them again.
   useEffect(() => {
-    if (rawMessages.length === 0) return;
+    let cancelled = false;
+    if (rawMessages.length === 0) {
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        setDecryptedMessages([]);
+        setDecrypting(false);
+        setDecryptError(null);
+      });
+      return () => { cancelled = true; };
+    }
 
     const decryptAll = async () => {
       setDecrypting(true);
+      setDecryptError(null);
       const signer = (window as any).nostr;
-      const results: DecryptedMessage[] = [];
+      const nextMessages: DecryptedMessage[] = [];
+      let someFailed = false;
 
       for (const msg of rawMessages) {
-        // Skip if already decrypted
-        if (decryptedIds.current.has(msg.id)) {
-          const existing = decryptedMessages.find(d => d.id === msg.id);
-          if (existing) { results.push(existing); continue; }
+        if (cancelled) return;
+        const cached = decryptedCache.current.get(msg.id);
+        if (cached) {
+          nextMessages.push(cached);
+          continue;
         }
-
-        let plaintext = msg.content;
-        let decrypted = false;
+        if (!signer?.nip04?.decrypt) {
+          if (!cancelled) {
+            setDecryptedMessages([...nextMessages]);
+            setDecryptError('The signer is not available to decrypt messages. Retry when the wallet is connected.');
+            setDecrypting(false);
+          }
+          return;
+        }
 
         try {
-          if (signer?.nip04?.decrypt) {
-            // Decrypt: the "sender" for decrypt is whoever is NOT us
-            const otherPubkey = msg.pubkey === myPubkey ? peerPubkey : msg.pubkey;
-            plaintext = await signer.nip04.decrypt(otherPubkey, msg.content);
-            decrypted = true;
-          }
+          // Decrypt: the "sender" for decrypt is whoever is NOT us
+          const otherPubkey = msg.pubkey === myPubkey ? peerPubkey : msg.pubkey;
+          const plaintext = await signer.nip04.decrypt(otherPubkey, msg.content);
+          if (cancelled) return;
+          const decryptedMessage: DecryptedMessage = {
+            id: msg.id,
+            pubkey: msg.pubkey,
+            content: plaintext,
+            created_at: msg.created_at,
+            decrypted: true,
+          };
+          decryptedCache.current.set(msg.id, decryptedMessage);
+          nextMessages.push(decryptedMessage);
+          setDecryptedMessages([...nextMessages]);
         } catch (e) {
-          // If decryption fails, show a placeholder
-          plaintext = '[Encrypted message — unable to decrypt]';
+          if (cancelled) return;
+          if (isSignerUnavailableError(e)) {
+            setDecryptedMessages([...nextMessages]);
+            setDecryptError('Decryption stopped because the signer is unavailable. Reconnect the wallet and retry.');
+            setDecrypting(false);
+            return;
+          }
+          someFailed = true;
+          nextMessages.push({
+            id: msg.id,
+            pubkey: msg.pubkey,
+            content: '[Encrypted message — unable to decrypt]',
+            created_at: msg.created_at,
+            decrypted: false,
+          });
+          setDecryptedMessages([...nextMessages]);
         }
-
-        decryptedIds.current.add(msg.id);
-        results.push({
-          id: msg.id,
-          pubkey: msg.pubkey,
-          content: plaintext,
-          created_at: msg.created_at,
-          decrypted,
-        });
       }
 
-      setDecryptedMessages(results);
+      if (cancelled) return;
+      setDecryptedMessages(nextMessages);
+      if (someFailed) setDecryptError('Some messages could not be decrypted. Retry.');
       setDecrypting(false);
     };
 
-    decryptAll();
-  }, [rawMessages.length, peerPubkey, myPubkey]);
+    void decryptAll();
+    return () => { cancelled = true; };
+  }, [rawMessages.length, peerPubkey, myPubkey, decryptAttempt]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -880,15 +918,9 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
       }
       const fullMessage = parts.join('\n');
 
-      // NIP-04: encrypt message (handled by extension)
-      let encryptedContent = fullMessage;
-      try {
-        if ((window as any).nostr?.nip04) {
-          encryptedContent = await (window as any).nostr.nip04.encrypt(peerPubkey, fullMessage);
-        }
-      } catch (e) {
-        console.warn('NIP-04 encryption not available, sending plain');
-      }
+      // NIP-04 encryption is mandatory for kind 4 messages. A missing or
+      // refused encrypt throws before publish, so readable text never leaves.
+      const encryptedContent = await encryptDirectMessage((window as any).nostr, peerPubkey, fullMessage);
 
       await publish({
         kind: 4,
@@ -935,6 +967,17 @@ function ChatArea({ peerPubkey, myPubkey, onBack, dmEvents }: {
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        {decryptError && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+            <p className="text-[11px] text-amber-700 dark:text-amber-400">{decryptError}</p>
+            <button
+              onClick={() => setDecryptAttempt(a => a + 1)}
+              className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-[11px] font-medium hover:bg-muted"
+            >
+              <RefreshCw className="w-3 h-3" /> Retry
+            </button>
+          </div>
+        )}
         {decrypting && decryptedMessages.length === 0 ? (
           <div className="text-center py-8">
             <div className="w-6 h-6 border-2 border-primary/20 border-t-primary rounded-full animate-spin mx-auto mb-2" />

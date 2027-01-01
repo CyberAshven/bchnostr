@@ -50,7 +50,6 @@ import {
 // Posts "disappearing" was caused by too few relays and only waiting for
 // the first EOSE. Including more relays gives a fuller picture.
 const COMMUNITY_RELAYS = [
-  'wss://relay.bchnostr.com',
   'wss://nos.lol',
   'wss://relay.primal.net',
   'wss://relay.nostr.net',

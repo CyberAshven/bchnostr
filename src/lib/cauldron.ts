@@ -6,14 +6,13 @@
 // change, TVL, APY.
 //
 // SECURITY: this module performs HTTP GETs only. It never signs, never touches
-// the user's keys or wallet, and never writes on-chain. Requests are routed
-// through the app's CORS proxy (same pattern as useBCHPrice). Token icons are
+// the user's keys or wallet, and never writes on-chain. Requests go directly
+// to the indexer so no third-party proxy sees the request. Token icons are
 // served from Riften's own metadata host as plain https URLs, so there is no
 // ipfs:// scheme to sanitize.
 
 const INDEXER = 'https://indexer.riften.net';
 const META_ICON = 'https://meta.riften.net/icon'; // /<token_id> → png
-const CORS_PROXY = 'https://proxy.shakespeare.diy/?url=';
 
 /** Official Cauldron swap page for a token. */
 export function cauldronSwapUrl(tokenId: string): string {
@@ -26,7 +25,7 @@ export function tokenIconUrl(tokenId: string): string {
 }
 
 function proxied(url: string): string {
-  return CORS_PROXY + encodeURIComponent(url);
+  return url;
 }
 
 // ── Public token shape (normalised from the indexer's raw record) ──

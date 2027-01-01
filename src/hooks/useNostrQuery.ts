@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { type Filter, type Event } from 'nostr-tools';
-import { getReadRelays, getLocalEvents } from './useNostrPublish';
+import { getReadRelays, getLocalEvents, isRelayAllowed } from './useNostrPublish';
 import { getMaxRelays } from '../lib/platform';
 import { recordEvents, getCachedMatching } from '../lib/eventCache';
 import { recordForCoordination } from '../lib/coordinationDetector';
@@ -154,6 +154,7 @@ function routeMessage(_url: string, raw: string) {
 }
 
 function connectRelay(url: string): WebSocket | null {
+  if (!isRelayAllowed(url)) return null;
   const existing = pool.get(url);
   if (existing && existing.readyState <= 1) return existing;
   // Skip relays that have failed too many times
@@ -277,13 +278,10 @@ function setCache(key: string, events: Event[]) {
 //
 //  Bug this fixes: the old code placed extraRelays first and then sliced
 //  the whole list to maxRelays. Under Data Saver (budget 2) that dropped
-//  `relay.bchnostr.com` — the home relay where most BCHNostr posts live —
-//  so profile timelines (which pass the author's write relays as extras)
-//  queried only outbox/fallback relays and appeared empty, even though the
-//  same posts showed in the feed (which keeps the home relay). We now keep
-//  the home relay first, then spend the remaining budget on extras (outbox
-//  coverage) and the rest of the base relays. Relay diversity and the Data
-//  Saver cap are both preserved; the home relay simply can't be evicted.
+//  the first read relay, so profile timelines queried only outbox/fallback
+//  relays and appeared empty. We keep the first read relay, then spend the
+//  remaining budget on extras (outbox coverage) and the rest of the base
+//  relays. Relay diversity and the Data Saver cap are both preserved.
 // ══════════════════════════════════════════════════════════════════
 
 function selectRelays(allRelays: boolean, extraRelays?: string[]): string[] {
@@ -294,8 +292,8 @@ function selectRelays(allRelays: boolean, extraRelays?: string[]): string[] {
     return base.slice(0, maxRelays);
   }
 
-  // Home relay (getReadRelays() always prepends CORE_RELAY) is reserved so
-  // it survives even the 2-relay Data Saver cap.
+  // The first read relay is reserved so it survives even the 2-relay Data
+  // Saver cap.
   const home = base[0];
   const result: string[] = [];
   const seen = new Set<string>();
@@ -849,7 +847,6 @@ export function useNostrProfile(pubkey: string | undefined) {
 // ══════════════════════════════════════════════════════════════════
 
 const EVENT_LOOKUP_RELAYS = [
-  'wss://relay.bchnostr.com',
   'wss://nos.lol',
   'wss://relay.primal.net',
   'wss://relay.nostr.net',

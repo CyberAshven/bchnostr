@@ -30,8 +30,6 @@
 // This is an assistive audit, not an authority. It surfaces claims worth
 // a human look; it never silently grants or revokes a badge.
 
-const CORS_PROXY = 'https://proxy.shakespeare.diy/?url=';
-
 /** Fee tolerance. BCH price moves between quote and broadcast, and the
  *  wallet may shave a little for miner fees, so an exact match is wrong. */
 const AMOUNT_TOLERANCE = 0.8; // accept >= 80% of expected
@@ -101,8 +99,7 @@ async function fetchTxPayment(
 
   // 1) bchexplorer.cash — Blockstream-style shape.
   try {
-    const url = encodeURIComponent(`https://bchexplorer.cash/api/v1/tx/${txid}`);
-    const res = await fetch(`${CORS_PROXY}${url}`, { signal: AbortSignal.timeout(10000) });
+    const res = await fetch(`https://bchexplorer.cash/api/v1/tx/${txid}`, { signal: AbortSignal.timeout(10000) });
     if (res.ok) {
       const json = await res.json();
       const outs = Array.isArray(json?.vout) ? json.vout : null;
@@ -120,10 +117,9 @@ async function fetchTxPayment(
 
   // 2) blockchair — different shape, same question.
   try {
-    const url = encodeURIComponent(
-      `https://api.blockchair.com/bitcoin-cash/dashboards/transaction/${txid}`,
-    );
-    const res = await fetch(`${CORS_PROXY}${url}`, { signal: AbortSignal.timeout(10000) });
+    const res = await fetch(`https://api.blockchair.com/bitcoin-cash/dashboards/transaction/${txid}`, {
+      signal: AbortSignal.timeout(10000),
+    });
     if (res.ok) {
       const json = await res.json();
       const data = json?.data?.[txid];

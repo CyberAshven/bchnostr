@@ -7,7 +7,8 @@ export interface AppContextType {
   loginWithExtension: () => Promise<void>;
   loginWithNsec: (nsec: string) => Promise<void>;
   loginWithBunker: (bunkerUrl: string, onProgress?: (msg: string) => void) => Promise<void>;
-  logout: () => void;
+  loginWithWizardConnect: (pubkey: string) => Promise<void>;
+  logout: () => Promise<void>;
   updateProfile: (p: Partial<NostrUser>) => void;
   switchToBusiness: (businessPubkey: string) => void;
   switchToPersonal: () => void;

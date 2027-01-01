@@ -5,7 +5,7 @@ import {
   Copy, Users, Wallet, ArrowLeft, ClipboardCheck, ExternalLink,
 } from 'lucide-react';
 import { nip19 } from 'nostr-tools';
-import { useCurrentUser } from '../hooks/useCurrentUser';
+import { useAppContext } from '../hooks/useAppContext';
 import { useNostrPublish } from '../hooks/useNostrPublish';
 import { useNostrProfile } from '../hooks/useNostrQuery';
 import {
@@ -67,7 +67,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 // ── Participant: join & get my referral link ──────────────────────────
 
 function ParticipantPanel({ campaign }: { campaign: Campaign }) {
-  const { user } = useCurrentUser();
+  const { user } = useAppContext();
   const { publish } = useNostrPublish();
   const coord = campaignCoord(campaign.merchantPubkey, campaign.dTag);
   const { referrals: mine } = useMyReferrals(user?.pubkey);
@@ -156,7 +156,7 @@ function ClaimButton({ campaign, conversion, alreadyClaimed, onClaimed }: {
   alreadyClaimed: boolean;
   onClaimed: () => void;
 }) {
-  const { user } = useCurrentUser();
+  const { user } = useAppContext();
   const { publish } = useNostrPublish();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -302,7 +302,7 @@ function Stat({ label, value, icon }: { label: string; value: number; icon: Reac
 // ── Participant: conversions crediting me + my claims ──────────────────
 
 function MyConversionsPanel({ campaign }: { campaign: Campaign }) {
-  const { user } = useCurrentUser();
+  const { user } = useAppContext();
   const coord = campaignCoord(campaign.merchantPubkey, campaign.dTag);
   const { conversions } = useConversions(coord, campaign.merchantPubkey);
   const { claims, refetch } = useClaims(coord);
@@ -345,7 +345,7 @@ function MyConversionsPanel({ campaign }: { campaign: Campaign }) {
 
 export default function CampaignDetailPage() {
   const { npub, dTag } = useParams<{ npub: string; dTag: string }>();
-  const { user } = useCurrentUser();
+  const { user } = useAppContext();
 
   const merchantPubkey = useMemo(() => {
     if (!npub) return undefined;

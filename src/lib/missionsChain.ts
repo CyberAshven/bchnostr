@@ -18,12 +18,10 @@
 //     explorer slot exists but is intentionally left unwired until its API is
 //     tested and confirmed — adding an unverified source would risk accepting
 //     malformed data as proof.
-//   - All network calls go through the app's CORS proxy and respect the strict
-//     CSP (connect-src https: is already allowed).
+//   - All network calls go directly to the explorer so the txid and address are
+//     not disclosed to a third-party CORS proxy.
 //   - Malformed responses and unreachable explorers yield an explicit
 //     `unavailable` outcome, never a false `confirmed`.
-
-const CORS_PROXY = 'https://proxy.shakespeare.diy/?url=';
 
 /** MVP confirmation threshold (NIP.md §11). Configurable for future versions. */
 export const DEFAULT_CONFIRMATIONS_REQUIRED = 1;
@@ -95,7 +93,7 @@ interface ExplorerAdapter {
 }
 
 function proxied(url: string): string {
-  return CORS_PROXY + encodeURIComponent(url);
+  return url;
 }
 
 function toSat(value: unknown): bigint | null {

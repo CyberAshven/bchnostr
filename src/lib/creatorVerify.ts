@@ -272,11 +272,11 @@ export function parseCreatorVerify(ev: Event | null | undefined): CreatorVerific
 //             and full 40-hex claim id, which we bind to as "@name#claimid".
 //             The claim id (not the handle) is the trust binding.
 //
-// All fetches go through the shared read-only CORS proxy. Best-effort and
-// never throwing: a '' result is treated as "unknown", never as a match.
+// All fetches go directly to the provider. Best-effort and never throwing: a
+// '' result is treated as "unknown", never as a match; a browser CORS refusal
+// simply yields unknown.
 
 const CHANNEL_CACHE_PREFIX = 'bchnostr:vid-channel:';
-const PROXY = 'https://proxy.shakespeare.diy/?url=';
 const inFlight = new Map<string, Promise<string>>();
 
 function cacheGet(key: string): string | null {
@@ -320,7 +320,7 @@ export async function resolveYouTubeChannel(videoId: string): Promise<string> {
   return resolveCached(`youtube:${videoId}`, async () => {
     const source = `https://www.youtube.com/watch?v=${videoId}`;
     const oembed = `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(source)}`;
-    const res = await fetch(`${PROXY}${encodeURIComponent(oembed)}`, {
+    const res = await fetch(oembed, {
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) return '';
@@ -382,7 +382,7 @@ async function resolveOdyseeClaim(claimPath: string): Promise<OdyseeClaim | null
     jsonrpc: '2.0', method: 'resolve', id: 1,
     params: { urls: [decoded] },
   });
-  const res = await fetch(`${PROXY}${encodeURIComponent(ODYSEE_RESOLVE_API)}`, {
+  const res = await fetch(ODYSEE_RESOLVE_API, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body,
@@ -508,7 +508,7 @@ async function checkYouTubeToken(rawVideoUrl: string, pubkey: string): Promise<V
   const token = verificationToken(pubkey);
   try {
     const watch = `https://www.youtube.com/watch?v=${videoId}`;
-    const res = await fetch(`${PROXY}${encodeURIComponent(watch)}`, {
+    const res = await fetch(watch, {
       signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) return { ok: false, reason: 'Couldn’t reach YouTube to check. Try again in a moment.' };

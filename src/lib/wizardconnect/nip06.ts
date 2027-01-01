@@ -1,0 +1,847 @@
+// WizardConnect NIP-06 sign-in.
+//
+// A BCH wallet that advertises the `nostr_nip06` extension derives a Nostr
+// identity from its own seed at m/44'/1237'/0'/0/0 and signs requests inside
+// the wallet. The browser only receives the public identity and signatures.
+//
+// The standard hdwalletv1 handshake may include named xpubs in the wallet's
+// session paths. They may therefore reach page memory inside the library, but
+// this module never stores them, logs them or sends them on. A wallet that only
+// wants to offer Nostr login should send `paths: []`. The library session cache
+// is disabled because it would persist xpub paths in localStorage.
+//
+// Extension handshake (hdwalletv1 session extensions):
+//   nostr_nip06: { pubkey: "<64 hex>", path: "m/44'/1237'/0'/0/0" }
+//
+// Request / response actions (ProtocolMessage with sequence + time):
+//   nostr_sign_event_request  { event: UnsignedEvent }
+//     → nostr_sign_event_response { event: SignedEvent }
+//   nostr_nip44_encrypt_request { peerPubkey, plaintext }
+//     → nostr_nip44_encrypt_response { ciphertext }
+//   nostr_nip44_decrypt_request { peerPubkey, ciphertext }
+//     → nostr_nip44_decrypt_response { plaintext }
+//   nostr_nip04_encrypt_request { peerPubkey, plaintext }
+//     → nostr_nip04_encrypt_response { ciphertext }
+//   nostr_nip04_decrypt_request { peerPubkey, ciphertext }
+//     → nostr_nip04_decrypt_response { plaintext }
+// Any response may carry { error: "message" } instead of the result field.
+
+import {
+  initiateDappRelay,
+  type DappRelayResult,
+  type Hdwalletv1Session,
+  type ProtocolMessage,
+  type RelayClient,
+  type WalletReadyMessage,
+} from '@wizardconnect/core';
+import { DappConnectionManager } from '@wizardconnect/dapp';
+import { verifyEvent, type Event, type UnsignedEvent } from 'nostr-tools';
+
+export const NOSTR_NIP06_EXTENSION = 'nostr_nip06';
+export const NIP06_IDENTITY_PATH = "m/44'/1237'/0'/0/0";
+
+const STORAGE_KEY = 'bchnostr:wizardconnect-nip06';
+const LEGACY_SESSION_KEY = 'wizardconnect-session';
+const REQUEST_TIMEOUT_MS = 5 * 60_000;
+const DISCONNECT_TIMEOUT_MS = 2_000;
+const HEX64 = /^[0-9a-f]{64}$/;
+
+export type WizardConnectStatus =
+  | 'idle'
+  | 'pairing'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'error';
+
+export interface WizardConnectNip06State {
+  status: WizardConnectStatus;
+  uri: string | null;
+  qrUri: string | null;
+  walletName: string | null;
+  walletIcon: string | null;
+  pubkey: string | null;
+  error: string | null;
+}
+
+export interface StoredWizardConnectSession {
+  // Dapp relay credentials. No xpub paths are persisted.
+  privateKey: string;
+  secret: string;
+  walletPublicKey: string;
+  walletName?: string;
+  walletIcon?: string;
+  pubkey: string;
+  createdAt: number;
+}
+
+export interface NostrNip06Extension {
+  pubkey: string;
+  path: string;
+}
+
+export type WizardConnectRequestErrorCode =
+  | 'timeout'
+  | 'not_connected'
+  | 'reconnecting'
+  | 'session_closed'
+  | 'wallet_error';
+
+export class WizardConnectRequestError extends Error {
+  readonly code: WizardConnectRequestErrorCode;
+
+  constructor(message: string, code: WizardConnectRequestErrorCode) {
+    super(message);
+    this.name = 'WizardConnectRequestError';
+    this.code = code;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Read and validate the wallet's NIP-06 extension advertisement. */
+export function parseNostrNip06Extension(
+  msg: Pick<WalletReadyMessage, 'session' | 'extensions'>,
+): NostrNip06Extension | null {
+  const session = msg.session?.['hdwalletv1'];
+  const sessionExtensions = isRecord(session)
+    ? (session as Partial<Hdwalletv1Session>).extensions
+    : undefined;
+  const extension =
+    (isRecord(sessionExtensions) ? sessionExtensions[NOSTR_NIP06_EXTENSION] : undefined) ??
+    (isRecord(msg.extensions) ? msg.extensions[NOSTR_NIP06_EXTENSION] : undefined);
+  if (!isRecord(extension) || typeof extension.pubkey !== 'string') return null;
+  const pubkey = extension.pubkey.toLowerCase();
+  if (!HEX64.test(pubkey) || /^0+$/.test(pubkey)) return null;
+  const path = typeof extension.path === 'string' ? extension.path : NIP06_IDENTITY_PATH;
+  if (path !== NIP06_IDENTITY_PATH) return null;
+  return { pubkey, path };
+}
+
+/** Verify the wallet signed exactly the event the dapp asked for. */
+export function validateSignedEvent(
+  unsigned: UnsignedEvent,
+  response: unknown,
+): Event {
+  if (!isRecord(response) || !isRecord(response.event)) {
+    throw new Error('The wallet returned an invalid signed event.');
+  }
+  const signed = response.event as unknown as Event;
+  if (
+    typeof signed.id !== 'string' ||
+    typeof signed.sig !== 'string' ||
+    typeof signed.pubkey !== 'string' ||
+    typeof signed.kind !== 'number' ||
+    typeof signed.created_at !== 'number' ||
+    typeof signed.content !== 'string' ||
+    !Array.isArray(signed.tags)
+  ) {
+    throw new Error('The wallet returned an invalid signed event.');
+  }
+  if (signed.pubkey !== unsigned.pubkey) {
+    throw new Error('The wallet signed with a different pubkey than the active NIP-06 identity.');
+  }
+  if (
+    signed.kind !== unsigned.kind ||
+    signed.created_at !== unsigned.created_at ||
+    signed.content !== unsigned.content ||
+    JSON.stringify(signed.tags) !== JSON.stringify(unsigned.tags)
+  ) {
+    throw new Error('The wallet changed the event content before signing.');
+  }
+  // Verify a clean copy so a cached verification symbol on the object cannot
+  // bypass the real signature check.
+  const clean: Event = {
+    id: signed.id,
+    pubkey: signed.pubkey,
+    created_at: signed.created_at,
+    kind: signed.kind,
+    tags: signed.tags,
+    content: signed.content,
+    sig: signed.sig,
+  };
+  if (!verifyEvent(clean)) {
+    throw new Error('The wallet returned an event with an invalid signature.');
+  }
+  return clean;
+}
+
+/** Remove the upstream WizardConnect cache that stored xpub paths. */
+export function clearLegacyWizardConnectSession(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(LEGACY_SESSION_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+if (typeof localStorage !== 'undefined') {
+  clearLegacyWizardConnectSession();
+}
+
+interface PendingRequest {
+  resolve: (response: ProtocolMessage) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+type Listener = (state: WizardConnectNip06State) => void;
+type RelayCallback = Parameters<typeof initiateDappRelay>[0];
+type ExistingCredentials = {
+  privateKey: string;
+  secret: string;
+  walletPublicKey: string;
+};
+type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+export interface WizardConnectSessionDeps {
+  createManager: (dappName: string, dappIcon: string) => DappConnectionManager;
+  initiateRelay: (
+    callback: RelayCallback,
+    options?: { existingCredentials?: ExistingCredentials },
+  ) => DappRelayResult;
+  storage: StorageLike;
+  iconUrl: () => string;
+  now: () => number;
+}
+
+const memoryStorage = (): StorageLike => {
+  const values = new Map<string, string>();
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => { values.set(key, value); },
+    removeItem: (key) => { values.delete(key); },
+  };
+};
+
+function defaultDeps(): WizardConnectSessionDeps {
+  return {
+    createManager: (dappName, dappIcon) =>
+      new DappConnectionManager(dappName, dappIcon, { session: false }),
+    initiateRelay: (callback, options) => initiateDappRelay(callback, options ?? {}),
+    storage: typeof localStorage !== 'undefined' ? localStorage : memoryStorage(),
+    iconUrl: () =>
+      typeof window === 'undefined' ? '' : `${window.location.origin}/icons/icon-512x512.png`,
+    now: () => Date.now(),
+  };
+}
+
+const INITIAL_STATE: WizardConnectNip06State = {
+  status: 'idle',
+  uri: null,
+  qrUri: null,
+  walletName: null,
+  walletIcon: null,
+  pubkey: null,
+  error: null,
+};
+
+type RestoreResult = { pubkey: string; walletName?: string };
+
+export class WizardConnectNip06Session {
+  private readonly deps: WizardConnectSessionDeps;
+  private manager: DappConnectionManager | null = null;
+  private relay: DappRelayResult | null = null;
+  private client: RelayClient | null = null;
+  private pending = new Map<string, PendingRequest>();
+  private listeners = new Set<Listener>();
+  private state: WizardConnectNip06State = { ...INITIAL_STATE };
+  private identityPubkey: string | null = null;
+  private expectedPubkey: string | null = null;
+  private currentPairingKey: string | null = null;
+  private walletReadySeen = false;
+  private isRestoredSession = false;
+  private generation = 0;
+  private restorePromise: Promise<RestoreResult | null> | null = null;
+  private restoreKey: string | null = null;
+
+  constructor(deps: Partial<WizardConnectSessionDeps> = {}) {
+    this.deps = { ...defaultDeps(), ...deps };
+  }
+
+  getState(): WizardConnectNip06State {
+    return { ...this.state };
+  }
+
+  subscribe(listener: Listener): () => void {
+    this.listeners.add(listener);
+    listener(this.getState());
+    return () => this.listeners.delete(listener);
+  }
+
+  getIdentityPubkey(): string | null {
+    return this.identityPubkey;
+  }
+
+  private setState(next: WizardConnectNip06State): void {
+    this.state = next;
+    for (const listener of this.listeners) {
+      try { listener({ ...next }); } catch { /* isolate listeners */ }
+    }
+  }
+
+  private readStoredSession(): StoredWizardConnectSession | null {
+    try {
+      const raw = this.deps.storage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecord(parsed)) return null;
+      if (
+        typeof parsed.privateKey !== 'string' ||
+        !parsed.privateKey ||
+        typeof parsed.secret !== 'string' ||
+        !parsed.secret ||
+        typeof parsed.walletPublicKey !== 'string' ||
+        !HEX64.test(parsed.walletPublicKey.toLowerCase()) ||
+        typeof parsed.pubkey !== 'string' ||
+        !HEX64.test(parsed.pubkey.toLowerCase())
+      ) {
+        return null;
+      }
+      return {
+        privateKey: parsed.privateKey,
+        secret: parsed.secret,
+        walletPublicKey: parsed.walletPublicKey.toLowerCase(),
+        walletName: typeof parsed.walletName === 'string' ? parsed.walletName : undefined,
+        walletIcon: typeof parsed.walletIcon === 'string' ? parsed.walletIcon : undefined,
+        pubkey: parsed.pubkey.toLowerCase(),
+        createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : this.deps.now(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private writeStoredSession(session: StoredWizardConnectSession): void {
+    try {
+      this.deps.storage.setItem(STORAGE_KEY, JSON.stringify(session));
+    } catch {
+      // Storage full or private mode: the live session still works in memory.
+    }
+  }
+
+  private clearStoredSession(): void {
+    try { this.deps.storage.removeItem(STORAGE_KEY); } catch { /* ignore */ }
+    try { this.deps.storage.removeItem(LEGACY_SESSION_KEY); } catch { /* ignore */ }
+  }
+
+  private startRelay(
+    existingCredentials: ExistingCredentials | undefined,
+    isRestored: boolean,
+  ): DappRelayResult {
+    const manager = this.deps.createManager('BCHNostr', this.deps.iconUrl());
+    this.manager = manager;
+    this.walletReadySeen = false;
+    this.isRestoredSession = isRestored;
+
+    const relay = this.deps.initiateRelay(
+      (update) => {
+        if (this.manager !== manager) return;
+        const client = update.client;
+        if (client) this.client = client;
+        manager.updateConnection(client, update.status);
+        const status = update.status.status;
+        if (status === 'connected') {
+          if (this.identityPubkey && this.walletReadySeen) {
+            this.setState({ ...this.state, status: 'connected', error: null });
+          }
+        } else if (status === 'reconnecting' && this.identityPubkey) {
+          this.setState({ ...this.state, status: 'reconnecting', error: null });
+        } else if ((status === 'disconnected' || status === 'session_deleted') && this.identityPubkey) {
+          this.setState({
+            ...this.state,
+            status: 'disconnected',
+            error: update.status.error ?? 'The WizardConnect relay disconnected.',
+          });
+        }
+      },
+      existingCredentials ? { existingCredentials } : undefined,
+    );
+
+    this.relay = relay;
+    this.client = relay.client;
+    this.currentPairingKey = relay.credentials.privateKey;
+    manager.on('walletready', (msg) => {
+      if (this.manager !== manager) return;
+      this.walletReadySeen = true;
+      this.handleWalletReady(msg, relay);
+    });
+    manager.on('messagereceived', (msg) => {
+      if (this.manager !== manager) return;
+      this.handleMessage(msg);
+    });
+    manager.on('disconnect', (reason, message) => {
+      if (this.manager !== manager) return;
+      this.handleDisconnect(message || `Wallet disconnected (${String(reason)}).`);
+    });
+    manager.on('reconnecting', () => {
+      if (this.manager !== manager) return;
+      if (this.identityPubkey) {
+        this.setState({ ...this.state, status: 'reconnecting', error: null });
+      }
+    });
+    return relay;
+  }
+
+  /** Start a fresh pairing. Show state.qrUri as a locally generated QR code. */
+  async pair(): Promise<void> {
+    this.generation++;
+    this.teardown();
+    clearLegacyWizardConnectSession();
+    this.expectedPubkey = null;
+    this.identityPubkey = null;
+    this.currentPairingKey = null;
+    this.isRestoredSession = false;
+    try {
+      const relay = this.startRelay(undefined, false);
+      this.setState({
+        status: 'pairing',
+        uri: relay.uri,
+        qrUri: relay.qrUri || relay.uri,
+        walletName: null,
+        walletIcon: null,
+        pubkey: null,
+        error: null,
+      });
+    } catch (e) {
+      this.setState({
+        ...INITIAL_STATE,
+        status: 'error',
+        error: e instanceof Error ? e.message : 'Could not start WizardConnect.',
+      });
+    }
+  }
+
+  private isRunningFor(stored: StoredWizardConnectSession): boolean {
+    return (
+      this.manager !== null &&
+      this.currentPairingKey === stored.privateKey &&
+      this.expectedPubkey === stored.pubkey &&
+      this.identityPubkey === stored.pubkey &&
+      (this.state.status === 'connecting' ||
+        this.state.status === 'connected' ||
+        this.state.status === 'reconnecting')
+    );
+  }
+
+  /**
+   * Restore a saved NIP-06 login from its pairing credentials. Returns the
+   * stored identity immediately while the encrypted relay reconnects. A live
+   * session for the same pairing is reused and concurrent calls share one
+   * restore promise.
+   */
+  async restore(): Promise<RestoreResult | null> {
+    const stored = this.readStoredSession();
+    if (!stored) return null;
+    if (this.isRunningFor(stored)) {
+      return { pubkey: stored.pubkey, walletName: this.state.walletName ?? stored.walletName };
+    }
+    const key = `${stored.privateKey}:${stored.pubkey}`;
+    if (this.restorePromise && this.restoreKey === key) {
+      return this.restorePromise;
+    }
+    const promise = this.doRestore(stored).finally(() => {
+      if (this.restorePromise === promise) {
+        this.restorePromise = null;
+        this.restoreKey = null;
+      }
+    });
+    this.restorePromise = promise;
+    this.restoreKey = key;
+    return promise;
+  }
+
+  private async doRestore(stored: StoredWizardConnectSession): Promise<RestoreResult | null> {
+    const gen = ++this.generation;
+    this.teardown();
+    if (gen !== this.generation) return null;
+    this.expectedPubkey = stored.pubkey;
+    this.identityPubkey = stored.pubkey;
+    this.currentPairingKey = null;
+    try {
+      this.startRelay({
+        privateKey: stored.privateKey,
+        secret: stored.secret,
+        walletPublicKey: stored.walletPublicKey,
+      }, true);
+      this.setState({
+        status: 'connecting',
+        uri: null,
+        qrUri: null,
+        walletName: stored.walletName ?? null,
+        walletIcon: stored.walletIcon ?? null,
+        pubkey: stored.pubkey,
+        error: null,
+      });
+      return { pubkey: stored.pubkey, walletName: stored.walletName };
+    } catch (e) {
+      this.identityPubkey = stored.pubkey;
+      this.setState({
+        status: 'error',
+        uri: null,
+        qrUri: null,
+        walletName: stored.walletName ?? null,
+        walletIcon: stored.walletIcon ?? null,
+        pubkey: stored.pubkey,
+        error: e instanceof Error ? e.message : 'Could not restore WizardConnect.',
+      });
+      return { pubkey: stored.pubkey, walletName: stored.walletName };
+    }
+  }
+
+  private handleWalletReady(msg: WalletReadyMessage, relay: DappRelayResult): void {
+    if (this.manager === null || this.relay !== relay) return;
+    const extension = parseNostrNip06Extension(msg);
+    if (!extension) {
+      this.fail('This wallet does not advertise the nostr_nip06 extension. Update the wallet or use another sign-in method.');
+      return;
+    }
+    if (this.expectedPubkey && extension.pubkey !== this.expectedPubkey) {
+      this.fail('The wallet returned a different NIP-06 identity than the saved login.');
+      return;
+    }
+    this.identityPubkey = extension.pubkey;
+    const walletPublicKey = typeof msg.public_key === 'string'
+      ? msg.public_key.toLowerCase()
+      : '';
+    let mayWrite = true;
+    if (this.isRestoredSession) {
+      const stored = this.readStoredSession();
+      mayWrite = !!stored && stored.privateKey === relay.credentials.privateKey;
+    }
+    if (mayWrite && HEX64.test(walletPublicKey)) {
+      this.writeStoredSession({
+        privateKey: relay.credentials.privateKey,
+        secret: relay.credentials.secret,
+        walletPublicKey,
+        walletName: msg.wallet_name || this.manager?.walletName || undefined,
+        walletIcon: msg.wallet_icon || this.manager?.walletIcon || undefined,
+        pubkey: extension.pubkey,
+        createdAt: this.deps.now(),
+      });
+    }
+    this.setState({
+      status: 'connected',
+      uri: null,
+      qrUri: null,
+      walletName: msg.wallet_name || this.manager?.walletName || 'BCH Wallet',
+      walletIcon: msg.wallet_icon || this.manager?.walletIcon || null,
+      pubkey: extension.pubkey,
+      error: null,
+    });
+  }
+
+  private fail(message: string): void {
+    const walletName = this.state.walletName;
+    const walletIcon = this.state.walletIcon;
+    const pubkey = this.identityPubkey;
+    this.rejectAll(new WizardConnectRequestError(message, 'wallet_error'));
+    this.teardown();
+    this.setState({
+      ...INITIAL_STATE,
+      status: 'error',
+      walletName,
+      walletIcon,
+      pubkey,
+      error: message,
+    });
+  }
+
+  private handleDisconnect(message: string): void {
+    const identity = this.identityPubkey;
+    const walletName = this.state.walletName;
+    const walletIcon = this.state.walletIcon;
+    this.rejectAll(new WizardConnectRequestError(message, 'session_closed'));
+    this.teardown();
+    if (identity) {
+      this.setState({
+        ...INITIAL_STATE,
+        status: 'disconnected',
+        walletName,
+        walletIcon,
+        pubkey: identity,
+        error: message,
+      });
+    } else {
+      this.setState({ ...INITIAL_STATE, status: 'error', error: message });
+    }
+  }
+
+  private handleMessage = (msg: ProtocolMessage): void => {
+    if (!msg || typeof msg.action !== 'string') return;
+    const sequence = (msg as { sequence?: unknown }).sequence;
+    if (typeof sequence !== 'number') return;
+    const key = `${msg.action}:${sequence}`;
+    const waiter = this.pending.get(key);
+    if (!waiter) return;
+    this.pending.delete(key);
+    clearTimeout(waiter.timer);
+    const error = (msg as { error?: unknown }).error;
+    if (typeof error === 'string' && error) {
+      waiter.reject(new WizardConnectRequestError(error, 'wallet_error'));
+    } else {
+      waiter.resolve(msg);
+    }
+  };
+
+  private rejectAll(error: Error): void {
+    for (const [, waiter] of this.pending) {
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+    this.pending.clear();
+  }
+
+  private teardown(): void {
+    this.rejectAll(new WizardConnectRequestError('WizardConnect session closed.', 'session_closed'));
+    const manager = this.manager;
+    const relay = this.relay;
+    this.manager = null;
+    this.relay = null;
+    this.client = null;
+    this.currentPairingKey = null;
+    this.walletReadySeen = false;
+    if (manager) {
+      try {
+        const result = manager.destroy();
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      } catch { /* ignore */ }
+    }
+    if (relay) {
+      try { relay.cleanup(); } catch { /* ignore */ }
+    }
+  }
+
+  /** Stop pairing or disconnect the active session and forget the saved login. */
+  async disconnect(): Promise<void> {
+    // Forget the saved login and stop accepting old callbacks synchronously.
+    this.generation++;
+    this.clearStoredSession();
+    clearLegacyWizardConnectSession();
+    const manager = this.manager;
+    const relay = this.relay;
+    this.manager = null;
+    this.relay = null;
+    this.client = null;
+    this.walletReadySeen = false;
+    this.identityPubkey = null;
+    this.expectedPubkey = null;
+    this.currentPairingKey = null;
+    this.isRestoredSession = false;
+    this.restorePromise = null;
+    this.restoreKey = null;
+    this.rejectAll(new WizardConnectRequestError('WizardConnect session closed.', 'session_closed'));
+    this.setState({ ...INITIAL_STATE });
+
+    if (manager) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          manager.sendDisconnect('User disconnected').catch(() => {}),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, DISCONNECT_TIMEOUT_MS);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      try {
+        const result = manager.destroy();
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      } catch { /* ignore */ }
+    }
+    if (relay) {
+      try { relay.cleanup(); } catch { /* ignore */ }
+    }
+  }
+
+  /** Stop an in-progress pairing without touching a saved login. */
+  async cancelPairing(): Promise<void> {
+    this.generation++;
+    this.teardown();
+    this.identityPubkey = null;
+    this.expectedPubkey = null;
+    this.isRestoredSession = false;
+    this.restorePromise = null;
+    this.restoreKey = null;
+    this.setState({ ...INITIAL_STATE });
+  }
+
+  private async request<T>(
+    requestAction: string,
+    responseAction: string,
+    payload: Record<string, unknown>,
+    validate: (response: ProtocolMessage) => T,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  ): Promise<T> {
+    const manager = this.manager;
+    const client = this.client;
+    if (!manager || !client || !this.identityPubkey) {
+      throw new WizardConnectRequestError(
+        'The BCH wallet is not connected. Connect it with WizardConnect and try again.',
+        'not_connected',
+      );
+    }
+    if (!client.isConnected()) {
+      throw new WizardConnectRequestError(
+        'The BCH wallet relay is reconnecting. Open your wallet and try again.',
+        'reconnecting',
+      );
+    }
+    const sequence = manager.nextSequence();
+    const key = `${responseAction}:${sequence}`;
+    const message: ProtocolMessage & Record<string, unknown> = {
+      ...payload,
+      action: requestAction,
+      sequence,
+      time: Math.floor(Date.now() / 1000),
+    };
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending.delete(key)) {
+          reject(new WizardConnectRequestError(
+            'The BCH wallet did not answer in time. Open the wallet and try again.',
+            'timeout',
+          ));
+        }
+      }, timeoutMs);
+      this.pending.set(key, {
+        resolve: (response) => {
+          try {
+            resolve(validate(response));
+          } catch (e) {
+            reject(e instanceof Error ? e : new Error(String(e)));
+          }
+        },
+        reject,
+        timer,
+      });
+      client.relay(message).catch((error: unknown) => {
+        const waiter = this.pending.get(key);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          this.pending.delete(key);
+        }
+        reject(error instanceof Error ? error : new Error(String(error)));
+      });
+    });
+  }
+
+  async signEvent(event: UnsignedEvent): Promise<Event> {
+    const pubkey = this.identityPubkey;
+    if (!pubkey) {
+      throw new WizardConnectRequestError(
+        'No NIP-06 identity is connected. Sign in with a BCH wallet first.',
+        'not_connected',
+      );
+    }
+    const unsigned: UnsignedEvent = {
+      pubkey,
+      kind: event.kind,
+      created_at: event.created_at,
+      tags: event.tags ?? [],
+      content: event.content,
+    };
+    return this.request<Event>(
+      'nostr_sign_event_request',
+      'nostr_sign_event_response',
+      { event: unsigned, userPrompt: 'Sign Nostr event with your NIP-06 identity' },
+      (msg) => validateSignedEvent(unsigned, msg),
+    );
+  }
+
+  private async requestString(
+    requestAction: string,
+    responseAction: string,
+    payload: Record<string, unknown>,
+    field: string,
+    timeoutMs = 120_000,
+  ): Promise<string> {
+    return this.request<string>(
+      requestAction,
+      responseAction,
+      payload,
+      (msg) => {
+        const value = (msg as unknown as Record<string, unknown>)[field];
+        if (typeof value !== 'string') {
+          throw new Error(`The wallet returned an invalid ${field}.`);
+        }
+        return value;
+      },
+      timeoutMs,
+    );
+  }
+
+  async nip44Encrypt(peerPubkey: string, plaintext: string): Promise<string> {
+    return this.requestString(
+      'nostr_nip44_encrypt_request',
+      'nostr_nip44_encrypt_response',
+      { peerPubkey, plaintext },
+      'ciphertext',
+    );
+  }
+
+  async nip44Decrypt(peerPubkey: string, ciphertext: string): Promise<string> {
+    return this.requestString(
+      'nostr_nip44_decrypt_request',
+      'nostr_nip44_decrypt_response',
+      { peerPubkey, ciphertext },
+      'plaintext',
+    );
+  }
+
+  async nip04Encrypt(peerPubkey: string, plaintext: string): Promise<string> {
+    return this.requestString(
+      'nostr_nip04_encrypt_request',
+      'nostr_nip04_encrypt_response',
+      { peerPubkey, plaintext },
+      'ciphertext',
+    );
+  }
+
+  async nip04Decrypt(peerPubkey: string, ciphertext: string): Promise<string> {
+    return this.requestString(
+      'nostr_nip04_decrypt_request',
+      'nostr_nip04_decrypt_response',
+      { peerPubkey, ciphertext },
+      'plaintext',
+    );
+  }
+}
+
+export const wizardConnectNip06 = new WizardConnectNip06Session();
+
+/** Build the NIP-07 style signer object used by the rest of the app. */
+export function createWizardConnectNip06Signer(session: WizardConnectNip06Session) {
+  return {
+    getPublicKey: async (): Promise<string> => {
+      const pubkey = session.getIdentityPubkey();
+      if (!pubkey) throw new Error('No NIP-06 identity is connected.');
+      return pubkey;
+    },
+    signEvent: async (event: UnsignedEvent): Promise<Event> => {
+      return session.signEvent(event);
+    },
+    nip04: {
+      encrypt: async (recipientPubkey: string, plaintext: string): Promise<string> => {
+        return session.nip04Encrypt(recipientPubkey, plaintext);
+      },
+      decrypt: async (senderPubkey: string, ciphertext: string): Promise<string> => {
+        return session.nip04Decrypt(senderPubkey, ciphertext);
+      },
+    },
+    nip44: {
+      encrypt: async (recipientPubkey: string, plaintext: string): Promise<string> => {
+        return session.nip44Encrypt(recipientPubkey, plaintext);
+      },
+      decrypt: async (senderPubkey: string, ciphertext: string): Promise<string> => {
+        return session.nip44Decrypt(senderPubkey, ciphertext);
+      },
+    },
+  };
+}
