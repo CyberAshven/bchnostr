@@ -1341,7 +1341,7 @@ export default function Index() {
         // coordinated-campaign). Trusted authors are exempt from the SOFT
         // heuristics (coordination / unsolicited-promo) — never from hard
         // bans or scam-domain blocks. Trusted = your own posts, people you
-        // follow, OR a VERIFIED account (paid $1 BCH NIP-05 is a real
+        // follow, OR a VERIFIED account (a directory-confirmed NIP-05 is a real
         // anti-sybil cost, so a verified BCH builder sharing popular
         // ecosystem links must never be mistaken for a coordinated ring).
         const trusted = (!!user && e.pubkey === user.pubkey)

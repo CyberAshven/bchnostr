@@ -1,14 +1,15 @@
-// ── BCHNostr Paid Verification (NIP-05) ──────────────────────────
+// ── BCHNostr Verification (NIP-05) ───────────────────────────────
 //
-// BCHNostr's verified badge is *earned by paying a BCH fee*, not by
-// typing a NIP-05 into a profile. The workflow is:
+// BCHNostr's verified badge comes from the authoritative directory, not
+// from a self-asserted profile field. This fork copy does not show a paid
+// claim form in Settings; the flow here is:
 //
-//   1. User pays the BCH verification fee (see Nip05ClaimSection in
-//      SettingsPage) and publishes a kind 30078 claim event.
-//   2. An administrator / backend adds the user to the authoritative
-//      `/.well-known/nostr.json` directory bundled with this client.
-//   3. This module is the *only* thing that grants the badge: it fetches
-//      that directory and confirms name → pubkey matches the user.
+//   1. An operator or the original BCHNostr backend adds the user to the
+//      `/.well-known/nostr.json` directory bundled with this client or
+//      issues a live signed grant.
+//   2. This module is the *only* thing that grants the badge: it fetches
+//      that directory, merges signed grants, and confirms name → pubkey
+//      matches the user.
 //
 // So the directory file is the single source of truth. There is no
 // hardcoded allowlist and no local database — a user is verified if and
@@ -629,38 +630,6 @@ export function invalidateNip05Cache(nip05?: string, pubkey?: string): void {
 /** Number of verified identities currently known. */
 export function getVerifiedPubkeyCount(): number {
   return Object.keys(state.names).length;
-}
-
-/**
- * Is a username still free? Used by the paid-claim form before charging.
- *
- * - `available` — nobody holds this name
- * - `mine`      — already mapped to this pubkey (re-claim / already paid)
- * - `taken`     — held by a different pubkey
- * - `unknown`   — directory unreachable, so we genuinely can't say
- *
- * Callers should treat `unknown` as non-blocking (let the user proceed)
- * rather than refusing the claim during an outage.
- */
-export async function checkNameAvailability(
-  name: string,
-  pubkey: string | undefined | null,
-): Promise<'available' | 'mine' | 'taken' | 'unknown'> {
-  const normalized = name.trim().toLowerCase();
-  if (!normalized || !/^[a-z0-9_.\-]+$/.test(normalized)) return 'unknown';
-
-  // The per-name endpoint is authoritative and avoids acting on a
-  // CDN-cached copy of the full directory.
-  const body = await fetchJson(
-    `${DIRECTORY_URL}?name=${encodeURIComponent(normalized)}`,
-  ).catch(() => null);
-
-  const names = parseDirectory(body);
-  if (!names) return 'unknown';
-
-  const holder = names[normalized];
-  if (!holder) return 'available';
-  return pubkey && holder === pubkey.toLowerCase() ? 'mine' : 'taken';
 }
 
 /**

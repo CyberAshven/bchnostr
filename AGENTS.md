@@ -118,10 +118,10 @@ Nostr private keys and the BCH wallet WIF are stored **in plaintext in
 `localStorage`**. A single XSS permanently drains both identity and funds.
 
 - **Never** use `dangerouslySetInnerHTML` / `innerHTML` with event data.
-- `index.html` ships a restrictive CSP. `script-src` allows `'self'`,
-  `'wasm-unsafe-eval'`, `https://esm.sh` and `https://cdn.jsdelivr.net` because
-  `WizardConnect` and `hls.js` are imported at runtime from esm.sh. **Never**
-  add `'unsafe-eval'` or `'unsafe-inline'` to `script-src`.
+- `index.html` ships a restrictive CSP. `script-src` allows only `'self'` and
+  `'wasm-unsafe-eval'`; runtime libraries are bundled from the lockfile.
+  **Never** add `'unsafe-eval'`, `'unsafe-inline'` or remote script origins to
+  `script-src`.
 - Sanitize any event-sourced URL before using it as `href`, `src`, or in CSS.
 
 ## Validating Your Changes

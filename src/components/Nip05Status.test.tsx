@@ -34,6 +34,16 @@ describe('Nip05StatusSection', () => {
     expect(screen.getByText(/claimed, not confirmed yet/i)).toBeInTheDocument();
   });
 
+  it('handles mixed case, whitespace and the @bchnostr shorthand', () => {
+    mockStatus.mockReturnValue('unverified');
+    const { rerender } = render(
+      <Nip05StatusSection currentNip05="  Alice@BCHNostr.com  " pubkey={'a'.repeat(64)} />,
+    );
+    expect(screen.getByText(/claimed, not confirmed yet/i)).toBeInTheDocument();
+    rerender(<Nip05StatusSection currentNip05="alice@bchnostr" pubkey={'a'.repeat(64)} />);
+    expect(screen.getByText(/claimed, not confirmed yet/i)).toBeInTheDocument();
+  });
+
   it('renders nothing for a different NIP-05 domain', () => {
     mockStatus.mockReturnValue('unverified');
     const { container } = render(

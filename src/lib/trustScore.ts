@@ -386,7 +386,10 @@ export function canPurchaseBoost(
     : { level: a, rawLevel: a, isVerified: !!b, ageDays: undefined as number | undefined, score: undefined as number | undefined };
 
   if (!trust.isVerified) {
-    return { eligible: false, reason: 'Verification required to boost posts. Verify your account for $1 BCH.' };
+    return {
+      eligible: false,
+      reason: 'Verification required to boost posts. A confirmed @bchnostr.com name in the directory is required.',
+    };
   }
 
   // Verified user → eligible.
@@ -397,8 +400,8 @@ export function canPurchaseBoost(
   // slow relay), which would collapse the level to 0 and produce the
   // false "New accounts cannot boost posts yet" block for a legitimate
   // verified user. Verification is itself the anti-spam gate for boosting:
-  // it costs $1 in BCH and commits a NIP-05 identity, so a verified account
-  // has already cleared a far higher bar than any score threshold.
+  // it commits a NIP-05 identity, so a verified account has already cleared
+  // a far higher bar than any score threshold.
   return { eligible: true };
 }
 

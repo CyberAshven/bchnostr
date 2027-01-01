@@ -1,16 +1,14 @@
 import React from 'react';
 import { BadgeCheck } from 'lucide-react';
 import { useNip05Status } from '../hooks/useNip05Verified';
-
-const NIP05_DOMAIN = 'bchnostr.com';
+import { claimsBchnostrNip05 } from '../lib/nip05verify';
 
 export default function Nip05StatusSection({ currentNip05, pubkey }: {
   currentNip05: string;
   pubkey: string;
 }) {
   const status = useNip05Status(currentNip05, pubkey);
-  const alreadyHasBchnostrNip05 = currentNip05?.endsWith('@' + NIP05_DOMAIN);
-  if (!alreadyHasBchnostrNip05) return null;
+  if (!claimsBchnostrNip05(currentNip05)) return null;
   const verified = status === 'verified';
   return (
     <div className={`flex items-center gap-2 rounded-xl border p-3 ${
