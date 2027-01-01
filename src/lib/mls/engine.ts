@@ -831,6 +831,19 @@ export function authenticatedSender(
 interface ProposalLike {
   proposalType?: number;
   add?: { keyPackage: KeyPackage };
+  update?: { leafNode?: { credential?: unknown } };
+}
+
+function updateKeepsIdentity(
+  state: ClientState,
+  senderLeafIndex: number | undefined,
+  proposal: ProposalLike,
+): boolean {
+  if (proposal.proposalType !== defaultProposalTypes.update) return true;
+  if (senderLeafIndex === undefined) return false;
+  const oldPubkey = authenticatedSender(state, senderLeafIndex);
+  const newPubkey = credentialPubkeyHex(proposal.update?.leafNode?.credential);
+  return !!oldPubkey && !!newPubkey && oldPubkey === newPubkey;
 }
 
 function proposalPubkey(proposal: ProposalLike): string | null | undefined {
@@ -850,13 +863,24 @@ export function createMlsIncomingPolicy(
   );
   return (incoming) => {
     if (incoming.kind === 'proposal') {
-      const pubkey = proposalPubkey(incoming.proposal.proposal as unknown as ProposalLike);
+      const proposal = incoming.proposal.proposal as unknown as ProposalLike;
+      const pubkey = proposalPubkey(proposal);
       if (typeof pubkey === 'string' && existing.has(pubkey)) return 'reject';
       if (pubkey === null) return 'reject';
+      if (!updateKeepsIdentity(state, incoming.proposal.senderLeafIndex, proposal)) return 'reject';
       return 'accept';
     }
     const sender = senderPubkey(incoming.senderLeafIndex);
     const senderIsAdmin = admins.size === 0 || (sender !== null && admins.has(sender.toLowerCase()));
+    for (const entry of incoming.proposals) {
+      if (!updateKeepsIdentity(
+        state,
+        entry.senderLeafIndex,
+        entry.proposal as unknown as ProposalLike,
+      )) {
+        return 'reject';
+      }
+    }
     const proposals = incoming.proposals.map((p) => p.proposal as unknown as ProposalLike);
     const membership = proposals.some(
       (p) =>
@@ -903,11 +927,35 @@ async function keyPackageSignedBy(pubkey: string, signaturePublicKey: Uint8Array
   return false;
 }
 
+export function leafIdentityContinuity(
+  oldState: ClientState,
+  newState: ClientState,
+  addedKeyPackages: KeyPackage[],
+): boolean {
+  const expectedKeys = new Set(
+    addedKeyPackages.map((kp) => bytesToHex(kp.leafNode.signaturePublicKey)),
+  );
+  const total = Math.max(oldState.ratchetTree.length, newState.ratchetTree.length);
+  for (let nodeIndex = 0; nodeIndex < total; nodeIndex += 2) {
+    const oldNode = oldState.ratchetTree[nodeIndex];
+    const newNode = newState.ratchetTree[nodeIndex];
+    if (!newNode || newNode.nodeType !== nodeTypes.leaf) continue;
+    const newSigKey = bytesToHex(newNode.leaf.signaturePublicKey);
+    if (expectedKeys.has(newSigKey)) continue;
+    if (!oldNode || oldNode.nodeType !== nodeTypes.leaf) return false;
+    const oldPubkey = credentialPubkeyHex(oldNode.leaf.credential);
+    const newPubkey = credentialPubkeyHex(newNode.leaf.credential);
+    if (!oldPubkey || !newPubkey || oldPubkey !== newPubkey) return false;
+  }
+  return true;
+}
+
 async function verifyAddedKeyPackages(
   oldState: ClientState,
   newState: ClientState,
   addedKeyPackages: KeyPackage[],
 ): Promise<boolean> {
+  if (!leafIdentityContinuity(oldState, newState, addedKeyPackages)) return false;
   const oldPubkeys = new Set(
     getGroupMembers(oldState)
       .map((leaf) => credentialPubkeyHex(leaf.credential))
@@ -916,7 +964,6 @@ async function verifyAddedKeyPackages(
   const newLeaves = new Map(
     getGroupMembers(newState).map((leaf) => [bytesToHex(leaf.signaturePublicKey), leaf]),
   );
-  const expectedKeys = new Set<string>();
   for (const kp of addedKeyPackages) {
     const pubkey = credentialPubkeyHex(kp.leafNode.credential);
     if (!pubkey || oldPubkeys.has(pubkey)) return false;
@@ -925,13 +972,6 @@ async function verifyAddedKeyPackages(
     if (!leaf) return false;
     if (credentialPubkeyHex(leaf.credential) !== pubkey) return false;
     if (!(await keyPackageSignedBy(pubkey, leaf.signaturePublicKey))) return false;
-    expectedKeys.add(sigKey);
-  }
-  for (const [sigKey, leaf] of newLeaves) {
-    if (expectedKeys.has(sigKey)) continue;
-    const pubkey = credentialPubkeyHex(leaf.credential);
-    if (!pubkey) return false;
-    if (!oldPubkeys.has(pubkey)) return false;
   }
   return true;
 }

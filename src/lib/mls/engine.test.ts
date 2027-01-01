@@ -4,6 +4,7 @@ import {
   createGroup,
   defaultProposalTypes,
   joinGroup,
+  nodeTypes,
   makeCustomExtension,
   processMessage,
   wireformats,
@@ -22,8 +23,10 @@ import {
   parseApplicationPayload,
   authenticatedSender,
   createMlsIncomingPolicy,
+  leafIdentityContinuity,
 } from './engine';
 import { decodeNostrGroupData, encodeNostrGroupData, MARMOT_GROUP_DATA_EXT } from './groupData';
+import { hexToBytes } from '@noble/hashes/utils.js';
 
 const A = 'a'.repeat(64);
 const B = 'b'.repeat(64);
@@ -166,5 +169,47 @@ describe('MLS Marmot engine', () => {
     }) as unknown as Parameters<typeof policy>[0];
     expect(policy(input(duplicateA.publicPackage))).toBe('reject');
     expect(policy(input(freshB.publicPackage))).toBe('accept');
+  });
+
+  it('rejects credential identity changes in updates and self-update commits', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const aKp = await generateMlsKeyPackage(A);
+    const bKp = await generateMlsKeyPackage(B);
+    const state = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(41),
+      keyPackage: aKp.publicPackage,
+      privateKeyPackage: aKp.privatePackage,
+    });
+    const added = await commitAddMember(state, bKp.publicPackage);
+    expect(leafIdentityContinuity(state, added.newState, [bKp.publicPackage])).toBe(true);
+    const tamperedTree = added.newState.ratchetTree.slice();
+    for (let i = 0; i < tamperedTree.length; i += 2) {
+      const node = tamperedTree[i];
+      if (node?.nodeType !== nodeTypes.leaf) continue;
+      if (node.leaf.signaturePublicKey.every((b, idx) => b === bKp.publicPackage.leafNode.signaturePublicKey[idx])) {
+        tamperedTree[i] = {
+          ...node,
+          leaf: {
+            ...node.leaf,
+            credential: { credentialType: 1, identity: hexToBytes(A) },
+          },
+        };
+      }
+    }
+    const tampered = { ...added.newState, ratchetTree: tamperedTree };
+    expect(leafIdentityContinuity(state, tampered, [])).toBe(false);
+    const policy = createMlsIncomingPolicy(added.newState, [A]);
+    const updateInput = {
+      kind: 'proposal',
+      proposal: {
+        proposal: {
+          proposalType: defaultProposalTypes.update,
+          update: { leafNode: { credential: { credentialType: 1, identity: hexToBytes(A) } } },
+        },
+        senderLeafIndex: 1,
+      },
+    } as unknown as Parameters<typeof policy>[0];
+    expect(policy(updateInput)).toBe('reject');
   });
 });
