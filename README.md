@@ -34,6 +34,6 @@ The repository still has pre-existing TypeScript and ESLint errors from the reco
 
 The extension and message format are documented in [docs/wizardconnect-nip06.md](docs/wizardconnect-nip06.md). The wallet side must derive the NIP-06 key from its own mnemonic and answer the `nostr_sign_event_request`, `nostr_nip44_*` and `nostr_nip04_*` messages. The client side is implemented in `src/lib/wizardconnect/nip06.ts`.
 
-## Upstream licence
+## Licence
 
-The upstream snapshot did not include a LICENSE file. Check the terms with the upstream author before redistribution or public deployment.
+The changes of this fork are under AGPL-3.0. The original part comes from an upstream snapshot with no LICENSE file, so the original part needs the yes of its author before redistribution or public deployment. See [LICENSE](LICENSE) for the GNU Affero General Public License v3.0 text.

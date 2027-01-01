@@ -98,6 +98,16 @@ export interface RecoverTipWalletOptions {
   query?: (relays: string[], pubkey: string) => Promise<TipWalletBackupQueryResult>;
 }
 
+function requiredRelayAnswers(relayCount: number): number {
+  return Math.min(relayCount, Math.max(2, Math.ceil(relayCount / 2)));
+}
+
+function notEnoughRelaysError(): TipWalletBackupError {
+  return new TipWalletBackupError(
+    'Not enough relays answered while checking for a saved tip wallet. Check your connection and retry.',
+  );
+}
+
 export async function recoverTipWalletFromRelays({
   signer,
   relays,
@@ -108,6 +118,7 @@ export async function recoverTipWalletFromRelays({
   }
   const pubkey = await signer.getPublicKey();
   const result = await query(relays, pubkey);
+  const needed = requiredRelayAnswers(relays.length);
 
   if (result.relaysResponded === 0) {
     throw new TipWalletBackupError(
@@ -115,6 +126,7 @@ export async function recoverTipWalletFromRelays({
     );
   }
   if (!result.event) {
+    if (result.relaysResponded < needed) throw notEnoughRelaysError();
     return null;
   }
   if (!signer.nip44?.decrypt) {
@@ -132,6 +144,7 @@ export async function recoverTipWalletFromRelays({
     );
   }
   if (!wif || wif === '__DELETED__') {
+    if (result.relaysResponded < needed) throw notEnoughRelaysError();
     return null;
   }
   if (!/^[KL5][1-9A-HJ-NP-Za-km-z]{50,51}$/.test(wif)) {

@@ -81,4 +81,66 @@ describe('recoverTipWalletFromRelays', () => {
       }),
     })).rejects.toThrow(/invalid format/);
   });
+
+  const fiveRelays = [
+    'wss://relay1.example',
+    'wss://relay2.example',
+    'wss://relay3.example',
+    'wss://relay4.example',
+    'wss://relay5.example',
+  ];
+
+  it('throws when only 1 of 5 relays answered and no backup was found', async () => {
+    await expect(recoverTipWalletFromRelays({
+      signer: signer(vi.fn()),
+      relays: fiveRelays,
+      query: async () => ({ event: null, relaysResponded: 1 }),
+    })).rejects.toThrow(/Not enough relays answered.*retry/i);
+  });
+
+  it('returns null when 3 of 5 relays answered and no backup was found', async () => {
+    await expect(recoverTipWalletFromRelays({
+      signer: signer(vi.fn()),
+      relays: fiveRelays,
+      query: async () => ({ event: null, relaysResponded: 3 }),
+    })).resolves.toBeNull();
+  });
+
+  it('throws when 2 of 5 relays answered and no backup was found', async () => {
+    await expect(recoverTipWalletFromRelays({
+      signer: signer(vi.fn()),
+      relays: fiveRelays,
+      query: async () => ({ event: null, relaysResponded: 2 }),
+    })).rejects.toThrow(/Not enough relays answered.*retry/i);
+  });
+
+  it('returns null when one configured relay answers and no backup was found', async () => {
+    await expect(recoverTipWalletFromRelays({
+      signer: signer(vi.fn()),
+      relays: ['wss://relay.example'],
+      query: async () => ({ event: null, relaysResponded: 1 }),
+    })).resolves.toBeNull();
+  });
+
+  it('throws when the deleted marker comes from only 1 of 5 relays', async () => {
+    await expect(recoverTipWalletFromRelays({
+      signer: signer(vi.fn().mockResolvedValue('__DELETED__')),
+      relays: fiveRelays,
+      query: async () => ({
+        event: { content: 'ciphertext', created_at: 1 },
+        relaysResponded: 1,
+      }),
+    })).rejects.toThrow(/Not enough relays answered.*retry/i);
+  });
+
+  it('returns null for the deleted marker when enough relays answered', async () => {
+    await expect(recoverTipWalletFromRelays({
+      signer: signer(vi.fn().mockResolvedValue('__DELETED__')),
+      relays: fiveRelays,
+      query: async () => ({
+        event: { content: 'ciphertext', created_at: 1 },
+        relaysResponded: 3,
+      }),
+    })).resolves.toBeNull();
+  });
 });

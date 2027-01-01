@@ -60,12 +60,18 @@ export function captureReferral(): void {
     }
 
     // Clean both the query and the fragment so the WIF never stays visible.
-    if (ref || stamp || hashParams.has('stamp')) {
+    // Rebuild the fragment only when it holds the stamp, so a normal anchor
+    // like "#part" stays exactly as it was.
+    const hasHashStamp = hashParams.has('stamp');
+    if (ref || stamp || hasHashStamp) {
       params.delete('ref');
       params.delete('stamp');
-      hashParams.delete('stamp');
+      let hashRest = hash;
+      if (hasHashStamp) {
+        hashParams.delete('stamp');
+        hashRest = hashParams.toString();
+      }
       const qs = params.toString();
-      const hashRest = hashParams.toString();
       const clean = window.location.pathname + (qs ? `?${qs}` : '') + (hashRest ? `#${hashRest}` : '');
       window.history.replaceState({}, '', clean);
     }

@@ -446,9 +446,6 @@ const SELF_ORIGIN = typeof window !== 'undefined' ? window.location.origin : '';
 const SELF_HOST = typeof window !== 'undefined' ? window.location.host : 'this site';
 const STAMP_SITES = [
   { id: 'local', label: 'This site', domain: SELF_HOST, url: SELF_ORIGIN },
-  { id: 'bchnostr', label: 'BCH Nostr', domain: 'bchnostr.com', url: 'https://bchnostr.com' },
-  { id: 'bchpay', label: 'BCHpay', domain: 'bchpay.cash', url: 'https://bchpay.cash' },
-  { id: 'bchlocal', label: 'BCH Local', domain: 'bchlocal.com', url: 'https://bchlocal.com' },
 ] as const;
 
 type StampSiteId = typeof STAMP_SITES[number]['id'];
