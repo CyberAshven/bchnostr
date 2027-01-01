@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Smartphone, Unplug } from 'lucide-react';
+import { Check, RefreshCw, Smartphone, Unplug } from 'lucide-react';
 import { nip19 } from 'nostr-tools';
 import { useAppContext } from '../hooks/useAppContext';
 import {
@@ -21,10 +21,11 @@ export function WizardConnectPanel() {
 
   const npub = state.pubkey ? nip19.npubEncode(state.pubkey) : null;
   const connected = state.status === 'connected' || state.status === 'connecting' || state.status === 'reconnecting';
+  const needsReconnect = user?.loginMethod === 'wizardconnect' && !connected;
 
   const handleDisconnect = async () => {
     if (user?.loginMethod === 'wizardconnect') {
-      logout();
+      await logout();
     } else {
       await wizardConnectNip06.disconnect();
     }
@@ -56,7 +57,7 @@ export function WizardConnectPanel() {
             </div>
           )}
           <p className="text-[11px] text-muted-foreground">
-            Signing happens inside your BCH wallet. The private key never enters this browser, and no xpub is stored here or sent to a server.
+            Signing happens inside your BCH wallet. The private key never enters this browser. Xpubs are not stored or passed on.
           </p>
           {state.error && (
             <p className="text-[11px] text-amber-500 break-all">{state.error}</p>
@@ -67,6 +68,32 @@ export function WizardConnectPanel() {
           >
             <Unplug className="w-4 h-4" /> Disconnect
           </button>
+        </div>
+      ) : needsReconnect ? (
+        <div className="space-y-3">
+          <div className="rounded-lg bg-amber-500/10 border border-amber-500/20 p-3">
+            <p className="text-xs font-medium">BCH wallet not connected</p>
+            <p className="text-[11px] text-muted-foreground mt-1">
+              Reconnect the wallet to sign events and encrypted messages again.
+            </p>
+          </div>
+          {state.error && (
+            <p className="text-[11px] text-red-500 break-all">{state.error}</p>
+          )}
+          <div className="flex gap-2">
+            <button
+              onClick={() => { void wizardConnectNip06.restore(); }}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90"
+            >
+              <RefreshCw className="w-4 h-4" /> Reconnect
+            </button>
+            <button
+              onClick={() => { void logout(); }}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg border border-border text-sm text-muted-foreground hover:text-red-500 hover:bg-muted"
+            >
+              <Unplug className="w-4 h-4" /> Disconnect
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-2">

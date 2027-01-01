@@ -21,10 +21,14 @@ export const REFERRAL_KIND = 30078;
 export const REFERRAL_STORAGE_KEY = 'bchnostr:referrer';
 export const STAMP_STORAGE_KEY = 'bchnostr:stamp-wif';
 
-/** Read ?ref= and ?stamp= from URL and store in localStorage */
+/** Read ?ref= and #stamp= from URL and store in localStorage */
 export function captureReferral(): void {
   try {
     const params = new URLSearchParams(window.location.search);
+    const hash = window.location.hash.startsWith('#')
+      ? window.location.hash.slice(1)
+      : '';
+    const hashParams = new URLSearchParams(hash);
 
     // Capture ambassador referral
     const ref = params.get('ref');
@@ -48,16 +52,21 @@ export function captureReferral(): void {
     }
 
     // Capture CashStamp WIF — a pre-funded BCH private key.
-    // The stamp param is swept into the user's tip wallet after signup.
-    // Valid WIF keys start with K, L (compressed) or 5 (uncompressed).
-    const stamp = params.get('stamp');
+    // New links put it in the fragment (#stamp=...) so it never reaches the
+    // server; query fallback keeps old links working while they are replaced.
+    const stamp = hashParams.get('stamp') ?? params.get('stamp');
     if (stamp && /^[KL5][1-9A-HJ-NP-Za-km-z]{50,51}$/.test(stamp)) {
       localStorage.setItem(STAMP_STORAGE_KEY, stamp);
     }
 
-    // Clean URL params so the WIF isn't visible in the address bar
-    if (ref || stamp) {
-      const clean = window.location.pathname + window.location.hash;
+    // Clean both the query and the fragment so the WIF never stays visible.
+    if (ref || stamp || hashParams.has('stamp')) {
+      params.delete('ref');
+      params.delete('stamp');
+      hashParams.delete('stamp');
+      const qs = params.toString();
+      const hashRest = hashParams.toString();
+      const clean = window.location.pathname + (qs ? `?${qs}` : '') + (hashRest ? `#${hashRest}` : '');
       window.history.replaceState({}, '', clean);
     }
   } catch {}

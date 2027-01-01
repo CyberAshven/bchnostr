@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { type Filter, type Event } from 'nostr-tools';
-import { getReadRelays, getLocalEvents } from './useNostrPublish';
+import { getReadRelays, getLocalEvents, isRelayAllowed } from './useNostrPublish';
 import { getMaxRelays } from '../lib/platform';
 import { recordEvents, getCachedMatching } from '../lib/eventCache';
 import { recordForCoordination } from '../lib/coordinationDetector';
@@ -154,6 +154,7 @@ function routeMessage(_url: string, raw: string) {
 }
 
 function connectRelay(url: string): WebSocket | null {
+  if (!isRelayAllowed(url)) return null;
   const existing = pool.get(url);
   if (existing && existing.readyState <= 1) return existing;
   // Skip relays that have failed too many times

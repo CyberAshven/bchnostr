@@ -6,7 +6,7 @@
 //   1. User pays the BCH verification fee (see Nip05ClaimSection in
 //      SettingsPage) and publishes a kind 30078 claim event.
 //   2. An administrator / backend adds the user to the authoritative
-//      `https://bchnostr.com/.well-known/nostr.json` directory.
+//      `/.well-known/nostr.json` directory bundled with this client.
 //   3. This module is the *only* thing that grants the badge: it fetches
 //      that directory and confirms name → pubkey matches the user.
 //

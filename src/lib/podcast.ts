@@ -419,13 +419,12 @@ const FEED_ERROR_MESSAGES: Record<FeedErrorKind, string> = {
 };
 
 /**
- * Podcast hosts almost never send CORS headers, so a browser cannot read
- * the feed directly. We go through the shared read-only proxy. It fetches
- * text on our behalf and adds nothing to the request — no credentials, no
- * user data. Audio is NEVER proxied; only the small XML document is.
+ * Fetch the feed directly. Browsers enforce the host's CORS policy, so feeds
+ * that do not allow direct reading simply return the existing unreachable
+ * error instead of disclosing the request to a third-party proxy.
  */
 function proxied(url: string): string {
-  return `https://proxy.shakespeare.diy/?url=${encodeURIComponent(url)}`;
+  return url;
 }
 
 /**

@@ -50,6 +50,7 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
       // (WIF keys, nsec, bunker config) so the user doesn't lose their wallet
       const preserve = [
         'bchnostr:current-user', 'bchnostr:login-method',
+        'bchnostr:wizardconnect-nip06',
       ];
       // Also preserve any tip wallet WIF keys
       const preserveKeys: string[] = [];

@@ -66,7 +66,6 @@ const AMOUNT_TOLERANCE = 0.8;
 const PERIOD_SECS = 365 * 86400;
 
 const RELAYS = [
-  'wss://relay.bchnostr.com',
   'wss://nos.lol',
   'wss://relay.primal.net',
   'wss://relay.nostr.net',

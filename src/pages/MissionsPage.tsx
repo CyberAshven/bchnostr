@@ -5,7 +5,7 @@ import {
   AlertTriangle, Store, Tag, X,
 } from 'lucide-react';
 import { nip19 } from 'nostr-tools';
-import { useCurrentUser } from '../hooks/useCurrentUser';
+import { useAppContext } from '../hooks/useAppContext';
 import { useNostrPublish } from '../hooks/useNostrPublish';
 import { useBusinessProfile } from '../hooks/useBusinessProfile';
 import { useCampaigns, useMerchantCampaigns, useMyReferrals } from '../hooks/useMissions';
@@ -94,7 +94,7 @@ function CampaignForm({
   onCancel: () => void;
 }) {
   const { publish } = useNostrPublish();
-  const { user } = useCurrentUser();
+  const { user } = useAppContext();
   const [v, setV] = useState<CampaignFormValues>(initial);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -256,7 +256,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 // ── Main page ─────────────────────────────────────────────────────────
 
 export default function MissionsPage() {
-  const { user } = useCurrentUser();
+  const { user } = useAppContext();
   const [tab, setTab] = useState<Tab>('browse');
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Campaign | null>(null);

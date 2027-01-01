@@ -41,7 +41,6 @@ const FEE_USD_TARGET = 1;
 const FEE_USD_MIN = 0.95;
 
 const RELAYS = [
-  'wss://relay.bchnostr.com',
   'wss://nos.lol',
   'wss://relay.primal.net',
   'wss://relay.nostr.net',

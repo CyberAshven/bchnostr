@@ -42,7 +42,12 @@ export default function LoginDialog() {
 
     setTab('wizard');
     setHideAdvancedTabs(false);
-    setError(null);
+    let notice: string | null = null;
+    try {
+      notice = sessionStorage.getItem('bchnostr:auth-notice');
+      if (notice) sessionStorage.removeItem('bchnostr:auth-notice');
+    } catch { /* ignore */ }
+    setError(notice);
     setProgress(null);
     setGeneratedKeys(null);
     setBackedUp(false);

@@ -4,11 +4,11 @@ This repository is a fork of BCHNostr from `bchreplyguy@bchnostr.com` (repositor
 
 ## What changed in this fork
 
-- WizardConnect sign-in sits on the login screen before any Nostr account step. A BCH wallet that advertises the `nostr_nip06` extension derives the Nostr identity from its own seed at `m/44'/1237'/0'/0/0` and signs inside the wallet. The browser only stores pairing credentials and the public key, never an nsec or xpub.
+- WizardConnect sign-in sits on the login screen before any Nostr account step. A BCH wallet that advertises the `nostr_nip06` extension derives the Nostr identity from its own seed at `m/44'/1237'/0'/0/0` and signs inside the wallet. The browser stores only pairing credentials and the public key, never an nsec or xpub. Named xpubs from the standard hdwalletv1 handshake may reach page memory inside the library; they are not stored or passed on, and a wallet that only needs Nostr login is asked to send `paths: []`.
 - The old `wizardconnect-session` localStorage entry, which contained xpub paths, is removed on startup.
-- WizardConnect and QR generation are bundled locally. Pairing QR codes and payment QR codes no longer go through `api.qrserver.com` or a runtime CDN.
-- No operator relay or operator server is contacted by default. `wss://relay.bchnostr.com` is gone from default relay lists and propagation paths. The NIP-05 directory is read from the local build file. Push registration and heartbeat calls are removed from startup.
-- Wallet and price lookups go directly to explorers and price APIs instead of `proxy.shakespeare.diy`, so addresses and txids are not disclosed to that proxy.
+- WizardConnect and QR generation are bundled locally. QR codes, including the pairing QR, are generated in the browser and never sent to `api.qrserver.com` or a runtime CDN.
+- The client does not contact the former operator relay or server. `relay.bchnostr.com` is on the relay block list and is removed from default relay lists, propagation paths, profile relay lookups, saved settings and serverless functions. The NIP-05 directory is read from the local build file. Link previews are plain domain cards with no request, so scrolling a feed does not contact linked sites or bchnostr.com. Push registration and heartbeat calls are removed from startup.
+- No address of `proxy.shakespeare.diy` remains in the client. Wallet, stamp, campaign and payment lookups go directly to public explorers, and price lookups go directly to CoinGecko, Coinbase and Kraken. Those services see the user's IP address, and address or txid lookups also see the queried address or txid. Exchange rate and public directory lookups go directly to their hosts.
 - Namecoin `.bit` search from mstrofnone's bchstr24 pull request is included and resolves directly over Namecoin ElectrumX WebSocket in the browser.
 
 ## Development

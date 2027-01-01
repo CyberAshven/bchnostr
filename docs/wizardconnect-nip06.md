@@ -1,6 +1,6 @@
 # WizardConnect NIP-06 sign-in
 
-The fork uses WizardConnect at the login screen, before any Nostr account step. A compatible BCH wallet derives a Nostr identity from its own seed at the NIP-06 path and signs through the encrypted WizardConnect relay. The browser never receives the private key or the wallet xpubs from this flow.
+The fork uses WizardConnect at the login screen, before any Nostr account step. A compatible BCH wallet derives a Nostr identity from its own seed at the NIP-06 path and signs through the encrypted WizardConnect relay. The browser never receives the private key. The standard hdwalletv1 handshake may include named xpubs in the wallet session paths, so those xpubs can reach page memory inside the library; this client does not store them or pass them on. A wallet that only needs Nostr login should send `paths: []`.
 
 ## Path
 
@@ -11,6 +11,8 @@ m/44'/1237'/0'/0/0
 ```
 
 The identity is tied to the wallet seed. It does not move to another wallet, and restoring it needs the same wallet seed or the pairing credentials for the same wallet.
+
+A wallet that only uses this extension for Nostr login should send an empty `paths` list in `wallet_ready.session.hdwalletv1`. The NIP-06 extension carries the public key and does not require any xpub.
 
 ## Wallet extension
 
@@ -89,9 +91,9 @@ NIP-44 v2 is the preferred scheme for new messages. NIP-04 is included only for 
 
 ## Privacy and storage
 
-- The wallet keeps the NIP-06 secret key. It never exports an nsec or an xpub for this flow.
+- The wallet keeps the NIP-06 secret key and never exports it. The standard hdwalletv1 handshake may include named xpubs, which can reach page memory inside the WizardConnect library. This client does not store them, log them or send them on. Wallets that only need Nostr login should send `paths: []`.
 - The dapp disables the WizardConnect library session cache, which would otherwise persist xpub paths in localStorage.
 - The dapp stores only the pairing relay credentials (`privateKey`, `secret`, `walletPublicKey`), wallet label and NIP-06 public key under `bchnostr:wizardconnect-nip06`. No xpub is stored.
 - The old `wizardconnect-session` localStorage entry from the upstream wallet panel is removed on startup because it stored xpubs.
 - The pairing QR code is generated locally. The dapp does not send the pairing URI or xpub to an external QR service or operator server.
-- The standard WizardConnect transport uses NIP-44 and NIP-59 over its configured relay. Relay operators see encrypted gift wraps, not xpubs or the Nostr private key.
+- The standard WizardConnect transport uses NIP-44 and NIP-59 over its configured relay (`wss://relay.riften.net` and `wss://relay.cauldron.quest`). Relay operators see the IP address, time and delivery keys; content is encrypted and they do not see xpubs or the Nostr private key.

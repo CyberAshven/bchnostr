@@ -226,7 +226,7 @@ export function useCurrentUser() {
   }, []);
 
   // ── Logout ───────────────────────────────────────────────────
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
     const method = localStorage.getItem('bchnostr:login-method');
     if (method === 'nsec') {
       clearStoredNsec();
@@ -240,7 +240,6 @@ export function useCurrentUser() {
       delete (window as any).nostr;
     }
     if (method === 'wizardconnect') {
-      void wizardConnectNip06.disconnect();
       releaseAppSigner();
       delete (window as any).nostr;
     }
@@ -255,6 +254,9 @@ export function useCurrentUser() {
     localStorage.removeItem('bchnostr:current-user');
     localStorage.removeItem('bchnostr:login-method');
     localStorage.removeItem(OWNER_STASH_KEY);
+    // Always stop any WizardConnect pairing, including the stored owner
+    // pairing while a business Page is active. Clear it before waiting.
+    await wizardConnectNip06.disconnect();
   }, []);
 
   // ── Handle Amber NIP-55 callback ─────────────────────────────
@@ -390,8 +392,16 @@ export function useCurrentUser() {
         const restored = await wizardConnectNip06.restore();
         if (cancelled) return;
         if (!restored || restored.pubkey !== savedPubkey) {
+          void wizardConnectNip06.cancelPairing();
           localStorage.removeItem('bchnostr:current-user');
           localStorage.removeItem('bchnostr:login-method');
+          try {
+            sessionStorage.setItem(
+              'bchnostr:auth-notice',
+              'You were signed out because the saved BCH wallet pairing no longer matches the saved account. Pair the wallet again.',
+            );
+          } catch { /* ignore */ }
+          setShowLoginDialog(true);
           return;
         }
         installAppSigner(createWizardConnectNip06Signer(wizardConnectNip06));

@@ -5,6 +5,7 @@ import { getStoredStamp, clearStoredStamp, hasStampBeenSwept, markStampSwept } f
 import { encryptSecret, decryptSecret, isEncryptedValue } from '../lib/keyEncryption';
 import { isOwnedBusiness } from '../lib/identities';
 import { PUSD_CATEGORY, PUSD_OUTPUT_SATS } from '../lib/pusd';
+import { recoverTipWalletFromRelays } from '../lib/tipWalletBackup';
 
 // ── Mainnet-js singleton ──────────────────────────────────────────
 let _mainnetModule: any = null;
@@ -571,85 +572,17 @@ async function publishWIFToNostr(wif: string): Promise<void> {
 }
 
 async function fetchWIFFromNostr(): Promise<string | null> {
-  try {
-    const signer = (window as any).nostr;
-    if (!signer?.nip44?.decrypt) {
-      console.log('[TipWallet] No NIP-44 signer — skipping relay WIF fetch');
-      return null;
-    }
-    const pubkey = await signer.getPublicKey();
-
-    // Include purplepag.es for reliable cross-device sync (same as publish)
-    const baseRelays = getReadRelays().slice(0, 4);
-    const relays = [...new Set([...baseRelays, 'wss://purplepag.es'])].slice(0, 6);
-    let bestEvent: any = null;
-    let relaysResponded = 0;
-
-    console.log('[TipWallet] Fetching WIF from', relays.length, 'relays...');
-
-    await Promise.allSettled(
-      relays.map(url => new Promise<void>(resolve => {
-        try {
-          const ws = new WebSocket(url);
-          const subId = 'wif_' + Math.random().toString(36).slice(2, 8);
-          let resolved = false;
-          const done = () => { if (resolved) return; resolved = true; try { ws.close(); } catch {} resolve(); };
-
-          ws.onopen = () => {
-            ws.send(JSON.stringify(['REQ', subId, {
-              kinds: [30078],
-              authors: [pubkey],
-              '#d': [NOSTR_D_TAG],
-              limit: 1,
-            }]));
-          };
-          ws.onmessage = (msg) => {
-            try {
-              const data = JSON.parse(msg.data);
-              if (data[0] === 'EVENT' && data[1] === subId) {
-                const ev = data[2];
-                if (!bestEvent || ev.created_at > bestEvent.created_at) {
-                  bestEvent = ev;
-                }
-                console.log('[TipWallet] Got WIF event from', url, 'ts:', ev.created_at);
-              }
-              if (data[0] === 'EOSE' && data[1] === subId) {
-                relaysResponded++;
-                done();
-              }
-            } catch {}
-          };
-          ws.onerror = () => { console.log('[TipWallet] Relay error:', url); done(); };
-          ws.onclose = () => done();
-          // 8s timeout — mobile/PWA connections can be slow
-          setTimeout(done, 8000);
-        } catch { resolve(); }
-      }))
-    );
-
-    console.log('[TipWallet] WIF fetch done.', relaysResponded, 'relays responded, event:', bestEvent ? 'found' : 'none');
-
-    if (!bestEvent?.content) return null;
-    const wif = await signer.nip44.decrypt(pubkey, bestEvent.content);
-    // Reject deleted wallets and invalid WIFs
-    if (!wif || wif === '__DELETED__') {
-      console.log('[TipWallet] WIF from relay is deleted/empty');
-      return null;
-    }
-    if (wif.startsWith('K') || wif.startsWith('L') || wif.startsWith('5')) {
-      console.log('[TipWallet] Valid WIF recovered from relay:', wif.slice(0, 4) + '...');
-      return wif;
-    }
-    console.warn('[TipWallet] WIF from relay has invalid format:', wif.slice(0, 4) + '...');
-    return null;
-  } catch (err) {
-    console.error('[TipWallet] fetchWIFFromNostr error:', err);
-    return null;
-  }
+  const signer = (window as any).nostr;
+  // Include purplepag.es for reliable cross-device sync (same as publish).
+  const baseRelays = getReadRelays().slice(0, 4);
+  const relays = [...new Set([...baseRelays, 'wss://purplepag.es'])].slice(0, 6);
+  // Throws when no relay answered or a backup exists but cannot be decrypted.
+  // The caller must show the error and retry instead of creating a new wallet.
+  return recoverTipWalletFromRelays({ signer, relays });
 }
 
 // ── CashStamp Sweep ───────────────────────────────────────────────
-// When a user lands via ?stamp=WIF, the WIF is stored in localStorage.
+// When a user lands via #stamp=WIF, the WIF is stored in localStorage.
 // After their tip wallet initializes, we create a temporary wallet
 // from the stamp WIF and send all its funds to the user's tip wallet.
 // This is a fire-and-forget background operation.
@@ -1128,7 +1061,7 @@ export function useTipWallet(): TipWallet {
         getTokenBalancesReliable(wallet).catch(() => {});
 
         // ── CashStamp sweep ────────────────────────────────────────
-        // If the user arrived via a ?stamp=WIF link, sweep the funds
+        // If the user arrived via a #stamp=WIF link, sweep the funds
         // from the stamp into their tip wallet in the background.
         sweepStampIfPending(wallet).catch(() => {});
       } catch (err) {
