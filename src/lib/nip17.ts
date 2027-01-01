@@ -215,6 +215,8 @@ async function createSeal(
 export interface CreateNip17WrapsOptions {
   /** Add a copy addressed to the sender (default true, like OPTN/Paytaca). */
   includeSelfCopy?: boolean;
+  /** Add the Paytaca-style ['self'] tag to the sender copy (default true). */
+  includeSelfTag?: boolean;
 }
 
 /**
@@ -260,7 +262,7 @@ export async function createNip17GiftWraps(
     const wrapKey = nip44.v2.utils.getConversationKey(ephemeralKey, recipient);
     const content = nip44.v2.encrypt(JSON.stringify(seal), wrapKey);
     const tags: string[][] = [['p', recipient]];
-    if (recipient === senderPubkey) tags.push(['self']);
+    if (options.includeSelfTag !== false && recipient === senderPubkey) tags.push(['self']);
     wraps.push(finalizeEvent({
       kind: GIFT_WRAP_KIND,
       created_at: randomPastTimestamp(),

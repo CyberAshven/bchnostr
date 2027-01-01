@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   acceptAll,
+  clientStateDecoder,
+  clientStateEncoder,
   createCommit,
   createGroup,
+  decode,
   defaultProposalTypes,
   encode,
   joinGroup,
@@ -334,13 +337,20 @@ describe('MLS Marmot engine', () => {
     expect(rumor.tags).toEqual([['h', h]]);
     expect(rumor.content).toMatch(/^[0-9a-f]+$/);
 
-    const wraps = await createNip17GiftWraps(rumor, alice, [bobPk]);
+    const privateWraps = await createNip17GiftWraps(rumor, alice, [bobPk], { includeSelfTag: false });
+    for (const wrap of privateWraps) {
+      expect(wrap.kind).toBe(1059);
+      expect(wrap.tags.every((tag) => tag[0] === 'p')).toBe(true);
+      expect(wrap.tags.some((tag) => tag[0] === 'h')).toBe(false);
+      expect(wrap.tags.some((tag) => tag[0] === 'self')).toBe(false);
+      expect(JSON.stringify(wrap)).not.toContain('hidden private group text');
+      expect(JSON.stringify(wrap)).not.toContain(h);
+    }
+    const selfWrap = privateWraps.find((w) => w.tags.some((t) => t[0] === 'p' && t[1] === alicePk))!;
+    expect(selfWrap.tags).toEqual([['p', alicePk]]);
+    const wraps = privateWraps;
     const forBob = wraps.find((w) => w.tags.some((t) => t[0] === 'p' && t[1] === bobPk))!;
     expect(forBob).toBeDefined();
-    expect(forBob.kind).toBe(1059);
-    expect(forBob.tags.some((t) => t[0] === 'h')).toBe(false);
-    expect(JSON.stringify(forBob)).not.toContain('hidden private group text');
-    expect(JSON.stringify(forBob)).not.toContain(h);
 
     const opened = await unwrapNip17Wrap(forBob, bob);
     expect(opened.rumor.kind).toBe(KIND_GROUP_EVENT);
@@ -359,7 +369,7 @@ describe('MLS Marmot engine', () => {
     }
   });
 
-  it('does not duplicate a group when the same welcome is replayed', async () => {
+  it('does not duplicate or rewind a group when the same welcome is replayed', async () => {
     const owner = 'e3'.repeat(32);
     const joiner = 'e4'.repeat(32);
     const { impl } = await ensureMlsCrypto();
@@ -378,6 +388,12 @@ describe('MLS Marmot engine', () => {
       for (const b of bytes) bin += String.fromCharCode(b);
       return btoa(bin);
     };
+    const fromB64 = (text: string) => {
+      const bin = atob(text);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    };
     const publicB64 = toB64(encode(mlsMessageEncoder, {
       version: protocolVersions.mls10,
       wireformat: wireformats.mls_key_package,
@@ -391,10 +407,31 @@ describe('MLS Marmot engine', () => {
     const welcomeBytes = encodeMlsBytes(added.welcome!);
     const first = await joinMlsGroupFromWelcome(joiner, welcomeBytes);
     expect(first.visibility).toBe('private');
+
+    // Advance the joiner to a newer epoch with a second commit (adds a third member).
+    const thirdKp = await generateMlsKeyPackage('e5'.repeat(32));
+    const secondCommit = await commitAddMember(added.newState, thirdKp.publicPackage);
+    const stateKey = `bchnostr:mls:state:${joiner}:${first.nostrGroupIdHex}`;
+    const storedStateRaw = localStorage.getItem(stateKey);
+    expect(storedStateRaw).toBeTruthy();
+    const state1 = decode(clientStateDecoder, fromB64(storedStateRaw!));
+    expect(state1).toBeDefined();
+    const advanced = await processMessage({
+      context: mlsContext(impl),
+      state: state1!,
+      message: secondCommit.commit,
+      callback: acceptAll,
+    });
+    expect(advanced.newState.groupContext.epoch).toBeGreaterThan(state1!.groupContext.epoch);
+    localStorage.setItem(stateKey, toB64(encode(clientStateEncoder, advanced.newState)));
+
     const second = await joinMlsGroupFromWelcome(joiner, welcomeBytes);
     const groups = await loadMlsGroups(joiner);
     expect(groups).toHaveLength(1);
     expect(second.nostrGroupIdHex).toBe(first.nostrGroupIdHex);
+    const afterReplayRaw = localStorage.getItem(stateKey);
+    const afterReplay = decode(clientStateDecoder, fromB64(afterReplayRaw!));
+    expect(afterReplay?.groupContext.epoch).toBe(advanced.newState.groupContext.epoch);
   });
 
   it('rejects a message sent by a removed member after the removal commit', async () => {

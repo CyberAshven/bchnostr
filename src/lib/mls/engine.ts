@@ -166,7 +166,7 @@ async function wrapPrivateRumor(
   if (!signer.nip44?.encrypt || !signer.nip44?.decrypt) {
     throw new Error('This signer does not support NIP-44 encryption required for private MLS groups.');
   }
-  return createNip17GiftWraps(rumor, signer, recipients);
+  return createNip17GiftWraps(rumor, signer, recipients, { includeSelfTag: false });
 }
 
 /** Private MLS rumor: unsigned kind 445 carrying raw MLS bytes, wrapped per member. */
@@ -809,11 +809,11 @@ export function mlsContentBytes(event: { content: string; tags: string[][] }): U
   return hexToBytes(event.content);
 }
 
-export function innerKind9(pubkey: string, text: string) {
+export function innerKind9(pubkey: string, text: string, createdAt = Math.floor(Date.now() / 1000)) {
   return {
     kind: KIND_CHAT,
     pubkey,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: createdAt,
     content: text,
     tags: [] as string[][],
   };
@@ -1207,7 +1207,7 @@ async function publishCommit(
   updateRecordFromState(pubkey, nostrGroupIdHex, result.newState);
   const updated = findGroup(pubkey, nostrGroupIdHex);
   if (updated) {
-    const commitAt = commitEvents[0]?.created_at ?? Math.floor(Date.now() / 1000);
+    const commitAt = Math.floor(Date.now() / 1000);
     updated.lastCommitAt = Math.max(updated.lastCommitAt ?? 0, commitAt);
     rememberGroup(pubkey, updated);
   }
@@ -1292,7 +1292,8 @@ export async function sendMlsMessage(
   const state = loadState(pubkey, nostrGroupIdHex);
   if (!state) throw new Error('MLS group state not found');
   await paceAfterCommit(record);
-  const payload = JSON.stringify(innerKind9(pubkey, text));
+  const sentAt = Math.floor(Date.now() / 1000);
+  const payload = JSON.stringify(innerKind9(pubkey, text, sentAt));
   const sent = await encryptMlsMessage(state, payload);
   let published: Event[];
   if (record.visibility === 'private') {
@@ -1313,7 +1314,11 @@ export async function sendMlsMessage(
     from: pubkey,
     text,
     kind: KIND_CHAT,
-    at: published[0]?.created_at ?? Math.floor(Date.now() / 1000),
+    // Private wraps randomize their outer created_at over two days; the
+    // sender's own message uses the real inner timestamp.
+    at: record.visibility === 'private'
+      ? sentAt
+      : (published[0]?.created_at ?? sentAt),
     mine: true,
   };
 }
@@ -1634,8 +1639,8 @@ async function ingestGiftWrap(pubkey: string, event: Event): Promise<MlsIngestRe
     }
     const record = findGroup(pubkey, h);
     if (!record) {
-      markProcessed(pubkey, event.id);
-      return {};
+      // A wrap can arrive before the welcome or record; keep it retryable.
+      return { pending: true };
     }
     if (rumor.pubkey.toLowerCase() === pubkey.toLowerCase()) {
       markProcessed(pubkey, event.id);
@@ -1678,13 +1683,23 @@ export async function refetchMlsInbox(
   const giftWraps = await pool
     .querySync(relays, { kinds: [1059], '#p': [pubkey] }, queryAuthParams(6000))
     .catch(() => [] as Event[]);
-  for (const wrap of giftWraps) {
-    try {
-      const result = await ingestGiftWrap(pubkey, wrap);
-      if (result.message) messages.push(result.message);
-    } catch {
-      /* not an MLS welcome or private message for us */
+  let pendingWraps = giftWraps;
+  for (let pass = 0; pass < 6 && pendingWraps.length > 0; pass++) {
+    const next: Event[] = [];
+    let progressed = false;
+    for (const wrap of pendingWraps) {
+      if (loadProcessed(pubkey).has(wrap.id)) continue;
+      try {
+        const result = await ingestGiftWrap(pubkey, wrap);
+        if (result.message) messages.push(result.message);
+        if (result.joined || result.message || result.changed) progressed = true;
+        if (!loadProcessed(pubkey).has(wrap.id)) next.push(wrap);
+      } catch {
+        next.push(wrap);
+      }
     }
+    pendingWraps = next;
+    if (!progressed) break;
   }
   const groups = loadIndexSync(pubkey);
   const openGroupIds = groups
@@ -1754,35 +1769,59 @@ export function subscribeMls(pubkey: string, callbacks: MlsSessionCallbacks): ()
     closers.push(closer);
   };
 
+  const pendingInbox = new Map<string, Event>();
+  const handleInbox = (event: Event, attempt: number) => {
+    void ingestGiftWrap(pubkey, event)
+      .then((result) => {
+        if (closed) return;
+        if (result.pending && !loadProcessed(pubkey).has(event.id)) {
+          pendingInbox.set(event.id, event);
+        } else {
+          pendingInbox.delete(event.id);
+        }
+        if (result.joined && result.joined.visibility === 'open') {
+          subscribeGroup(result.joined);
+        }
+        if (result.joined || result.message || result.changed) {
+          callbacks.onGroupsChanged?.(loadIndexSync(pubkey));
+        }
+        if (result.message) callbacks.onMessage?.(result.message);
+        if (result.joined || result.changed) {
+          // Retry wraps that arrived before their welcome or epoch commit.
+          for (const [id, pendingEvent] of [...pendingInbox]) {
+            if (id === event.id) continue;
+            void ingestGiftWrap(pubkey, pendingEvent)
+              .then((pendingResult) => {
+                if (closed) return;
+                if (!pendingResult.pending && loadProcessed(pubkey).has(pendingEvent.id)) {
+                  pendingInbox.delete(id);
+                }
+                if (pendingResult.joined || pendingResult.message || pendingResult.changed) {
+                  callbacks.onGroupsChanged?.(loadIndexSync(pubkey));
+                }
+                if (pendingResult.message) callbacks.onMessage?.(pendingResult.message);
+              })
+              .catch(() => {
+                /* remains pending for the next retry */
+              });
+          }
+        }
+        if (result.pending && attempt < 5 && !loadProcessed(pubkey).has(event.id)) {
+          setTimeout(() => { if (!closed) handleInbox(event, attempt + 1); }, 800);
+        }
+      })
+      .catch(() => {
+        if (!closed && attempt < 5 && !loadProcessed(pubkey).has(event.id)) {
+          setTimeout(() => { if (!closed) handleInbox(event, attempt + 1); }, 800);
+        }
+      });
+  };
   const inbox = pool.subscribeMany(
     relays,
     { kinds: [1059], '#p': [pubkey] },
     {
       onauth: signRelayAuthTemplate,
-      onevent: (event) => {
-        const handle = (attempt: number) => {
-          void ingestGiftWrap(pubkey, event)
-            .then((result) => {
-              if (closed) return;
-              if (result.joined && result.joined.visibility === 'open') {
-                subscribeGroup(result.joined);
-              }
-              if (result.joined || result.message || result.changed) {
-                callbacks.onGroupsChanged?.(loadIndexSync(pubkey));
-              }
-              if (result.message) callbacks.onMessage?.(result.message);
-              if (result.pending && attempt < 5 && !loadProcessed(pubkey).has(event.id)) {
-                setTimeout(() => { if (!closed) handle(attempt + 1); }, 800);
-              }
-            })
-            .catch(() => {
-              if (!closed && attempt < 5 && !loadProcessed(pubkey).has(event.id)) {
-                setTimeout(() => { if (!closed) handle(attempt + 1); }, 800);
-              }
-            });
-        };
-        handle(0);
-      },
+      onevent: (event) => handleInbox(event, 0),
     },
   );
   closers.push(inbox);

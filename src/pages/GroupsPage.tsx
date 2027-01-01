@@ -267,6 +267,16 @@ export default function GroupsPage() {
       setError(e instanceof Error ? e.message : 'Invalid pubkey');
       return;
     }
+    if (
+      selected.visibility === 'private'
+      && new Set([
+        ...selected.memberPubKeys.map((member) => member.toLowerCase()),
+        pubkey,
+      ]).size > PRIVATE_MLS_MAX_MEMBERS
+    ) {
+      setError(`Private groups can have at most ${PRIVATE_MLS_MAX_MEMBERS} members including you.`);
+      return;
+    }
     setBusy(true);
     setError('');
     setNotice('');
