@@ -6,7 +6,7 @@
 // Resolution uses a public Polygon RPC endpoint, which sees the queried name.
 
 import { decodeDynamicString, encodeStringArg, encodeUint256, ethCall, functionSelector, namehash } from './evm';
-import { extractIdentityValue } from './identity';
+import { extractIdentityValue, isRecognizedNostrRecord } from './identity';
 import {
   providerMeta,
   type DecentralizedResolveOutcome,
@@ -30,6 +30,7 @@ const UNS_TLDS = new Set([
 ]);
 const TIMEOUT_MS = 9_000;
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const LOCAL_PART = /^[a-z0-9][a-z0-9_-]{0,62}$/i;
 
 export interface ParsedUnstoppableIdentifier {
   name: string;
@@ -52,7 +53,7 @@ export function parseUnstoppableIdentifier(raw: string): ParsedUnstoppableIdenti
     const at = input.lastIndexOf('@');
     const local = input.slice(0, at);
     domain = input.slice(at + 1);
-    if (!local || !/^[a-z0-9._-]+$/i.test(local)) return null;
+    if (!local || !LOCAL_PART.test(local)) return null;
     localPart = local;
   }
   domain = domain.replace(/\.$/, '');
@@ -144,7 +145,9 @@ async function readOnRpc(
           displayName: parsed.displayName,
         };
       }
-      if (!malformed) malformed = `${key} record does not contain a valid Nostr identity`;
+      if (!isRecognizedNostrRecord(value) && !malformed) {
+        malformed = `${key} record does not contain a valid Nostr identity`;
+      }
     }
   }
 
@@ -170,12 +173,14 @@ export async function resolveUnstoppable(
     try {
       return await readOnRpc(rpcUrl, parsed, signal);
     } catch (err) {
+      const code = err && typeof err === 'object' ? (err as { code?: string }).code : undefined;
+      if (code === 'ABORTED') return { status: 'network-error', ...meta, message: 'aborted' };
       if (err instanceof Error && err.name === 'AbortError') {
         sawTimeout = true;
         lastError = err;
         continue;
       }
-      if (err && typeof err === 'object' && (err as { code?: string }).code === 'TIMEOUT') {
+      if (code === 'TIMEOUT') {
         sawTimeout = true;
         lastError = err;
         continue;

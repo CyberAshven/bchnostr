@@ -43,10 +43,12 @@ function mockRpc(handler: (to: string, data: string) => string | null) {
       params: [{ to: string; data: string }, string];
     };
     const result = handler(body.params[0].to, body.params[0].data);
+    const bytes = new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id: 1, result: result ?? '0x' }));
     return {
       ok: true,
       status: 200,
-      json: async () => ({ jsonrpc: '2.0', id: 1, result: result ?? '0x' }),
+      headers: { get: () => null },
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     } as unknown as Response;
   });
 }
@@ -145,15 +147,47 @@ describe('ENS resolver over JSON-RPC', () => {
     expect(out).toMatchObject({ status: 'success', provider: 'ens', pubkey: PUBKEY });
   });
 
-  it('resolves named entries through a subname or names map', async () => {
-    const rootNode = namehash('example.eth');
+  it('resolves named entries through a subname text record or addr record', async () => {
     const subNode = namehash('alice.example.eth');
     vi.stubGlobal('fetch', mockRpc((to, data) => {
       if (to === ENS_REGISTRY && data === encodeResolverCall(subNode)) return resolverWord();
-      if (to === RESOLVER && data === encodeTextCall(subNode, 'nostr')) {
+      if (to === RESOLVER && data === encodeTextCall(subNode, 'nostr')) return abiString(NPUB);
+      return null;
+    }));
+    const out = await resolveEns('alice@example.eth');
+    expect(out).toMatchObject({
+      status: 'success',
+      pubkey: PUBKEY,
+      relays: [],
+      name: 'alice@example.eth',
+      localPart: 'alice',
+    });
+
+    vi.stubGlobal('fetch', mockRpc((to, data) => {
+      if (to === ENS_REGISTRY && data === encodeResolverCall(subNode)) return resolverWord();
+      if (to === RESOLVER && data === encodeTextCall(subNode, 'nostr')) return abiString('');
+      if (to === RESOLVER && data === encodeTextCall(subNode, 'social.nostr.pubkey')) return abiString('');
+      if (to === RESOLVER && data === encodeMultiCoinAddrCall(subNode, NOSTR_COIN_TYPE)) {
+        return abiBytes(hexToBytes(PUBKEY));
+      }
+      return null;
+    }));
+    await expect(resolveEns('alice@example.eth')).resolves.toMatchObject({
+      status: 'success',
+      pubkey: PUBKEY,
+      name: 'alice@example.eth',
+    });
+  });
+
+  it('falls back to a root names map when the subname has no resolver', async () => {
+    const subNode = namehash('alice.example.eth');
+    const rootNode = namehash('example.eth');
+    vi.stubGlobal('fetch', mockRpc((to, data) => {
+      if (to === ENS_REGISTRY && data === encodeResolverCall(subNode)) return null;
+      if (to === ENS_REGISTRY && data === encodeResolverCall(rootNode)) return resolverWord();
+      if (to === RESOLVER && data === encodeTextCall(rootNode, 'nostr')) {
         return abiString(JSON.stringify({ names: { alice: PUBKEY }, relays: { [PUBKEY]: ['wss://relay.example'] } }));
       }
-      if (to === ENS_REGISTRY && data === encodeResolverCall(rootNode)) return null;
       return null;
     }));
     const out = await resolveEns('alice@example.eth');
@@ -163,6 +197,52 @@ describe('ENS resolver over JSON-RPC', () => {
       relays: ['wss://relay.example'],
       name: 'alice@example.eth',
     });
+  });
+
+  it('treats a valid root single identity as no-nostr-field for a named local part', async () => {
+    const subNode = namehash('alice.example.eth');
+    const rootNode = namehash('example.eth');
+    vi.stubGlobal('fetch', mockRpc((to, data) => {
+      if (to === ENS_REGISTRY && data === encodeResolverCall(subNode)) return null;
+      if (to === ENS_REGISTRY && data === encodeResolverCall(rootNode)) return resolverWord();
+      if (to === RESOLVER && data === encodeTextCall(rootNode, 'nostr')) return abiString(NPUB);
+      return null;
+    }));
+    await expect(resolveEns('alice@example.eth')).resolves.toMatchObject({
+      status: 'no-nostr-field',
+      name: 'alice@example.eth',
+    });
+  });
+
+  it('treats a reverting resolver call as a missing record, not an RPC outage', async () => {
+    const node = namehash('revert.eth');
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        method: string;
+        params: [{ to: string; data: string }, string];
+      };
+      const payload = body.params[0].to === ENS_REGISTRY && body.params[0].data === encodeResolverCall(node)
+        ? { jsonrpc: '2.0', id: 1, result: resolverWord() }
+        : { jsonrpc: '2.0', id: 1, error: { code: 3, message: 'execution reverted' } };
+      const bytes = new TextEncoder().encode(JSON.stringify(payload));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      } as unknown as Response;
+    }));
+    await expect(resolveEns('revert.eth')).resolves.toMatchObject({
+      status: 'no-nostr-field',
+      provider: 'ens',
+    });
+  });
+
+  it('rejects invalid local parts and oversized labels before RPC', () => {
+    expect(parseEnsIdentifier('a..b@example.eth')).toBeNull();
+    expect(parseEnsIdentifier('.@example.eth')).toBeNull();
+    expect(parseEnsIdentifier(`${'a'.repeat(64)}@example.eth`)).toBeNull();
+    expect(parseEnsIdentifier(`${'a'.repeat(64)}.eth`)).toBeNull();
   });
 
   it('reports not found, missing field and malformed records', async () => {

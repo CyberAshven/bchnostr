@@ -43,6 +43,8 @@ describe('unified decentralized name detection', () => {
       ['bitcoin cash', null],
       ['alice@example.com', null],
       ['example.com', null],
+      ['.bit', null],
+      ['alice@.bit', null],
       ['npub1abc', null],
     ];
     for (const [input, provider] of cases) {
@@ -93,10 +95,12 @@ describe('unified decentralized name detection', () => {
       } else if (to === RESOLVER && data === encodeMultiCoinAddrCall(node, NOSTR_COIN_TYPE)) {
         result = '0x';
       }
+      const bytes = new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
       return {
         ok: true,
         status: 200,
-        json: async () => ({ jsonrpc: '2.0', id: 1, result }),
+        headers: { get: () => null },
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
       } as unknown as Response;
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -111,5 +115,31 @@ describe('unified decentralized name detection', () => {
     const second = await resolveDecentralizedName('cached.eth');
     expect(second).toEqual(first);
     expect(fetchMock.mock.calls.length).toBe(calls);
+  });
+  it('aborts an in-flight lookup and stops provider retries', async () => {
+    let calls = 0;
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      calls += 1;
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener('abort', () => {
+          const error = new Error('aborted');
+          error.name = 'AbortError';
+          reject(error);
+        }, { once: true });
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const pending = resolveDecentralizedName('abort.eth', controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({
+      status: 'network-error',
+      provider: 'ens',
+      message: 'aborted',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toBe(1);
   });
 });

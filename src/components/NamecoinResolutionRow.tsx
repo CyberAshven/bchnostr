@@ -118,7 +118,8 @@ function Body({
 }
 
 function errorMessage(r: DecentralizedResolveOutcome): string {
-  if (r.status === 'not-a-decentralized-name' || r.status === 'success') return '';
+  if (r.status === 'not-a-decentralized-name') return 'Name lookup failed';
+  if (r.status === 'success') return '';
   const label = r.providerLabel;
   switch (r.status) {
     case 'name-not-found': return `No ${label} record for ${r.name}`;

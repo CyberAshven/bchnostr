@@ -97,7 +97,6 @@ function extractFromObject(
     return { pubkey: directPubkey, relays };
   }
 
-  if (typeof inner === 'string') return null;
   const names = isRecord(inner.names) ? inner.names : null;
   if (names) {
     const raw = names[localPart];
@@ -144,6 +143,40 @@ export function extractIdentityValue(value: unknown, localPart = '_'): Extracted
   }
   if (!isRecord(value)) return null;
   return extractFromObject(value, localPart);
+}
+
+/**
+ * True when a record value is a well-formed Nostr identity document (single
+ * identity or a names map) even if it does not contain an entry for the
+ * requested local part. Used to distinguish "no entry for this name" from a
+ * genuinely malformed record.
+ */
+export function isRecognizedNostrRecord(value: unknown): boolean {
+  const checkObject = (obj: Record<string, unknown>): boolean => {
+    const inner = obj.nostr !== undefined ? obj.nostr : obj;
+    if (typeof inner === 'string') return decodeIdentityString(inner) !== null;
+    if (!isRecord(inner)) return false;
+    if (normalizePubkey(inner.pubkey)) return true;
+    if (isRecord(inner.names)) {
+      return Object.values(inner.names).some((entry) => normalizePubkey(entry) !== null);
+    }
+    if (obj.nostr === undefined && isRecord(obj.names)) {
+      return Object.values(obj.names).some((entry) => normalizePubkey(entry) !== null);
+    }
+    return false;
+  };
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    if (decodeIdentityString(trimmed)) return true;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return isRecord(parsed) ? checkObject(parsed) : false;
+    } catch {
+      return false;
+    }
+  }
+  return isRecord(value) ? checkObject(value) : false;
 }
 
 /** Parse a relay list or NIP-19 identity for relay hints, used by tests/UI. */

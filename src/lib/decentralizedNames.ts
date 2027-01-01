@@ -9,7 +9,7 @@
 
 import {
   describeNamecoinIdentifier,
-  looksLikeNamecoinIdentifier,
+  parseNamecoinIdentifier,
   resolveNamecoin,
   type NamecoinResolveOutcome,
 } from './namecoin';
@@ -65,7 +65,7 @@ export {
 } from './decentralized/handshake';
 
 export function detectDecentralizedProvider(input: string): DecentralizedProvider | null {
-  if (looksLikeNamecoinIdentifier(input)) return 'namecoin';
+  if (parseNamecoinIdentifier(input) !== null) return 'namecoin';
   if (looksLikeEnsIdentifier(input)) return 'ens';
   if (looksLikeUnstoppableIdentifier(input)) return 'unstoppable';
   if (looksLikeHandshakeIdentifier(input)) return 'handshake';
@@ -142,8 +142,15 @@ async function resolveProvider(
 }
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 200;
+const OVERALL_TIMEOUT_MS = 20_000;
 const cache = new Map<string, { at: number; result: DecentralizedResolveOutcome }>();
-const inflight = new Map<string, Promise<DecentralizedResolveOutcome>>();
+interface InflightEntry {
+  promise: Promise<DecentralizedResolveOutcome>;
+  controller: AbortController;
+  waiters: number;
+}
+const inflight = new Map<string, InflightEntry>();
 
 function normalizeKey(identifier: string): string {
   return identifier.trim().toLowerCase().replace(/^nostr:/, '');
@@ -154,7 +161,57 @@ function shouldCache(result: DecentralizedResolveOutcome): boolean {
   if (result.status === 'servers-unreachable') return false;
   if (result.status === 'network-error') return false;
   if (result.status === 'not-a-decentralized-name') return false;
+  if (result.status === 'malformed-record') return false;
   return true;
+}
+
+function cacheSet(key: string, result: DecentralizedResolveOutcome): void {
+  const now = Date.now();
+  for (const [existingKey, entry] of cache) {
+    if (now - entry.at >= CACHE_TTL_MS) cache.delete(existingKey);
+  }
+  cache.set(key, { at: now, result });
+  while (cache.size > MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function runWork(
+  provider: DecentralizedProvider,
+  identifier: string,
+  key: string,
+  controller: AbortController,
+): Promise<DecentralizedResolveOutcome> {
+  return (async () => {
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, OVERALL_TIMEOUT_MS);
+    try {
+      let result = await resolveProvider(provider, identifier, controller.signal);
+      if (
+        timedOut
+        && result.status === 'network-error'
+        && result.message === 'aborted'
+      ) {
+        result = { status: 'timeout', ...providerMeta(provider) };
+      }
+      if (shouldCache(result)) cacheSet(key, result);
+      return result;
+    } catch (err) {
+      return {
+        status: 'network-error' as const,
+        ...providerMeta(provider),
+        message: err instanceof Error ? err.message : 'lookup failed',
+      };
+    } finally {
+      clearTimeout(timer);
+      inflight.delete(key);
+    }
+  })();
 }
 
 export async function resolveDecentralizedName(
@@ -172,35 +229,44 @@ export async function resolveDecentralizedName(
   const cached = cache.get(key);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
 
-  let work = inflight.get(key);
-  if (!work) {
-    work = (async () => {
-      try {
-        const result = await resolveProvider(provider, identifier);
-        if (shouldCache(result)) cache.set(key, { at: Date.now(), result });
-        return result;
-      } catch (err) {
-        return {
-          status: 'network-error' as const,
-          ...providerMeta(provider),
-          message: err instanceof Error ? err.message : 'lookup failed',
-        };
-      } finally {
-        inflight.delete(key);
-      }
-    })();
-    inflight.set(key, work);
-  }
-
-  if (!signal) return work;
-  return new Promise((resolve) => {
-    const onAbort = () => {
-      resolve({ status: 'network-error', ...providerMeta(provider), message: 'aborted' });
+  let entry = inflight.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const next: InflightEntry = {
+      controller,
+      waiters: 0,
+      promise: Promise.resolve({ status: 'not-a-decentralized-name', identifier }),
     };
-    signal.addEventListener('abort', onAbort, { once: true });
-    void work!.then((result) => {
-      signal.removeEventListener('abort', onAbort);
+    next.promise = runWork(provider, identifier, key, controller);
+    entry = next;
+    inflight.set(key, next);
+  }
+  entry.waiters += 1;
+  const activeEntry = entry;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const release = () => {
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+    };
+    const finish = (result: DecentralizedResolveOutcome) => {
+      if (settled) return;
+      settled = true;
+      release();
+      signal?.removeEventListener('abort', onAbort);
       resolve(result);
-    });
+    };
+    const onAbort = () => {
+      if (activeEntry.waiters <= 1) activeEntry.controller.abort();
+      finish({ status: 'network-error', ...providerMeta(provider), message: 'aborted' });
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    void activeEntry.promise.then((result) => finish(result));
   });
 }

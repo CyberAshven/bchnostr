@@ -15,7 +15,7 @@ import { extractIdentityValue } from './identity';
 import {
   codedError,
   errorCode,
-  fetchWithTimeout,
+  fetchLimited,
   providerMeta,
   type DecentralizedResolveOutcome,
 } from './types';
@@ -30,10 +30,18 @@ const DNS_CLASS_IN = 1;
 const TIMEOUT_MS = 9_000;
 const HEX64 = /^[0-9a-f]{64}$/i;
 const LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/i;
+const LOCAL_PART = /^[a-z0-9_][a-z0-9_-]{0,62}$/i;
+const MAX_DNS_NAME_BYTES = 255;
+const MAX_DNS_RESPONSE_BYTES = 64 * 1024;
+const MAX_DNS_ANSWERS = 32;
+const MAX_DNS_TXT_CHARS = 8 * 1024;
+const MAX_RELAYS = 16;
 
 export interface ParsedHandshakeIdentifier {
-  /** DNS name to query, e.g. alice or alice.exist */
+  /** DNS name for a subdomain identity, e.g. carol.exist; same as apexName for root */
   hnsName: string;
+  /** Apex Handshake name, e.g. exist for carol@exist */
+  apexName: string;
   localPart: string;
   displayName: string;
 }
@@ -67,7 +75,7 @@ export function parseHandshakeIdentifier(raw: string): ParsedHandshakeIdentifier
     const at = input.lastIndexOf('@');
     localPart = input.slice(0, at);
     domain = input.slice(at + 1);
-    if (!localPart || !/^[a-z0-9_-]+$/i.test(localPart)) return null;
+    if (!localPart || (localPart !== '_' && !LOCAL_PART.test(localPart))) return null;
   }
   if (domain.endsWith('.hns')) {
     domain = domain.slice(0, -4);
@@ -76,16 +84,20 @@ export function parseHandshakeIdentifier(raw: string): ParsedHandshakeIdentifier
   if (!domain) return null;
   const labels = domain.split('.');
   if (!labels.every((label) => LABEL.test(label))) return null;
+  if (domain.length > MAX_DNS_NAME_BYTES - 2) return null;
 
   if (!explicit) return null;
+  const apexName = domain;
   const hnsName = localPart !== '_' && localPart !== ''
     ? `${localPart}.${domain}`
     : domain;
+  if (hnsName.length > MAX_DNS_NAME_BYTES - 2) return null;
   const displayName = localPart !== '_' && localPart !== ''
     ? `${localPart}@${domain}`
     : domain;
   return {
     hnsName,
+    apexName,
     localPart: localPart === '_' ? '_' : localPart,
     displayName,
   };
@@ -101,7 +113,11 @@ export function describeHandshakeIdentifier(input: string): string {
 
 export function buildDnsTxtQuery(name: string): Uint8Array {
   const labels = name.trim().toLowerCase().replace(/\.$/, '').split('.');
-  if (!labels.length || labels.some((label) => !label || label.length > 63)) {
+  if (
+    !labels.length
+    || labels.some((label) => !LABEL.test(label) || label.length > 63)
+    || labels.reduce((n, label) => n + 1 + label.length, 0) + 1 > MAX_DNS_NAME_BYTES
+  ) {
     throw new Error('invalid DNS name');
   }
   const encodedLabels = labels.map((label) => new TextEncoder().encode(label));
@@ -173,9 +189,11 @@ export interface DnsTxtResponse {
 
 export function parseDnsTxtResponse(data: Uint8Array, expectedName?: string): DnsTxtResponse {
   if (data.length < 12) throw new Error('DNS response truncated');
+  if (data.length > MAX_DNS_RESPONSE_BYTES) throw new Error('DNS response too large');
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const qdcount = view.getUint16(4);
   const ancount = view.getUint16(6);
+  if (qdcount > 4 || ancount > MAX_DNS_ANSWERS) throw new Error('DNS response has too many records');
   const flags = view.getUint16(2);
   const rcode = flags & 0x0f;
   let offset = 12;
@@ -194,6 +212,7 @@ export function parseDnsTxtResponse(data: Uint8Array, expectedName?: string): Dn
     }
   }
   const txt: string[] = [];
+  let totalChars = 0;
   for (let i = 0; i < ancount; i += 1) {
     const rr = readDnsName(data, offset);
     offset = rr.next;
@@ -207,11 +226,18 @@ export function parseDnsTxtResponse(data: Uint8Array, expectedName?: string): Dn
     if (type === DNS_TYPE_TXT && klass === DNS_CLASS_IN) {
       const chunks: string[] = [];
       let p = offset;
+      let recordChars = 0;
       while (p < rdataEnd) {
         const len = data[p]!;
         p += 1;
         if (p + len > rdataEnd) throw new Error('DNS TXT chunk truncated');
-        chunks.push(new TextDecoder().decode(data.slice(p, p + len)));
+        const chunk = new TextDecoder().decode(data.slice(p, p + len));
+        recordChars += chunk.length;
+        totalChars += chunk.length;
+        if (recordChars > MAX_DNS_TXT_CHARS || totalChars > MAX_DNS_TXT_CHARS) {
+          throw new Error('DNS TXT record too large');
+        }
+        chunks.push(chunk);
         p += len;
       }
       txt.push(chunks.join(''));
@@ -268,7 +294,7 @@ export function parseWildrootNostrRecord(txtStrings: string[]): HandshakeNostrRe
     relays
       .filter((r) => /^wss?:\/\//i.test(r))
       .map((r) => r.replace(/\/+$/, '')),
-  )];
+  )].slice(0, MAX_RELAYS);
   return { pubkey, relays: cleanRelays, epoch };
 }
 
@@ -285,6 +311,7 @@ export function parseRootTxtNostrRecord(
   let bareRoot: { pubkey: string; relays: string[] } | null = null;
 
   const getEntry = (suffix: string) => {
+    if (entries.size >= 64 && !entries.has(suffix)) return {};
     let entry = entries.get(suffix);
     if (!entry) {
       entry = {};
@@ -352,32 +379,21 @@ async function queryTxtOnServer(
 ): Promise<DohResult> {
   const wire = buildDnsTxtQuery(name);
   const url = `${endpoint}?dns=${toBase64Url(wire)}`;
-  let response: Response;
-  try {
-    response = await fetchWithTimeout(
-      url,
-      { method: 'GET', headers: { accept: 'application/dns-message' } },
-      TIMEOUT_MS,
-      signal,
-    );
-  } catch (err) {
-    const nameErr = err instanceof Error ? err.name : '';
-    if (nameErr === 'AbortError') throw codedError('TIMEOUT', 'DoH timeout');
-    throw codedError('NETWORK', err instanceof Error ? err.message : 'DoH fetch failed');
-  }
+  const response = await fetchLimited(
+    url,
+    { method: 'GET', headers: { accept: 'application/dns-message' } },
+    TIMEOUT_MS,
+    MAX_DNS_RESPONSE_BYTES,
+    signal,
+  );
   if (!response.ok) {
     throw codedError('NETWORK', `DoH HTTP ${response.status}`);
   }
-  let bytes: Uint8Array;
-  try {
-    bytes = new Uint8Array(await response.arrayBuffer());
-  } catch {
-    throw codedError('NETWORK', 'DoH body read failed');
-  }
   let parsed: DnsTxtResponse;
   try {
-    parsed = parseDnsTxtResponse(bytes, name);
+    parsed = parseDnsTxtResponse(response.bytes, name);
   } catch (err) {
+    if (errorCode(err) === 'TOO_LARGE') throw err;
     throw codedError('NETWORK', err instanceof Error ? err.message : 'invalid DNS response');
   }
   if (parsed.rcode === 3) return { rcode: 3, txt: [] };
@@ -397,7 +413,9 @@ async function queryTxtWithFallback(
     try {
       return await queryTxtOnServer(name, endpoint, signal);
     } catch (err) {
-      if (errorCode(err) === 'TIMEOUT') sawTimeout = true;
+      const code = errorCode(err);
+      if (code === 'ABORTED') throw err;
+      if (code === 'TIMEOUT') sawTimeout = true;
       lastError = err;
     }
   }
@@ -413,22 +431,55 @@ async function resolveOnNetwork(
   signal?: AbortSignal,
 ): Promise<DecentralizedResolveOutcome> {
   const meta = providerMeta('handshake');
-  const nostrName = `_nostr.${parsed.hnsName}`;
-  const nostrAnswer = await queryTxtWithFallback(nostrName, signal);
-  let malformed: string | null = null;
+  const candidates: Array<{ lookupName: string; localPart: string; allowWildroot: boolean }> = [];
+  if (parsed.localPart !== '_' && parsed.hnsName !== parsed.apexName) {
+    // Wildroot subname records live at _nostr.<local>.<domain>.
+    candidates.push({ lookupName: parsed.hnsName, localPart: '_', allowWildroot: true });
+    // Nostr.Name apex records keep named entries at the apex TXT record.
+    candidates.push({ lookupName: parsed.apexName, localPart: parsed.localPart, allowWildroot: false });
+  } else {
+    candidates.push({ lookupName: parsed.apexName, localPart: parsed.localPart, allowWildroot: true });
+  }
 
-  if (nostrAnswer.txt.length > 0) {
-    const wildrootText = nostrAnswer.txt.join(' ');
-    if (!/^ENS\d+/i.test(wildrootText.trim())) {
-      const record = parseWildrootNostrRecord(nostrAnswer.txt);
-      if (typeof record === 'string') {
-        malformed = record;
-      } else {
+  let malformed: string | null = null;
+  let sawExistingName = false;
+
+  for (const candidate of candidates) {
+    if (candidate.allowWildroot) {
+      const nostrName = `_nostr.${candidate.lookupName}`;
+      const nostrAnswer = await queryTxtWithFallback(nostrName, signal);
+      if (nostrAnswer.rcode === 0) sawExistingName = true;
+      if (nostrAnswer.txt.length > 0) {
+        const wildrootText = nostrAnswer.txt.join(' ');
+        if (!/^ENS\d+/i.test(wildrootText.trim())) {
+          const record = parseWildrootNostrRecord(nostrAnswer.txt);
+          if (typeof record === 'string') {
+            if (!malformed) malformed = record;
+          } else {
+            return {
+              status: 'success',
+              ...meta,
+              pubkey: record.pubkey,
+              relays: record.relays,
+              name: parsed.displayName,
+              localPart: parsed.localPart,
+              displayName: parsed.displayName,
+            };
+          }
+        }
+      }
+    }
+
+    const rootAnswer = await queryTxtWithFallback(candidate.lookupName, signal);
+    if (rootAnswer.rcode === 0) sawExistingName = true;
+    if (rootAnswer.txt.length > 0) {
+      const identity = parseRootTxtNostrRecord(rootAnswer.txt, candidate.localPart);
+      if (identity) {
         return {
           status: 'success',
           ...meta,
-          pubkey: record.pubkey,
-          relays: record.relays,
+          pubkey: identity.pubkey,
+          relays: identity.relays,
           name: parsed.displayName,
           localPart: parsed.localPart,
           displayName: parsed.displayName,
@@ -437,23 +488,7 @@ async function resolveOnNetwork(
     }
   }
 
-  const rootAnswer = await queryTxtWithFallback(parsed.hnsName, signal);
-  if (rootAnswer.txt.length > 0) {
-    const identity = parseRootTxtNostrRecord(rootAnswer.txt, parsed.localPart);
-    if (identity) {
-      return {
-        status: 'success',
-        ...meta,
-        pubkey: identity.pubkey,
-        relays: identity.relays,
-        name: parsed.displayName,
-        localPart: parsed.localPart,
-        displayName: parsed.displayName,
-      };
-    }
-  }
-
-  if (nostrAnswer.rcode === 3 && rootAnswer.rcode === 3) {
+  if (!sawExistingName) {
     return { status: 'name-not-found', ...meta, name: parsed.displayName };
   }
   if (malformed) {
@@ -473,6 +508,7 @@ export async function resolveHandshake(
     return await resolveOnNetwork(parsed, signal);
   } catch (err) {
     const code = errorCode(err);
+    if (code === 'ABORTED') return { status: 'network-error', ...meta, message: 'aborted' };
     if (code === 'TIMEOUT') return { status: 'timeout', ...meta };
     if (code === 'SERVERS_UNREACHABLE') {
       return {

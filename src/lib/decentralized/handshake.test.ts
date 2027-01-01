@@ -56,6 +56,7 @@ function mockDoh(handler: (name: string) => Uint8Array) {
     return {
       ok: true,
       status: 200,
+      headers: { get: () => null },
       arrayBuffer: async () => response.buffer.slice(response.byteOffset, response.byteOffset + response.byteLength),
     } as unknown as Response;
   });
@@ -69,6 +70,7 @@ describe('Handshake identifier and DNS helpers', () => {
   it('accepts only explicit Handshake forms', () => {
     expect(parseHandshakeIdentifier('alice/')).toEqual({
       hnsName: 'alice',
+      apexName: 'alice',
       localPart: '_',
       displayName: 'alice',
     });
@@ -76,6 +78,7 @@ describe('Handshake identifier and DNS helpers', () => {
     expect(parseHandshakeIdentifier('alice.hns')).toMatchObject({ hnsName: 'alice' });
     expect(parseHandshakeIdentifier('alice@alice.hns')).toEqual({
       hnsName: 'alice.alice',
+      apexName: 'alice',
       localPart: 'alice',
       displayName: 'alice@alice',
     });
@@ -84,6 +87,9 @@ describe('Handshake identifier and DNS helpers', () => {
     expect(parseHandshakeIdentifier('alice')).toBeNull();
     expect(parseHandshakeIdentifier('alice@example.com')).toBeNull();
     expect(parseHandshakeIdentifier('example.eth')).toBeNull();
+    expect(parseHandshakeIdentifier('a..b@alice.hns')).toBeNull();
+    expect(parseHandshakeIdentifier(`${'a'.repeat(64)}@alice.hns`)).toBeNull();
+    expect(parseHandshakeIdentifier(`${'a'.repeat(64)}/`)).toBeNull();
     expect(looksLikeHandshakeIdentifier('alice/')).toBe(true);
     expect(looksLikeHandshakeIdentifier('alice')).toBe(false);
     expect(describeHandshakeIdentifier('alice/')).toBe('Handshake name');
@@ -113,6 +119,11 @@ describe('Handshake identifier and DNS helpers', () => {
       .toEqual({ rcode: 3, txt: [] });
     expect(() => parseDnsTxtResponse(response, 'other.name')).toThrow(/does not match/);
     expect(() => parseDnsTxtResponse(Uint8Array.from([1, 2]))).toThrow();
+    expect(() => buildDnsTxtQuery(`${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}`)).toThrow();
+    expect(() => buildDnsTxtQuery('bad label/name')).toThrow();
+    expect(buildDnsTxtQuery(`${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`)).toBeDefined();
+    expect(() => buildDnsTxtQuery(`${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}.x`)).toThrow();
+    expect(() => parseDnsTxtResponse(new Uint8Array(70 * 1024))).toThrow(/too large/);
   });
 
   it('parses wildroot _nostr records across TXT strings', () => {
@@ -173,16 +184,18 @@ describe('Handshake resolver over Handshake DoH', () => {
     expect(out).toMatchObject({ status: 'success', pubkey: PUBKEY, relays: [] });
   });
 
-  it('resolves a named root TXT entry', async () => {
+  it('resolves a named root TXT entry at the Handshake apex', async () => {
+    const asked: string[] = [];
     vi.stubGlobal('fetch', mockDoh((name) => {
-      if (name === '_nostr.carol.exist') return dnsResponse(name, [], 3);
-      if (name === 'carol.exist') {
-        return dnsResponse(name, [`nostr1:${NPUB}`, 'nostrname1:carol']);
-      }
+      asked.push(name);
+      if (name === 'exist') return dnsResponse(name, [`nostr1:${NPUB}`, 'nostrname1:carol']);
       return dnsResponse(name, [], 3);
     }));
     const out = await resolveHandshake('carol@exist.hns');
     expect(out).toMatchObject({ status: 'success', pubkey: PUBKEY, localPart: 'carol' });
+    expect(asked).toContain('_nostr.carol.exist');
+    expect(asked).toContain('exist');
+    expect(asked).not.toContain('_nostr.exist');
   });
 
   it('reports not found, no field, malformed records and unreachable DoH', async () => {

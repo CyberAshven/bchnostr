@@ -12,7 +12,7 @@
 
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { decodeDynamicBytes, decodeDynamicString, decodeAddressWord, encodeMultiCoinAddrCall, encodeResolverCall, encodeTextCall, ethCall, namehash } from './evm';
-import { extractIdentityValue } from './identity';
+import { extractIdentityValue, isRecognizedNostrRecord } from './identity';
 import {
   codedError,
   errorCode,
@@ -31,6 +31,7 @@ export const NOSTR_COIN_TYPE = 1237;
 const TIMEOUT_MS = 9_000;
 const ENS_TLDS = new Set(['eth']);
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const LOCAL_PART = /^[a-z0-9][a-z0-9_-]{0,62}$/i;
 
 export interface ParsedEnsIdentifier {
   /** Root ENS name, e.g. example.eth */
@@ -58,7 +59,7 @@ export function parseEnsIdentifier(raw: string): ParsedEnsIdentifier | null {
     const at = input.lastIndexOf('@');
     const local = input.slice(0, at);
     domain = input.slice(at + 1);
-    if (!local || !/^[a-z0-9._-]+$/i.test(local)) return null;
+    if (!local || !LOCAL_PART.test(local)) return null;
     localPart = local;
   }
   domain = domain.replace(/\.$/, '');
@@ -67,6 +68,7 @@ export function parseEnsIdentifier(raw: string): ParsedEnsIdentifier | null {
   const tld = labels[labels.length - 1] ?? '';
   if (!ENS_TLDS.has(tld)) return null;
   if (!labels.every((label) => LABEL.test(label))) return null;
+  if (localPart !== '_' && `${localPart}.${domain}`.length > 255) return null;
 
   const displayName = localPart !== '_' ? `${localPart}@${domain}` : domain;
   return {
@@ -114,6 +116,7 @@ async function resolveNameOnRpc(
     const resolverAddress = toAddress(resolver);
 
     // 1) text record "nostr" (and the "social.nostr.pubkey" key used by some ENS wildcard resolvers)
+    const queryLocalPart = name === parsed.subname ? '_' : parsed.localPart;
     for (const key of ['nostr', 'social.nostr.pubkey']) {
       const textResult = await ethCall(rpcUrl, resolverAddress, encodeTextCall(node, key), TIMEOUT_MS, signal);
       if (!textResult) continue;
@@ -123,7 +126,7 @@ async function resolveNameOnRpc(
         continue;
       }
       if (!text.trim()) continue;
-      const identity = extractIdentityValue(text, parsed.localPart);
+      const identity = extractIdentityValue(text, queryLocalPart);
       if (identity) {
         return {
           status: 'success',
@@ -135,11 +138,13 @@ async function resolveNameOnRpc(
           displayName: parsed.displayName,
         };
       }
-      if (!malformed) malformed = `${key} record does not contain a valid Nostr identity`;
+      if (!isRecognizedNostrRecord(text) && !malformed) {
+        malformed = `${key} record does not contain a valid Nostr identity`;
+      }
     }
 
     // 2) ENSIP-9 multichain addr for coinType 1237 (Nostr).
-    if (parsed.localPart === '_') {
+    if (queryLocalPart === '_') {
       const addrResult = await ethCall(
         rpcUrl,
         resolverAddress,
@@ -191,6 +196,7 @@ export async function resolveEns(
       return await resolveNameOnRpc(parsed, rpcUrl, signal);
     } catch (err) {
       const code = errorCode(err);
+      if (code === 'ABORTED') return { status: 'network-error', ...meta, message: 'aborted' };
       if (code === 'TIMEOUT' || (err instanceof Error && err.name === 'AbortError')) {
         sawTimeout = true;
         lastError = err;

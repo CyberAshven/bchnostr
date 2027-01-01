@@ -39,10 +39,12 @@ function mockRpc(handler: (data: string) => string | null) {
     expect(body.method).toBe('eth_call');
     expect(body.params[0].to).toBe(UNS_PROXY_READER_POLYGON);
     const result = handler(body.params[0].data);
+    const bytes = new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id: 1, result: result ?? '0x' }));
     return {
       ok: true,
       status: 200,
-      json: async () => ({ jsonrpc: '2.0', id: 1, result: result ?? '0x' }),
+      headers: { get: () => null },
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     } as unknown as Response;
   });
 }
@@ -70,6 +72,9 @@ describe('Unstoppable Domains identifier and call helpers', () => {
     }
     expect(parseUnstoppableIdentifier('example.eth')).toBeNull();
     expect(parseUnstoppableIdentifier('example.com')).toBeNull();
+    expect(parseUnstoppableIdentifier('a..b@example.crypto')).toBeNull();
+    expect(parseUnstoppableIdentifier('.@example.crypto')).toBeNull();
+    expect(parseUnstoppableIdentifier(`${'a'.repeat(64)}@example.crypto`)).toBeNull();
     expect(describeUnstoppableIdentifier('example.crypto')).toBe('Unstoppable Domains name');
     expect(describeUnstoppableIdentifier('alice@example.crypto')).toBe('Unstoppable Domains NIP-05');
   });
@@ -132,6 +137,39 @@ describe('Unstoppable Domains resolver over Polygon RPC', () => {
     }));
     const out = await resolveUnstoppable('alice@example.crypto');
     expect(out).toMatchObject({ status: 'success', pubkey: PUBKEY, name: 'alice@example.crypto' });
+  });
+
+  it('treats a valid root record as no-nostr-field for a named local part and skips reverts', async () => {
+    const subExists = encodeUnsExistsCall('alice.example.crypto');
+    const rootExists = encodeUnsExistsCall('example.crypto');
+    const rootGet = encodeUnsGetCall('example.crypto', 'nostr');
+    vi.stubGlobal('fetch', mockRpc((data) => {
+      if (data === subExists) return boolWord(false);
+      if (data === rootExists) return boolWord(true);
+      if (data === rootGet) return abiString(NPUB);
+      return abiString('');
+    }));
+    await expect(resolveUnstoppable('alice@example.crypto')).resolves.toMatchObject({
+      status: 'no-nostr-field',
+      name: 'alice@example.crypto',
+    });
+
+    const node = 'revert.crypto';
+    const exists = encodeUnsExistsCall(node);
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { params: [{ data: string }, string] };
+      const payload = body.params[0].data === exists
+        ? { jsonrpc: '2.0', id: 1, result: boolWord(true) }
+        : { jsonrpc: '2.0', id: 1, error: { code: 3, message: 'execution reverted' } };
+      const bytes = new TextEncoder().encode(JSON.stringify(payload));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      } as unknown as Response;
+    }));
+    await expect(resolveUnstoppable(node)).resolves.toMatchObject({ status: 'no-nostr-field' });
   });
 
   it('reports not found, no field, malformed values and unreachable RPC', async () => {

@@ -55,22 +55,87 @@ export function errorCode(err: unknown): string | undefined {
     : undefined;
 }
 
-/** fetch with an overall timeout and optional caller abort signal. */
-export async function fetchWithTimeout(
+export interface LimitedResponse {
+  ok: boolean;
+  status: number;
+  bytes: Uint8Array;
+}
+
+/**
+ * fetch with a deadline covering both headers and the response body, a caller
+ * abort signal and a hard response size cap.
+ */
+export async function fetchLimited(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  maxBytes: number,
   signal?: AbortSignal,
-): Promise<Response> {
+): Promise<LimitedResponse> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   const onAbort = () => controller.abort();
   if (signal) {
     if (signal.aborted) controller.abort();
     else signal.addEventListener('abort', onAbort, { once: true });
   }
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    let response: Response;
+    try {
+      response = await fetch(url, { ...init, signal: controller.signal });
+    } catch (err) {
+      if (timedOut) throw codedError('TIMEOUT', 'request timeout');
+      if (signal?.aborted) throw codedError('ABORTED', 'aborted');
+      if (err instanceof Error && err.name === 'AbortError') throw codedError('TIMEOUT', 'request timeout');
+      throw codedError('NETWORK', err instanceof Error ? err.message : 'fetch failed');
+    }
+    if (!response.ok) {
+      return { ok: false, status: response.status, bytes: new Uint8Array() };
+    }
+    const contentLength = Number(response.headers.get('content-length') || '0');
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      throw codedError('TOO_LARGE', 'response too large');
+    }
+    let bytes: Uint8Array;
+    try {
+      if (response.body) {
+        const reader = response.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          total += value.length;
+          if (total > maxBytes) {
+            try { void reader.cancel(); } catch { /* ignore */ }
+            throw codedError('TOO_LARGE', 'response too large');
+          }
+          chunks.push(value);
+        }
+        bytes = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.length;
+        }
+      } else {
+        const buffer = new Uint8Array(await response.arrayBuffer());
+        if (buffer.length > maxBytes) throw codedError('TOO_LARGE', 'response too large');
+        bytes = buffer;
+      }
+    } catch (err) {
+      if (err && typeof err === 'object' && 'code' in err) throw err;
+      if (timedOut) throw codedError('TIMEOUT', 'request timeout');
+      if (signal?.aborted) throw codedError('ABORTED', 'aborted');
+      if (err instanceof Error && err.name === 'AbortError') throw codedError('TIMEOUT', 'request timeout');
+      throw codedError('NETWORK', err instanceof Error ? err.message : 'response read failed');
+    }
+    return { ok: true, status: response.status, bytes };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);

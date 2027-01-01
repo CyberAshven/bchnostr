@@ -3,7 +3,7 @@
 
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
-import { codedError, fetchWithTimeout } from './types';
+import { codedError, fetchLimited } from './types';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -79,6 +79,8 @@ export function decodeAddressWord(result: string): string | null {
 }
 
 /** Decode an ABI dynamic bytes/string return value. */
+export const MAX_ABI_VALUE_BYTES = 64 * 1024;
+
 export function decodeDynamicBytes(result: string): Uint8Array | null {
   if (!isHexResult(result)) return null;
   const hex = result.slice(2);
@@ -87,7 +89,7 @@ export function decodeDynamicBytes(result: string): Uint8Array | null {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset % 32 !== 0) return null;
   if (hex.length < offset * 2 + 64) return null;
   const length = Number.parseInt(hex.slice(offset * 2, offset * 2 + 64), 16);
-  if (!Number.isSafeInteger(length) || length < 0) return null;
+  if (!Number.isSafeInteger(length) || length < 0 || length > MAX_ABI_VALUE_BYTES) return null;
   const dataStart = (offset + 32) * 2;
   const dataEnd = dataStart + length * 2;
   if (hex.length < dataEnd) return null;
@@ -108,6 +110,8 @@ export function decodeDynamicString(result: string): string | null {
   }
 }
 
+const MAX_RPC_RESPONSE_BYTES = 256 * 1024;
+
 interface JsonRpcResponse {
   result?: unknown;
   error?: { message?: string; code?: number };
@@ -121,39 +125,40 @@ export async function ethCall(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  let response: Response;
-  try {
-    response = await fetchWithTimeout(
-      rpcUrl,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'eth_call',
-          params: [{ to, data }, 'latest'],
-        }),
-      },
-      timeoutMs,
-      signal,
-    );
-  } catch (err) {
-    const name = err instanceof Error ? err.name : '';
-    if (name === 'AbortError') throw codedError('TIMEOUT', 'RPC timeout');
-    throw codedError('NETWORK', err instanceof Error ? err.message : 'RPC fetch failed');
-  }
+  const response = await fetchLimited(
+    rpcUrl,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'eth_call',
+        params: [{ to, data }, 'latest'],
+      }),
+    },
+    timeoutMs,
+    MAX_RPC_RESPONSE_BYTES,
+    signal,
+  );
   if (!response.ok) {
     throw codedError('NETWORK', `RPC HTTP ${response.status}`);
   }
   let body: JsonRpcResponse;
   try {
-    body = (await response.json()) as JsonRpcResponse;
+    body = JSON.parse(new TextDecoder().decode(response.bytes)) as JsonRpcResponse;
   } catch {
     throw codedError('NETWORK', 'RPC returned invalid JSON');
   }
   if (body.error) {
-    throw codedError('RPC', body.error.message || 'RPC error');
+    const message = body.error.message || 'RPC error';
+    if (
+      body.error.code === 3
+      || /revert|invalid opcode|out of gas|call exception/i.test(message)
+    ) {
+      return null;
+    }
+    throw codedError('RPC', message);
   }
   if (typeof body.result !== 'string' || !isHexResult(body.result)) {
     return null;
