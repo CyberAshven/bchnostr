@@ -12,7 +12,6 @@
 // the browser engine OPTN runs in its own renderer.
 
 import {
-  acceptAll,
   appDataUpdateProposalType,
   clientStateDecoder,
   clientStateEncoder,
@@ -48,6 +47,7 @@ import {
   protocolVersions,
   selfRemoveProposalType,
   type AuthenticationService,
+  type IncomingMessageCallback,
   wireformats,
   type ClientState,
   type CiphersuiteImpl,
@@ -64,7 +64,6 @@ import {
   getPublicKey,
   type Event,
   type UnsignedEvent,
-  type VerifiedEvent,
 } from 'nostr-tools';
 import { SimplePool } from 'nostr-tools';
 import { decrypt as nip44Decrypt, getConversationKey } from 'nostr-tools/nip44';
@@ -74,6 +73,7 @@ import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { getReadRelays, getRelays, isRelayAllowed } from '../../hooks/useNostrPublish';
 import { giftWrap, unwrapGift } from '../giftwrap';
+import { signRelayAuthTemplate } from '../relayAuth';
 import { encodeNostrGroupData, decodeNostrGroupData, MARMOT_GROUP_DATA_EXT } from './groupData';
 import {
   APP_DATA_DICTIONARY_EXT,
@@ -228,15 +228,13 @@ let pool: SimplePool | null = null;
 function getPool(): SimplePool {
   if (!pool) {
     pool = new SimplePool();
-    pool.automaticallyAuth = () => async (eventTemplate) => {
-      const signer = getSigner();
-      const pubkey = await signer.getPublicKey();
-      const unsigned = { ...eventTemplate, pubkey } as UnsignedEvent;
-      const id = getEventHash(unsigned);
-      return (await signer.signEvent({ ...unsigned, id })) as unknown as VerifiedEvent;
-    };
+    pool.automaticallyAuth = () => signRelayAuthTemplate;
   }
   return pool;
+}
+
+function queryAuthParams(maxWait = 6000): Parameters<SimplePool['querySync']>[2] {
+  return { maxWait, onauth: signRelayAuthTemplate } as unknown as Parameters<SimplePool['querySync']>[2];
 }
 
 function allowedRelays(extra: string[] = []): string[] {
@@ -251,7 +249,7 @@ async function publishEvents(relays: string[], events: Event[]): Promise<void> {
   const targets = allowedRelays(relays);
   if (targets.length === 0) throw new Error('No allowed relays for MLS');
   const results = await Promise.allSettled(
-    events.flatMap((event) => getPool().publish(targets, event)),
+    events.flatMap((event) => getPool().publish(targets, event, { onauth: signRelayAuthTemplate })),
   );
   const accepted = results.filter((result) => result.status === 'fulfilled').length;
   if (accepted === 0) throw new Error('No relay accepted the MLS event');
@@ -598,7 +596,7 @@ async function fetchPeerKeyPackage(
   const base = allowedRelays(extraRelays);
   if (base.length === 0) return null;
   const list = await getPool()
-    .get(base, { kinds: [KIND_KEY_PACKAGE_RELAYS], authors: [pubkey] }, { maxWait: 5000 })
+    .get(base, { kinds: [KIND_KEY_PACKAGE_RELAYS], authors: [pubkey] }, queryAuthParams(5000))
     .catch(() => null);
   const memberRelays = list ? tagValues(list.tags, 'relay') : [];
   const lookup = allowedRelays([...extraRelays, ...memberRelays]);
@@ -606,7 +604,7 @@ async function fetchPeerKeyPackage(
     .querySync(
       lookup,
       { kinds: [KIND_KEY_PACKAGE, KIND_KEY_PACKAGE_LEGACY], authors: [pubkey] },
-      { maxWait: 6000 },
+      queryAuthParams(6000),
     )
     .catch(() => [] as Event[]);
   events.sort((a, b) => b.created_at - a.created_at);
@@ -694,7 +692,7 @@ export async function decryptKind445Content(
   content: string,
   historicalExporterSecrets: Uint8Array[] = [],
 ): Promise<MlsMessage | null> {
-  let packed: Uint8Array | null = null;
+  let packed: Uint8Array | null;
   try {
     packed = b64ToBytes(content);
   } catch {
@@ -819,14 +817,129 @@ export function authenticatedSender(
   state: ClientState,
   senderLeafIndex: number | undefined,
   claimedFrom?: string,
+  ratchetTree: ClientState['ratchetTree'] = state.ratchetTree,
 ): string | null {
   if (typeof senderLeafIndex !== 'number') return null;
-  const node = state.ratchetTree[senderLeafIndex * 2];
+  const node = ratchetTree[senderLeafIndex * 2];
   if (!node || node.nodeType !== nodeTypes.leaf) return null;
   const pubkey = credentialPubkeyHex(node.leaf.credential);
   if (!pubkey) return null;
   if (claimedFrom && claimedFrom.toLowerCase() !== pubkey) return null;
   return pubkey;
+}
+
+interface ProposalLike {
+  proposalType?: number;
+  add?: { keyPackage: KeyPackage };
+}
+
+function proposalPubkey(proposal: ProposalLike): string | null | undefined {
+  if (proposal.proposalType !== defaultProposalTypes.add || !proposal.add) return undefined;
+  return credentialPubkeyHex(proposal.add.keyPackage.leafNode.credential);
+}
+
+export function createMlsIncomingPolicy(
+  state: ClientState,
+  adminPubKeys: string[],
+  onAdd?: (keyPackage: KeyPackage) => void,
+): IncomingMessageCallback {
+  const existing = new Set(coalescedMemberPubKeys(state));
+  const admins = new Set(adminPubKeys.map((pk) => pk.toLowerCase()));
+  const senderPubkey = (leafIndex: number | undefined) => (
+    leafIndex === undefined ? null : authenticatedSender(state, leafIndex)
+  );
+  return (incoming) => {
+    if (incoming.kind === 'proposal') {
+      const pubkey = proposalPubkey(incoming.proposal.proposal as unknown as ProposalLike);
+      if (typeof pubkey === 'string' && existing.has(pubkey)) return 'reject';
+      if (pubkey === null) return 'reject';
+      return 'accept';
+    }
+    const sender = senderPubkey(incoming.senderLeafIndex);
+    const senderIsAdmin = admins.size === 0 || (sender !== null && admins.has(sender.toLowerCase()));
+    const proposals = incoming.proposals.map((p) => p.proposal as unknown as ProposalLike);
+    const membership = proposals.some(
+      (p) =>
+        p.proposalType === defaultProposalTypes.add ||
+        p.proposalType === defaultProposalTypes.remove ||
+        p.proposalType === defaultProposalTypes.group_context_extensions,
+    );
+    if (membership && !senderIsAdmin) return 'reject';
+    const seen = new Set(existing);
+    for (const proposal of proposals) {
+      if (proposal.proposalType !== defaultProposalTypes.add) continue;
+      const pubkey = proposalPubkey(proposal);
+      if (!pubkey || seen.has(pubkey)) return 'reject';
+      seen.add(pubkey);
+      if (proposal.add) onAdd?.(proposal.add.keyPackage);
+    }
+    return 'accept';
+  };
+}
+
+async function keyPackageSignedBy(pubkey: string, signaturePublicKey: Uint8Array): Promise<boolean> {
+  const normalized = pubkey.toLowerCase();
+  const base = allowedRelays();
+  if (base.length === 0) return false;
+  const list = await getPool()
+    .get(base, { kinds: [KIND_KEY_PACKAGE_RELAYS], authors: [normalized] }, queryAuthParams(4000))
+    .catch(() => null);
+  const memberRelays = list ? tagValues(list.tags, 'relay') : [];
+  const lookup = allowedRelays([...memberRelays]);
+  const events = await getPool()
+    .querySync(
+      lookup,
+      { kinds: [KIND_KEY_PACKAGE, KIND_KEY_PACKAGE_LEGACY], authors: [normalized] },
+      queryAuthParams(6000),
+    )
+    .catch(() => [] as Event[]);
+  for (const event of events) {
+    if (event.pubkey !== normalized) continue;
+    const kp = keyPackageFromEvent(event);
+    if (!kp) continue;
+    if (credentialPubkeyHex(kp.leafNode.credential) !== normalized) continue;
+    if (sameSigKey(kp.leafNode.signaturePublicKey, signaturePublicKey)) return true;
+  }
+  return false;
+}
+
+async function verifyAddedKeyPackages(
+  oldState: ClientState,
+  newState: ClientState,
+  addedKeyPackages: KeyPackage[],
+): Promise<boolean> {
+  const oldPubkeys = new Set(
+    getGroupMembers(oldState)
+      .map((leaf) => credentialPubkeyHex(leaf.credential))
+      .filter((pk): pk is string => typeof pk === 'string'),
+  );
+  const newLeaves = new Map(
+    getGroupMembers(newState).map((leaf) => [bytesToHex(leaf.signaturePublicKey), leaf]),
+  );
+  const expectedKeys = new Set<string>();
+  for (const kp of addedKeyPackages) {
+    const pubkey = credentialPubkeyHex(kp.leafNode.credential);
+    if (!pubkey || oldPubkeys.has(pubkey)) return false;
+    const sigKey = bytesToHex(kp.leafNode.signaturePublicKey);
+    const leaf = newLeaves.get(sigKey);
+    if (!leaf) return false;
+    if (credentialPubkeyHex(leaf.credential) !== pubkey) return false;
+    if (!(await keyPackageSignedBy(pubkey, leaf.signaturePublicKey))) return false;
+    expectedKeys.add(sigKey);
+  }
+  for (const [sigKey, leaf] of newLeaves) {
+    if (expectedKeys.has(sigKey)) continue;
+    const pubkey = credentialPubkeyHex(leaf.credential);
+    if (!pubkey) return false;
+    if (!oldPubkeys.has(pubkey)) return false;
+  }
+  return true;
+}
+
+function messageEpoch(msg: MlsMessage): bigint | null {
+  if (msg.wireformat === wireformats.mls_private_message) return msg.privateMessage.epoch;
+  if (msg.wireformat === wireformats.mls_public_message) return msg.publicMessage.content.epoch;
+  return null;
 }
 
 async function paceAfterCommit(record: MlsGroupRecord | null): Promise<void> {
@@ -1200,21 +1313,38 @@ export async function processMlsGroupEvent(
       return { message: null, changed: false };
     }
     const { impl } = await ensureMlsCrypto();
+    const epoch = messageEpoch(mlsMsg);
+    const addedKeyPackages: KeyPackage[] = [];
     const processed = await processMessage({
       context: mlsContext(impl),
       state,
       message: mlsMsg,
-      callback: acceptAll,
+      callback: createMlsIncomingPolicy(state, record.adminPubKeys, (kp) => addedKeyPackages.push(kp)),
     });
+    if ('actionTaken' in processed && processed.actionTaken === 'reject') {
+      markProcessed(pubkey, event.id);
+      return { message: null, changed: false };
+    }
+    if (!(await verifyAddedKeyPackages(state, processed.newState, addedKeyPackages))) {
+      markProcessed(pubkey, event.id);
+      return { message: null, changed: false };
+    }
     saveState(pubkey, h, processed.newState);
     updateRecordFromState(pubkey, h, processed.newState);
     markProcessed(pubkey, event.id);
     if (processed.kind === 'applicationMessage') {
       const parsed = parseApplicationPayload(processed.message);
+      let senderTree = processed.newState.ratchetTree;
+      if (epoch !== null && epoch < state.groupContext.epoch) {
+        const historical = state.historicalReceiverData.get(epoch);
+        if (!historical) return { message: null, changed: false };
+        senderTree = historical.ratchetTree;
+      }
       const from = authenticatedSender(
         processed.newState,
         processed.senderLeafIndex,
         parsed.from,
+        senderTree,
       );
       if (!from) return { message: null, changed: false };
       return {
@@ -1264,7 +1394,7 @@ export async function refetchMlsInbox(
   const pool = getPool();
   const messages: MlsChatMessage[] = [];
   const giftWraps = await pool
-    .querySync(relays, { kinds: [1059], '#p': [pubkey] }, { maxWait: 6000 })
+    .querySync(relays, { kinds: [1059], '#p': [pubkey] }, queryAuthParams(6000))
     .catch(() => [] as Event[]);
   for (const wrap of giftWraps) {
     try {
@@ -1277,7 +1407,7 @@ export async function refetchMlsInbox(
   const groupIds = groups.map((g) => g.nostrGroupIdHex);
   if (groupIds.length > 0) {
     const groupEvents = await pool
-      .querySync(relays, { kinds: [KIND_GROUP_EVENT], '#h': groupIds }, { maxWait: 6000 })
+      .querySync(relays, { kinds: [KIND_GROUP_EVENT], '#h': groupIds }, queryAuthParams(6000))
       .catch(() => [] as Event[]);
     groupEvents.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
     let pending = groupEvents;
@@ -1316,6 +1446,7 @@ export function subscribeMls(pubkey: string, callbacks: MlsSessionCallbacks): ()
       allowedRelays(group.relays),
       { kinds: [KIND_GROUP_EVENT], '#h': [group.nostrGroupIdHex] },
       {
+        onauth: signRelayAuthTemplate,
         onevent: (event) => {
           const handle = (attempt: number) => {
             void processMlsGroupEvent(pubkey, event)
@@ -1342,6 +1473,7 @@ export function subscribeMls(pubkey: string, callbacks: MlsSessionCallbacks): ()
     relays,
     { kinds: [1059], '#p': [pubkey] },
     {
+      onauth: signRelayAuthTemplate,
       onevent: (event) => {
         const handle = (attempt: number) => {
           void ingestGiftWrap(pubkey, event)

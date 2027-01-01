@@ -231,7 +231,16 @@ export function useNostrPublish() {
           const ws = new WebSocket(url);
           let finished = false;
           let authInFlight: Promise<boolean> | null = null;
+          let authDone = false;
+          let authOk = false;
           let authRequired = false;
+
+          const resendAfterAuth = () => {
+            if (finished || !authRequired || !authDone || !authOk) return;
+            authRequired = false;
+            authOk = false;
+            sendEvent();
+          };
 
           const done = (accepted: boolean, reason?: string) => {
             if (finished) return;
@@ -266,13 +275,14 @@ export function useNostrPublish() {
               // NIP-42: answer a challenge, then resend an auth-required EVENT once.
               if (Array.isArray(msg) && msg[0] === 'AUTH' && typeof msg[1] === 'string') {
                 const challenge = msg[1];
+                authDone = false;
+                authOk = false;
                 authInFlight = (authInFlight ?? Promise.resolve(false))
                   .then(() => answerRelayAuth(ws, url, challenge))
                   .then((ok) => {
-                    if (ok && !finished && authRequired) {
-                      authRequired = false;
-                      sendEvent();
-                    }
+                    authDone = true;
+                    authOk = ok;
+                    resendAfterAuth();
                     return ok;
                   });
                 return;
@@ -290,10 +300,7 @@ export function useNostrPublish() {
                 console.warn('[NOSTR] REJECTED by relay:', url, reason);
                 if (/auth-required|restricted/i.test(reason)) {
                   authRequired = true;
-                  if (!authInFlight) {
-                    // Wait for the relay's AUTH challenge; timeout remains the guard.
-                    return;
-                  }
+                  resendAfterAuth();
                   return;
                 }
                 done(false, reason || undefined);

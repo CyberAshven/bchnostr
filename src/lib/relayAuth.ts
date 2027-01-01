@@ -4,7 +4,7 @@
 // kind 22242 event carrying the relay URL and challenge. Signing goes through
 // the active window.nostr signer (nsec, extension, NIP-46 or WizardConnect).
 
-import { getEventHash, type Event, type UnsignedEvent } from 'nostr-tools';
+import { getEventHash, type Event, type EventTemplate, type UnsignedEvent, type VerifiedEvent } from 'nostr-tools';
 
 export const NIP42_AUTH_KIND = 22242;
 
@@ -44,6 +44,24 @@ export function buildNip42Template(
 function defaultSigner(): RelayAuthSigner | null {
   const signer = (window as unknown as { nostr?: RelayAuthSigner }).nostr;
   return signer ?? null;
+}
+
+
+export async function signRelayAuthTemplate(
+  template: EventTemplate,
+  signer: RelayAuthSigner | null = defaultSigner(),
+): Promise<VerifiedEvent> {
+  if (!signer) throw new Error('No Nostr signer available for relay AUTH');
+  const pubkey = await signer.getPublicKey();
+  const unsigned: UnsignedEvent = {
+    kind: template.kind,
+    created_at: template.created_at,
+    tags: template.tags,
+    content: template.content,
+    pubkey,
+  };
+  const id = getEventHash(unsigned);
+  return (await signer.signEvent({ ...unsigned, id })) as unknown as VerifiedEvent;
 }
 
 export async function signNip42Auth(

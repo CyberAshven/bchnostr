@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   acceptAll,
   createGroup,
+  defaultProposalTypes,
   joinGroup,
   makeCustomExtension,
   processMessage,
@@ -20,6 +21,7 @@ import {
   mlsContext,
   parseApplicationPayload,
   authenticatedSender,
+  createMlsIncomingPolicy,
 } from './engine';
 import { decodeNostrGroupData, encodeNostrGroupData, MARMOT_GROUP_DATA_EXT } from './groupData';
 
@@ -141,5 +143,28 @@ describe('MLS Marmot engine', () => {
       });
       expect(bState.groupContext.epoch).toBeGreaterThan(0n);
     }
+  });
+
+  it('rejects a duplicate-identity Add proposal and accepts a fresh member', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const aKp = await generateMlsKeyPackage(A);
+    const state = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(31),
+      keyPackage: aKp.publicPackage,
+      privateKeyPackage: aKp.privatePackage,
+    });
+    const duplicateA = await generateMlsKeyPackage(A);
+    const freshB = await generateMlsKeyPackage(B);
+    const policy = createMlsIncomingPolicy(state, [A]);
+    const input = (keyPackage: typeof freshB.publicPackage) => ({
+      kind: 'proposal',
+      proposal: {
+        proposal: { proposalType: defaultProposalTypes.add, add: { keyPackage } },
+        senderLeafIndex: 0,
+      },
+    }) as unknown as Parameters<typeof policy>[0];
+    expect(policy(input(duplicateA.publicPackage))).toBe('reject');
+    expect(policy(input(freshB.publicPackage))).toBe('accept');
   });
 });
