@@ -1594,24 +1594,6 @@ export async function processMlsGroupEvent(
   return applyMlsMessage(pubkey, h, mlsMsg, { eventId: event.id, createdAt: event.created_at });
 }
 
-async function hasPublicMlsGroupEvent(
-  nostrGroupIdHex: string,
-  relays: string[],
-): Promise<boolean> {
-  const targets = allowedRelays(relays);
-  if (targets.length === 0) return false;
-  try {
-    const events = await getPool().querySync(
-      targets,
-      { kinds: [KIND_GROUP_EVENT], '#h': [nostrGroupIdHex], limit: 1 },
-      queryAuthParams(3000),
-    );
-    return events.length > 0;
-  } catch {
-    return false;
-  }
-}
-
 interface MlsIngestResult {
   joined?: MlsGroupRecord;
   message?: MlsChatMessage;
@@ -1630,14 +1612,12 @@ async function ingestGiftWrap(pubkey: string, event: Event): Promise<MlsIngestRe
   if (rumor.kind === KIND_WELCOME) {
     const bytes = mlsContentBytes(rumor);
     const joined = await joinMlsGroupFromWelcome(pubkey, bytes);
-    let visibility: MlsVisibility;
+    // OPTN marks gift-wrapped NIP-EE welcomes private; our own welcomes carry
+    // an encrypted visibility tag so open-group invitees know to use 445.
+    let visibility: MlsVisibility = 'private';
     const tagVisibility = rumor.tags.find((t) => t[0] === 'visibility')?.[1];
     if (tagVisibility === 'open' || tagVisibility === 'private') {
       visibility = tagVisibility;
-    } else {
-      visibility = (await hasPublicMlsGroupEvent(joined.nostrGroupIdHex, joined.relays))
-        ? 'open'
-        : 'private';
     }
     if (joined.visibility !== visibility) {
       joined.visibility = visibility;
