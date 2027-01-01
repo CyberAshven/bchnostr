@@ -30,6 +30,7 @@ import {
   type UnsignedEvent,
 } from 'nostr-tools';
 import { GIFT_WRAP_KIND, SEAL_KIND, type Nip44Signer, type Rumor } from './giftwrap';
+import { isRelayAllowed } from './relayPolicy';
 
 export const NIP17_RUMOR_KIND = 14;
 export const NIP17_DM_RELAY_LIST_KIND = 10050;
@@ -37,7 +38,7 @@ export const NIP17_DISCOVERY_RELAYS: readonly string[] = ['wss://relay.paytaca.c
 
 const TWO_DAYS = 2 * 24 * 60 * 60;
 const HEX_PUBKEY_RE = /^[0-9a-f]{64}$/i;
-const RELAY_URL_RE = /^wss?:\/\/[^\s]+$/i;
+const RELAY_URL_RE = /^wss:\/\/[^\s]+$/i;
 
 function nowSec(): number {
   return Math.floor(Date.now() / 1000);
@@ -71,7 +72,7 @@ function normalizeRelayUrls(relays: string[]): string[] {
   for (const raw of relays) {
     if (typeof raw !== 'string') continue;
     const url = raw.trim();
-    if (!RELAY_URL_RE.test(url) || seen.has(url)) continue;
+    if (!RELAY_URL_RE.test(url) || !isRelayAllowed(url) || seen.has(url)) continue;
     seen.add(url);
     out.push(url);
   }

@@ -8,7 +8,8 @@
 // Relays stay subject to isRelayAllowed and must be TLS (wss://).
 
 import { SimplePool, type Event, type UnsignedEvent } from 'nostr-tools';
-import { getReadRelays, getRelays, isRelayAllowed } from '../hooks/useNostrPublish';
+import { getReadRelays, getRelays } from '../hooks/useNostrPublish';
+import { isRelayAllowed } from './relayPolicy';
 import { signRelayAuthTemplate } from './relayAuth';
 import type { Nip44Signer, Rumor } from './giftwrap';
 import {

@@ -341,9 +341,46 @@ describe('NIP-17 DM sending and validation', () => {
     expect(buildKind10050Template([
       'wss://relay.paytaca.com',
       'http://bad.example',
+      'ws://insecure.example',
+      'wss://relay.bchnostr.com',
+      'wss://localhost:8080',
+      'wss://127.0.0.1:8443',
+      'wss://192.168.1.10:7443',
       'wss://relay.paytaca.com',
       'not-a-url',
     ]).tags).toEqual([['relay', 'wss://relay.paytaca.com']]);
+    expect(() => buildKind10050Template([
+      'ws://insecure.example',
+      'wss://relay.bchnostr.com',
+      'wss://localhost:8080',
+    ])).toThrow(/at least one relay/i);
+  });
+
+  it('parseKind10050 drops plain ws and blocklisted relays', () => {
+    const bad = finalizeEvent({
+      kind: NIP17_DM_RELAY_LIST_KIND,
+      created_at: 1,
+      tags: [
+        ['relay', 'ws://insecure.example'],
+        ['relay', 'wss://relay.bchnostr.com'],
+        ['relay', 'wss://localhost:8080'],
+        ['relay', 'wss://127.0.0.1:8443'],
+      ],
+      content: '',
+    }, aliceSk);
+    expect(parseKind10050(bad)).toEqual([]);
+
+    const mixed = finalizeEvent({
+      kind: NIP17_DM_RELAY_LIST_KIND,
+      created_at: 1,
+      tags: [
+        ['relay', 'wss://relay.paytaca.com'],
+        ['relay', 'ws://insecure.example'],
+        ['relay', 'wss://relay.bchnostr.com'],
+      ],
+      content: '',
+    }, aliceSk);
+    expect(parseKind10050(mixed)).toEqual(['wss://relay.paytaca.com']);
   });
 });
 

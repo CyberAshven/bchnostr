@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { getEventHash, type UnsignedEvent, type Event } from 'nostr-tools';
 import { answerRelayAuth } from '../lib/relayAuth';
+import { isRelayAllowed } from '../lib/relayPolicy';
 
 // ── Client identification tag (NIP-89) ─────────────────────────────
 // Full NIP-89 client tag: ["client", name, handler-address, relay-hint]
@@ -41,23 +42,9 @@ const DEFAULT_RELAYS = [
   'wss://relay.ditto.pub',
 ];
 
-// Relay URLs to always skip — local network addresses, known-dead relays,
-// or anything that causes unnecessary failed connections / AV false positives
-const RELAY_BLOCKLIST = [
-  'umbrel.local',
-  'localhost',
-  '127.0.0.1',
-  '192.168.',
-  '10.0.',
-  '10.1.',
-  '172.16.',
-  'relay.bchnostr.com', // former operator relay is never contacted
-  'relay.nostr.bg', // frequently down
-];
-
-export function isRelayAllowed(url: string): boolean {
-  return !RELAY_BLOCKLIST.some(blocked => url.includes(blocked));
-}
+// Relay URL policy lives in lib/relayPolicy so NIP-17/MLS wire modules use
+// the same blocklist. Re-exported here for existing callers.
+export { isRelayAllowed } from '../lib/relayPolicy';
 
 // ── Local event store — persisted in localStorage ─────────────────
 // Ensures your own posts show up even if relays lose them
@@ -366,32 +353,70 @@ export function useNostrPublish() {
   return { publish };
 }
 
+interface StoredRelayEntry {
+  url?: unknown;
+  read?: boolean;
+  write?: boolean;
+}
+
+function configuredRelays(): string[] {
+  try {
+    const cfg = JSON.parse(localStorage.getItem('nostr:app-config') || '{}') as {
+      relayMetadata?: { relays?: StoredRelayEntry[] };
+    };
+    const relays = cfg?.relayMetadata?.relays;
+    if (Array.isArray(relays) && relays.length > 0) {
+      return [...new Set(
+        relays
+          .filter((r): r is StoredRelayEntry => typeof r === 'object' && r !== null)
+          .map((r) => (typeof r.url === 'string' ? r.url : ''))
+          .filter((url): url is string => url.length > 0 && isRelayAllowed(url)),
+      )];
+    }
+  } catch {
+    /* fall back to defaults */
+  }
+  return [...new Set(DEFAULT_RELAYS)];
+}
+
 export function getRelays(): string[] {
   try {
-    const cfg = JSON.parse(localStorage.getItem('nostr:app-config') || '{}');
-    if (cfg.relayMetadata?.relays?.length) {
-      const configured = cfg.relayMetadata.relays
-        .filter((r: any) => r.write !== false)
-        .map((r: any) => r.url)
-        .filter(isRelayAllowed);
-      return [...new Set(configured)];
+    const cfg = JSON.parse(localStorage.getItem('nostr:app-config') || '{}') as {
+      relayMetadata?: { relays?: (StoredRelayEntry & { write?: boolean })[] };
+    };
+    const relays = cfg?.relayMetadata?.relays;
+    if (Array.isArray(relays) && relays.length > 0) {
+      return [...new Set(
+        relays
+          .filter((r): r is StoredRelayEntry & { write?: boolean } => typeof r === 'object' && r !== null && r.write !== false)
+          .map((r) => (typeof r.url === 'string' ? r.url : ''))
+          .filter((url): url is string => url.length > 0 && isRelayAllowed(url)),
+      )];
     }
-  } catch(e) {}
-  return [...new Set(DEFAULT_RELAYS)];
+  } catch {
+    /* fall back to defaults */
+  }
+  return configuredRelays();
 }
 
 export function getReadRelays(): string[] {
   try {
-    const cfg = JSON.parse(localStorage.getItem('nostr:app-config') || '{}');
-    if (cfg.relayMetadata?.relays?.length) {
-      const configured = cfg.relayMetadata.relays
-        .filter((r: any) => r.read !== false)
-        .map((r: any) => r.url)
-        .filter(isRelayAllowed);
-      return [...new Set(configured)];
+    const cfg = JSON.parse(localStorage.getItem('nostr:app-config') || '{}') as {
+      relayMetadata?: { relays?: (StoredRelayEntry & { read?: boolean })[] };
+    };
+    const relays = cfg?.relayMetadata?.relays;
+    if (Array.isArray(relays) && relays.length > 0) {
+      return [...new Set(
+        relays
+          .filter((r): r is StoredRelayEntry & { read?: boolean } => typeof r === 'object' && r !== null && r.read !== false)
+          .map((r) => (typeof r.url === 'string' ? r.url : ''))
+          .filter((url): url is string => url.length > 0 && isRelayAllowed(url)),
+      )];
     }
-  } catch(e) {}
-  return [...new Set(DEFAULT_RELAYS)];
+  } catch {
+    /* fall back to defaults */
+  }
+  return configuredRelays();
 }
 
 /**

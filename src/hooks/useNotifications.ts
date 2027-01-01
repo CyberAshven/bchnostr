@@ -4,6 +4,8 @@ import { useNostrQuery } from './useNostrQuery';
 import { getFavorites } from '../lib/favorites';
 import { REFERRAL_KIND, REFERRAL_DRTAG } from '../lib/referral';
 import { MEMBERSHIP_KIND, parseMembership } from '../lib/communities';
+import { NIP17_DISCOVERY_RELAYS } from '../lib/nip17';
+import { collectIncomingNip17, type IncomingNip17Meta } from '../lib/nip17Unread';
 
 /** Parsed summary of a BCHNostr tip receipt (kind 9735). */
 export interface TipInfo {
@@ -569,16 +571,47 @@ export function useUnreadDMs(pubkey: string | undefined) {
     enabled: !!pubkey,
   });
 
+  const { events: giftWrapEvents } = useNostrQuery({
+    filters: pubkey ? [
+      { kinds: [1059], '#p': [pubkey], limit: 200 },
+    ] : [],
+    enabled: !!pubkey,
+    allRelays: true,
+    extraRelays: [...NIP17_DISCOVERY_RELAYS],
+  });
+
   const [lastDMReadTime, setLastDMReadTime] = useState(() => {
     try {
       return parseInt(localStorage.getItem('bchnostr:dm-read-at') || '0', 10);
     } catch { return 0; }
   });
+  const [incomingNip17, setIncomingNip17] = useState<IncomingNip17Meta[]>([]);
+  const wrapCacheRef = useRef(new Map<string, IncomingNip17Meta | null>());
+
+  useEffect(() => {
+    if (!pubkey) return;
+    let cancelled = false;
+    const signer = (window as unknown as {
+      nostr?: { nip44?: { decrypt?: (senderPubkey: string, ciphertext: string) => Promise<string> } };
+    }).nostr;
+    void collectIncomingNip17(giftWrapEvents, pubkey, signer, wrapCacheRef.current)
+      .then((list) => {
+        if (!cancelled) setIncomingNip17(list);
+      })
+      .catch(() => {
+        if (!cancelled) setIncomingNip17([]);
+      });
+    return () => { cancelled = true; };
+  }, [giftWrapEvents, pubkey]);
 
   // Only count DMs from others (not own sent messages)
-  const unreadDMs = pubkey
+  const legacyUnread = pubkey
     ? dmEvents.filter(e => e.pubkey !== pubkey && e.created_at > lastDMReadTime).length
     : 0;
+  const nip17Unread = pubkey
+    ? incomingNip17.filter(m => m.from !== pubkey && m.at > lastDMReadTime).length
+    : 0;
+  const unreadDMs = legacyUnread + nip17Unread;
 
   const markDMsRead = useCallback(() => {
     const now = Math.floor(Date.now() / 1000);
