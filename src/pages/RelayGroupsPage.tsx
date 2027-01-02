@@ -54,6 +54,7 @@ interface PendingMigration {
   warning: GroupMigrationWarning;
   entries: GroupListEntry[];
   relayUrl: string;
+  token: number;
 }
 
 function loadConfiguredRelays(): string[] {
@@ -473,7 +474,9 @@ export default function RelayGroupsPage() {
   const [expectedRelaySelfPubkey, setExpectedRelaySelfPubkey] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const migrationInFlightRef = useRef(false);
+  const migrationTokenRef = useRef(0);
+  const activeMigrationTokenRef = useRef<number | null>(null);
+  const startedMigrationTokenRef = useRef<number | null>(null);
 
   const {
     relayUrl,
@@ -617,6 +620,7 @@ export default function RelayGroupsPage() {
     chooseGroup(warning.groupId);
     connectRelay(normalizedRelay);
     if (!user) {
+      activeMigrationTokenRef.current = null;
       setMigrationBusy(false);
       setPendingMigration(null);
       setMigrationResult({
@@ -626,36 +630,69 @@ export default function RelayGroupsPage() {
       });
       return;
     }
-    setPendingMigration({ warning, entries, relayUrl: normalizedRelay });
+    const token = ++migrationTokenRef.current;
+    activeMigrationTokenRef.current = token;
+    setPendingMigration({ warning, entries, relayUrl: normalizedRelay, token });
     setMigrationBusy(true);
   };
 
+  // One timeout lives for the whole pendingMigration lifecycle; connection
+  // changes do not clear it.
   useEffect(() => {
     if (!pendingMigration) return;
+    const token = pendingMigration.token;
     let cancelled = false;
     const timeout = setTimeout(() => {
-      if (cancelled || migrationInFlightRef.current) return;
+      if (cancelled || activeMigrationTokenRef.current !== token) return;
+      activeMigrationTokenRef.current = null;
       setMigrationResult({
         accepted: false,
-        message: `Timed out connecting to ${pendingMigration.relayUrl}; kind 10009 was not updated`,
+        message: `Timed out waiting for ${pendingMigration.relayUrl} and saving kind 10009; migration was not committed`,
         errorKind: 'timeout',
       });
       setPendingMigration(null);
       setMigrationBusy(false);
     }, 12000);
-    if (!relayUrl || relayUrl !== pendingMigration.relayUrl || connection !== 'connected'
-      || migrationInFlightRef.current) {
-      return () => {
-        cancelled = true;
-        clearTimeout(timeout);
-      };
-    }
-    migrationInFlightRef.current = true;
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+    };
+  }, [pendingMigration]);
+
+  useEffect(() => {
+    if (!pendingMigration) return;
+    if (relayUrl !== pendingMigration.relayUrl) return;
+    if (connection !== 'disconnected' && connection !== 'error' && connection !== 'invalid') return;
+    const token = pendingMigration.token;
+    const failedConnection = connection;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || activeMigrationTokenRef.current !== token) return;
+      activeMigrationTokenRef.current = null;
+      setMigrationResult({
+        accepted: false,
+        message: `Could not connect to ${pendingMigration.relayUrl} (${failedConnection}); kind 10009 was not updated`,
+        errorKind: failedConnection === 'error' ? 'connection' : 'offline',
+      });
+      setPendingMigration(null);
+      setMigrationBusy(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingMigration, relayUrl, connection]);
+
+  useEffect(() => {
+    if (!pendingMigration) return;
+    if (!relayUrl || relayUrl !== pendingMigration.relayUrl || connection !== 'connected') return;
     const inFlight = pendingMigration;
+    if (startedMigrationTokenRef.current === inFlight.token) return;
+    startedMigrationTokenRef.current = inFlight.token;
     void (async () => {
       try {
         const result = await saveMyGroups(inFlight.entries);
-        clearTimeout(timeout);
+        if (activeMigrationTokenRef.current !== inFlight.token) return;
+        activeMigrationTokenRef.current = null;
         if (result.accepted) {
           setMigrationResult({
             ...result,
@@ -666,14 +703,22 @@ export default function RelayGroupsPage() {
         }
         setPendingMigration(null);
         setMigrationBusy(false);
+      } catch (error) {
+        if (activeMigrationTokenRef.current !== inFlight.token) return;
+        activeMigrationTokenRef.current = null;
+        setMigrationResult({
+          accepted: false,
+          message: error instanceof Error ? error.message : 'Could not save kind 10009 after migration',
+          errorKind: 'connection',
+        });
+        setPendingMigration(null);
+        setMigrationBusy(false);
       } finally {
-        migrationInFlightRef.current = false;
+        if (startedMigrationTokenRef.current === inFlight.token) {
+          startedMigrationTokenRef.current = null;
+        }
       }
     })();
-    return () => {
-      cancelled = true;
-      clearTimeout(timeout);
-    };
   }, [pendingMigration, relayUrl, connection, saveMyGroups]);
 
   const copyText = async (text: string, key: string) => {

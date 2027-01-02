@@ -4,7 +4,7 @@
 // groups. Nothing here opens a socket or touches a generic Nostr cache; the
 // pinned relay client lives in hooks/useRelayGroups.ts.
 
-import { nip19 } from 'nostr-tools';
+import { nip19, type Event } from 'nostr-tools';
 import { normalizeWssRelayUrl } from './relayPolicy';
 
 export const NIP29_GROUP_LIST_KIND = 10009;
@@ -69,6 +69,10 @@ export const MAX_NIP29_STORED_GROUPS = 200;
 export const MAX_NIP29_PENDING_META_EVENTS = 100;
 export const MAX_NIP29_PENDING_META_BYTES = 2 * 1024 * 1024;
 export const MAX_NIP29_META_EVENTS_PER_CONNECTION = 2000;
+export const MAX_NIP29_EVENTS_PER_CONNECTION = 3000;
+export const MAX_NIP29_LIST_EVENTS = 200;
+export const MAX_NIP29_GROUP_STREAM_GROUPS = 100;
+export const MAX_NIP29_MIGRATION_AUTHORS = 150;
 export const MAX_NIP29_CACHED_ADMIN_GROUPS = 100;
 export const MAX_NIP29_CACHED_ADMINS_PER_GROUP = 100;
 export const MAX_NIP29_CACHED_ADMIN_CACHE_BYTES = 65536;
@@ -144,11 +148,65 @@ function isFiniteTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 8640000000000;
 }
 
+const PROTOTYPE_RESERVED_GROUP_IDS = new Set([
+  '__proto__',
+  'prototype',
+  'constructor',
+  'toString',
+  'toLocaleString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+]);
+
 export function isValidNip29GroupId(value: unknown): value is string {
   return typeof value === 'string'
     && value.length > 0
     && value.length <= MAX_NIP29_GROUP_ID_LENGTH
-    && isPrintableAsciiNoSpace(value);
+    && isPrintableAsciiNoSpace(value)
+    && !PROTOTYPE_RESERVED_GROUP_IDS.has(value)
+    && !Object.prototype.hasOwnProperty.call(Object.prototype, value);
+}
+
+export function isOwnRecordKey(record: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key);
+}
+
+export function getOwnRecordValue<T>(record: Record<string, T>, key: string): T | undefined {
+  return isOwnRecordKey(record, key) ? record[key] : undefined;
+}
+
+export function setOwnRecordValue<T>(record: Record<string, T>, key: string, value: T): Record<string, T> {
+  const next = { ...record };
+  Object.defineProperty(next, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+  return next;
+}
+
+/** NIP-01 replaceable winner: higher created_at, then lowest id. */
+export function isNewerNip01Replaceable(
+  existingCreatedAt: number,
+  existingId: string | undefined,
+  incomingCreatedAt: number,
+  incomingId: string | undefined,
+): boolean {
+  if (incomingCreatedAt !== existingCreatedAt) return incomingCreatedAt > existingCreatedAt;
+  if (!incomingId) return false;
+  if (!existingId) return true;
+  return incomingId < existingId;
+}
+
+export function canProcessNip29Event(count: number, limit = MAX_NIP29_EVENTS_PER_CONNECTION): boolean {
+  return Number.isFinite(count) && count >= 0 && count < limit;
 }
 
 function assertGroupId(value: unknown, label = 'Group id'): string {
@@ -1638,24 +1696,89 @@ export function upsertBoundedGroupRecord<T extends { groupId: string; createdAt:
   maxEntries = MAX_NIP29_STORED_GROUPS,
 ): Record<string, T> {
   const limit = Math.max(1, Math.floor(maxEntries));
-  const existing = record[value.groupId];
+  const existing = getOwnRecordValue(record, value.groupId);
   if (existing) {
-    if (existing.createdAt > value.createdAt) return record;
-    if (existing.createdAt === value.createdAt && (existing.id ?? '') >= (value.id ?? '')) return record;
-    return { ...record, [value.groupId]: value };
+    if (!isNewerNip01Replaceable(existing.createdAt, existing.id, value.createdAt, value.id)) return record;
+    return setOwnRecordValue(record, value.groupId, value);
   }
   if (Object.keys(record).length < limit) {
-    return { ...record, [value.groupId]: value };
+    return setOwnRecordValue(record, value.groupId, value);
   }
   const oldest = Object.entries(record).sort((a, b) => {
     const byTime = a[1].createdAt - b[1].createdAt;
     if (byTime !== 0) return byTime;
     return (a[1].id ?? '').localeCompare(b[1].id ?? '') || a[0].localeCompare(b[0]);
   })[0];
+  let next = { ...record };
+  if (oldest) {
+    const trimmed = { ...next };
+    delete trimmed[oldest[0]];
+    next = trimmed;
+  }
+  return setOwnRecordValue(next, value.groupId, value);
+}
+
+export function upsertBoundedListEvent(
+  record: Record<string, Event>,
+  event: Event,
+  maxEntries = MAX_NIP29_LIST_EVENTS,
+): Record<string, Event> {
+  const limit = Math.max(1, Math.floor(maxEntries));
+  const existing = getOwnRecordValue(record, event.pubkey);
+  if (existing) {
+    if (!isNewerNip01Replaceable(existing.created_at, existing.id, event.created_at, event.id)) return record;
+    return setOwnRecordValue(record, event.pubkey, event);
+  }
+  if (Object.keys(record).length < limit) {
+    return setOwnRecordValue(record, event.pubkey, event);
+  }
+  const oldest = Object.entries(record).sort((a, b) => {
+    const byTime = a[1].created_at - b[1].created_at;
+    if (byTime !== 0) return byTime;
+    return (a[1].id ?? '').localeCompare(b[1].id ?? '') || a[0].localeCompare(b[0]);
+  })[0];
+  let next = { ...record };
+  if (oldest) {
+    const trimmed = { ...next };
+    delete trimmed[oldest[0]];
+    next = trimmed;
+  }
+  return setOwnRecordValue(next, event.pubkey, event);
+}
+
+/** Drop the oldest group key when opening a new group stream beyond the cap. */
+export function prepareBoundedGroupMap<T>(
+  record: Record<string, T>,
+  groupId: string,
+  maxGroups = MAX_NIP29_GROUP_STREAM_GROUPS,
+): Record<string, T> {
+  const limit = Math.max(1, Math.floor(maxGroups));
+  if (isOwnRecordKey(record, groupId)) return record;
+  const keys = Object.keys(record);
+  if (keys.length < limit) return record;
   const next = { ...record };
-  if (oldest) delete next[oldest[0]];
-  next[value.groupId] = value;
+  for (const key of keys.slice(0, keys.length - limit + 1)) delete next[key];
   return next;
+}
+
+export function orderNip29MigrationAuthors(input: {
+  selfPubkey?: string | null;
+  friendPubkeys?: readonly string[];
+  relayAdminPubkeys?: readonly string[];
+  maxAuthors?: number;
+}): string[] {
+  const max = Math.max(1, Math.min(MAX_NIP29_MIGRATION_AUTHORS, Math.floor(input.maxAuthors ?? MAX_NIP29_MIGRATION_AUTHORS)));
+  const result: string[] = [];
+  const add = (raw: string | null | undefined) => {
+    if (!raw || !isHex64(raw)) return;
+    const pubkey = normalizeHex64(raw);
+    if (result.includes(pubkey)) return;
+    result.push(pubkey);
+  };
+  add(input.selfPubkey);
+  for (const pubkey of [...(input.friendPubkeys ?? [])].sort()) add(pubkey);
+  for (const pubkey of [...(input.relayAdminPubkeys ?? [])].sort()) add(pubkey);
+  return result.slice(0, max);
 }
 
 // ── Persisted admin cache (scoped by relay + group) ───────────────
@@ -1665,6 +1788,7 @@ export interface CachedGroupAdmins {
   groupId: string;
   admins: string[];
   updatedAt: number;
+  id?: string;
 }
 
 function normalizeCachedGroupAdmins(raw: unknown): CachedGroupAdmins | null {
@@ -1683,7 +1807,9 @@ function normalizeCachedGroupAdmins(raw: unknown): CachedGroupAdmins | null {
   const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt >= 0
     ? Math.floor(raw.updatedAt)
     : 0;
-  return { relayUrl, groupId: raw.groupId, admins, updatedAt };
+  const result: CachedGroupAdmins = { relayUrl, groupId: raw.groupId, admins, updatedAt };
+  if (isHex64(raw.id)) result.id = normalizeHex64(raw.id);
+  return result;
 }
 
 function pruneAdminCache(records: readonly CachedGroupAdmins[]): CachedGroupAdmins[] {
@@ -1693,7 +1819,7 @@ function pruneAdminCache(records: readonly CachedGroupAdmins[]): CachedGroupAdmi
     if (!normalized) continue;
     const key = `${normalized.relayUrl}\n${normalized.groupId}`;
     const existing = byKey.get(key);
-    if (!existing || normalized.updatedAt > existing.updatedAt) {
+    if (!existing || isNewerNip01Replaceable(existing.updatedAt, existing.id, normalized.updatedAt, normalized.id)) {
       byKey.set(key, normalized);
     }
   }
@@ -1732,18 +1858,19 @@ export function serializeGroupAdminCache(records: readonly CachedGroupAdmins[]):
 
 export function upsertGroupAdminCache(
   records: readonly CachedGroupAdmins[],
-  input: { relayUrl: string; groupId: string; admins: readonly string[]; updatedAt?: number },
+  input: { relayUrl: string; groupId: string; admins: readonly string[]; updatedAt?: number; id?: string },
 ): CachedGroupAdmins[] {
   const incoming = normalizeCachedGroupAdmins({
     relayUrl: input.relayUrl,
     groupId: input.groupId,
     admins: input.admins,
     updatedAt: input.updatedAt ?? Math.floor(Date.now() / 1000),
+    id: input.id,
   });
   const base = pruneAdminCache(records);
   if (!incoming) return base;
   const existing = base.find((record) => record.relayUrl === incoming.relayUrl && record.groupId === incoming.groupId);
-  if (existing && existing.updatedAt > incoming.updatedAt) return base;
+  if (existing && !isNewerNip01Replaceable(existing.updatedAt, existing.id, incoming.updatedAt, incoming.id)) return base;
   const withoutGroup = base.filter((record) => !(record.relayUrl === incoming.relayUrl && record.groupId === incoming.groupId));
   if (incoming.admins.length === 0) return pruneAdminCache(withoutGroup);
   return pruneAdminCache([...withoutGroup, incoming]);
@@ -1786,42 +1913,47 @@ export function cachedAdminsForGroup(
   relayUrl?: string | null,
 ): string[] {
   if (!isValidNip29GroupId(groupId)) return [];
-  const normalizedRelay = relayUrl ? normalizeWssRelayUrl(relayUrl) : null;
-  if (normalizedRelay) {
-    const current = cachedAdminPubkeys(records.filter((record) => record.relayUrl === normalizedRelay), { groupId });
-    if (current.length > 0) return current;
+  if (relayUrl !== undefined && relayUrl !== null) {
+    const normalizedRelay = normalizeWssRelayUrl(relayUrl);
+    if (!normalizedRelay) return [];
+    return cachedAdminPubkeys(records, { relayUrl: normalizedRelay, groupId });
   }
   return cachedAdminPubkeys(records, { groupId });
+}
+
+function defaultOutboxRelays(): string[] {
+  const relays: string[] = [];
+  for (const raw of NIP29_DEFAULT_OUTBOX_RELAYS) {
+    const normalized = normalizeWssRelayUrl(raw);
+    if (normalized && !relays.includes(normalized)) relays.push(normalized);
+  }
+  return relays.slice(0, MAX_NIP29_OUTBOX_RELAYS);
 }
 
 /** Parse configured read/outbox relays for NIP-29 migration checks, bounded. */
 export function collectNip29OutboxRelays(config: unknown): string[] {
   let parsed: unknown = config;
   if (typeof config === 'string') {
-    if (!config || config.length > 500000) return [...NIP29_DEFAULT_OUTBOX_RELAYS];
+    if (!config || config.length > 500000) return defaultOutboxRelays();
     try {
       parsed = JSON.parse(config);
     } catch {
-      return [...NIP29_DEFAULT_OUTBOX_RELAYS];
+      return defaultOutboxRelays();
     }
   }
+  const hasRelayConfig = isRecord(parsed)
+    && isRecord(parsed.relayMetadata)
+    && Array.isArray(parsed.relayMetadata.relays);
+  if (!hasRelayConfig) return defaultOutboxRelays();
   const relays: string[] = [];
-  if (isRecord(parsed) && isRecord(parsed.relayMetadata) && Array.isArray(parsed.relayMetadata.relays)) {
-    for (const entry of parsed.relayMetadata.relays.slice(0, 100)) {
-      if (!isRecord(entry) || entry.read === false || typeof entry.url !== 'string') continue;
-      const normalized = normalizeWssRelayUrl(entry.url);
-      if (!normalized || relays.includes(normalized)) continue;
-      relays.push(normalized);
-      if (relays.length >= MAX_NIP29_OUTBOX_RELAYS) break;
-    }
+  for (const entry of (parsed as { relayMetadata: { relays: unknown[] } }).relayMetadata.relays.slice(0, 100)) {
+    if (!isRecord(entry) || entry.read === false || typeof entry.url !== 'string') continue;
+    const normalized = normalizeWssRelayUrl(entry.url);
+    if (!normalized || relays.includes(normalized)) continue;
+    relays.push(normalized);
+    if (relays.length >= MAX_NIP29_OUTBOX_RELAYS) break;
   }
-  if (relays.length === 0) {
-    for (const raw of NIP29_DEFAULT_OUTBOX_RELAYS) {
-      const normalized = normalizeWssRelayUrl(raw);
-      if (normalized && !relays.includes(normalized)) relays.push(normalized);
-    }
-  }
-  return relays.slice(0, MAX_NIP29_OUTBOX_RELAYS);
+  return relays;
 }
 
 export function isNip29RelaySelfMismatch(
