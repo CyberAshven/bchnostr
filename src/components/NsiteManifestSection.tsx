@@ -20,11 +20,12 @@ function manifestLabel(manifest: NsiteManifest): string {
 }
 
 export default function NsiteManifestSection({ pubkey }: { pubkey?: string | null }) {
-  const enabled = Boolean(pubkey);
+  const normalizedPubkey = pubkey && /^[0-9a-f]{64}$/i.test(pubkey) ? pubkey.toLowerCase() : null;
+  const enabled = Boolean(normalizedPubkey);
   const { events, loading } = useNostrQuery({
-    filters: pubkey ? [{
+    filters: normalizedPubkey ? [{
       kinds: [NSITE_ROOT_KIND, NSITE_NAMED_KIND, NSITE_SNAPSHOT_KIND],
-      authors: [pubkey],
+      authors: [normalizedPubkey],
       limit: 100,
     }] : [],
     enabled,
@@ -32,18 +33,20 @@ export default function NsiteManifestSection({ pubkey }: { pubkey?: string | nul
   const [copied, setCopied] = useState<string | null>(null);
 
   const manifests = useMemo(() => {
+    if (!normalizedPubkey) return [];
     const parsed: NsiteManifest[] = [];
     const seen = new Set<string>();
     for (const event of events) {
+      if (typeof event.pubkey !== 'string' || event.pubkey.toLowerCase() !== normalizedPubkey) continue;
       const manifest = parseNsiteManifest(event);
-      if (!manifest) continue;
+      if (!manifest || manifest.pubkey !== normalizedPubkey) continue;
       const key = `${manifest.kind}:${manifest.identifier ?? ''}:${manifest.id ?? manifest.aggregateHash}`;
       if (seen.has(key)) continue;
       seen.add(key);
       parsed.push(manifest);
     }
     return parsed.sort((a, b) => b.createdAt - a.createdAt);
-  }, [events]);
+  }, [events, normalizedPubkey]);
 
   const copy = async (text: string, key: string) => {
     try {
@@ -67,7 +70,7 @@ export default function NsiteManifestSection({ pubkey }: { pubkey?: string | nul
         </p>
       </div>
 
-      {!pubkey ? (
+      {!normalizedPubkey ? (
         <p className="text-xs text-muted-foreground rounded-lg bg-muted/40 p-3">Log in to see your nsites.</p>
       ) : loading && manifests.length === 0 ? (
         <p className="flex items-center gap-2 text-xs text-muted-foreground rounded-lg bg-muted/40 p-3">

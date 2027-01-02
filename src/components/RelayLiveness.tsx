@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle, Info, Loader2 } from 'lucide-react';
 import { verifyEvent, type Event } from 'nostr-tools';
 import { useNostrQuery } from '../hooks/useNostrQuery';
@@ -8,7 +8,7 @@ import {
   normalizeMonitorRelayUrl,
   parseMonitorAnnouncement,
   parseRelayDiscoveryEvent,
-  summarizeRelayLiveness,
+  summarizeLivenessBatch,
   type RelayDiscovery,
   type RelayMonitorAnnouncement,
 } from '../lib/nip66';
@@ -45,6 +45,12 @@ function rttSummary(rtt: RelayDiscovery['rtt']): string {
 }
 
 export default function RelayLiveness({ relayUrl }: { relayUrl: string }) {
+  const [nowMs, setNowMs] = useState(() => currentTimeMs());
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(currentTimeMs()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
   const normalized = useMemo(() => normalizeMonitorRelayUrl(relayUrl), [relayUrl]);
   const discoveryFilter = useMemo(
     () => (normalized ? buildRelayDiscoveryFilter(normalized) : null),
@@ -92,15 +98,19 @@ export default function RelayLiveness({ relayUrl }: { relayUrl: string }) {
     return parsed;
   }, [announcementEvents]);
 
-  const summary = useMemo(() => {
+  const livenessBatch = useMemo(() => {
     if (!normalized) return null;
-    return summarizeRelayLiveness({
-      relayUrl: normalized,
+    return summarizeLivenessBatch({
+      relayUrls: [normalized],
       discoveries,
       announcements,
-      nowMs: currentTimeMs(),
+      nowMs,
+      minRelays: 1,
+      maxDownRatio: 1,
     });
-  }, [normalized, discoveries, announcements]);
+  }, [normalized, discoveries, announcements, nowMs]);
+  const summary = livenessBatch?.summaries[0] ?? null;
+  const suppressedDown = Boolean(livenessBatch?.suppressed || summary?.reachable === false) && summary?.status === 'consensus';
 
   if (!normalized || !discoveryFilter || !summary) {
     return (
@@ -130,26 +140,32 @@ export default function RelayLiveness({ relayUrl }: { relayUrl: string }) {
       ) : (
         <>
           <div className={`flex items-start gap-2 rounded-lg border p-2.5 text-[11px] ${
-            summary.status === 'consensus'
-              ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
-              : summary.status === 'single-source'
-                ? 'border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300'
-                : 'border-border bg-background text-muted-foreground'
+            suppressedDown
+              ? 'border-red-500/25 bg-red-500/10 text-red-800 dark:text-red-300'
+              : summary.status === 'consensus'
+                ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                : summary.status === 'single-source'
+                  ? 'border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                  : 'border-border bg-background text-muted-foreground'
           }`}>
-            {summary.status === 'consensus'
-              ? <CheckCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              : summary.status === 'single-source'
-                ? <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                : <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+            {suppressedDown
+              ? <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              : summary.status === 'consensus'
+                ? <CheckCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                : summary.status === 'single-source'
+                  ? <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  : <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
             <div className="min-w-0 space-y-0.5">
               <p className="font-semibold">
-                {summary.status === 'consensus'
-                  ? `Consensus from ${summary.freshCount} fresh monitors`
-                  : summary.status === 'single-source'
-                    ? 'Single source (advisory only)'
-                    : 'No fresh monitor data'}
+                {suppressedDown
+                  ? 'Monitors report no RTT (suppressed, not healthy consensus)'
+                  : summary.status === 'consensus'
+                    ? `Consensus from ${summary.freshCount} fresh monitors`
+                    : summary.status === 'single-source'
+                      ? 'Single source (advisory only)'
+                      : 'No fresh monitor data'}
               </p>
-              {summary.status === 'consensus' && summary.consensus && (
+              {summary.status === 'consensus' && !suppressedDown && summary.consensus && (
                 <p className="text-[10px]">
                   Median RTT: {rttSummary(summary.consensus.rtt)}
                   {summary.consensus.nips.length > 0 ? ` | NIPs: ${summary.consensus.nips.join(', ')}` : ''}

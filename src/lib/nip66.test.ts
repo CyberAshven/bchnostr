@@ -100,7 +100,7 @@ describe('NIP-66 relay URL normalization and discovery parser', () => {
       tags: [
         ['d', 'wss://relay.example.com'],
         ['N', '40'], ['N', '!29'], ['N', '33'],
-        ['R', 'auth'], ['R', '!auth'], ['R', '!payment'], ['R', 'pow'],
+        ['R', 'auth'], ['R', 'auth'], ['R', '!payment'], ['R', 'pow'],
         ['t', 'cats'], ['t', 'dogs'],
         ['k', '1'], ['k', '!1'], ['k', '!30023'],
         ['rtt-open', '100'], ['rtt-read', '250.5'], ['rtt-write', '0'],
@@ -110,7 +110,6 @@ describe('NIP-66 relay URL normalization and discovery parser', () => {
     expect(parsed?.unsupportedNips).toEqual(['29']);
     expect(parsed?.requirements).toEqual([
       { key: 'auth', value: true },
-      { key: 'auth', value: false },
       { key: 'payment', value: false },
       { key: 'pow', value: true },
     ]);
@@ -132,6 +131,9 @@ describe('NIP-66 relay URL normalization and discovery parser', () => {
     }))).toBeNull();
     expect(parseRelayDiscoveryEvent(discoveryEvent({
       tags: [['d', 'wss://relay.example.com'], ['R', 'bad key']],
+    }))).toBeNull();
+    expect(parseRelayDiscoveryEvent(discoveryEvent({
+      tags: [['d', 'wss://relay.example.com'], ['R', 'auth'], ['R', '!auth']],
     }))).toBeNull();
   });
 

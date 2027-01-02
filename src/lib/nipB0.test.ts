@@ -81,6 +81,7 @@ describe('NIP-B0 kind 39701 bookmarks', () => {
     });
     expect(parsed).toMatchObject({
       kind: WEB_BOOKMARK_KIND,
+      rawD: 'alice.blog/post',
       d: 'alice.blog/post',
       href: 'https://alice.blog/post',
       title: 'Blog insights by Alice',
@@ -93,18 +94,29 @@ describe('NIP-B0 kind 39701 bookmarks', () => {
     });
   });
 
-  it('preserves http:// and normalizes raw https d tags on parse', () => {
+  it('preserves raw d coordinates while normalizing display/href values', () => {
     const httpTemplate = buildWebBookmarkTemplate({ url: 'http://example.com/page', description: '' });
     expect(httpTemplate.tags[0]).toEqual(['d', 'http://example.com/page']);
     expect(parseWebBookmark(httpTemplate)?.href).toBe('http://example.com/page');
+    expect(parseWebBookmark(httpTemplate)?.rawD).toBe('http://example.com/page');
 
     const rawHttps = {
       kind: WEB_BOOKMARK_KIND,
       created_at: 10,
       content: '',
       tags: [['d', 'https://alice.blog/post']],
+      pubkey: PUBKEY,
     };
-    expect(parseWebBookmark(rawHttps)).toMatchObject({ d: 'alice.blog/post', href: 'https://alice.blog/post' });
+    const parsed = parseWebBookmark(rawHttps);
+    expect(parsed).toMatchObject({
+      rawD: 'https://alice.blog/post',
+      d: 'alice.blog/post',
+      href: 'https://alice.blog/post',
+      address: `39701:${PUBKEY}:https://alice.blog/post`,
+    });
+    expect(webBookmarkAddress(PUBKEY, 'https://alice.blog/post')).toBe(`39701:${PUBKEY}:alice.blog/post`);
+    expect(webBookmarkAddress(PUBKEY, 'https://alice.blog/post', { raw: true }))
+      .toBe(`39701:${PUBKEY}:https://alice.blog/post`);
   });
 
   it('validates and bounds fields in builders and parsers', () => {
@@ -154,5 +166,13 @@ describe('NIP-B0 kind 39701 bookmarks', () => {
       ['k', '39701'],
     ]);
     expect(() => buildWebBookmarkDeleteTemplate({ pubkey: PUBKEY, dOrUrl: 'javascript:alert(1)' })).toThrow();
+
+    const rawDeletion = buildWebBookmarkDeleteTemplate({
+      pubkey: PUBKEY,
+      dOrUrl: 'https://alice.blog/post',
+      raw: true,
+      createdAt: 51,
+    });
+    expect(rawDeletion.tags[0]).toEqual(['a', `39701:${PUBKEY}:https://alice.blog/post`]);
   });
 });

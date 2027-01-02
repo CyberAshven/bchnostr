@@ -13,10 +13,23 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nip19 } from 'nostr-tools';
 
 const ROOT_KIND = 15128;
 const NAMED_KIND = 35128;
 const MAX_FILES = 5000;
+// Keep in sync with src/lib/relayPolicy.ts.
+const RELAY_BLOCKLIST = [
+  'umbrel.local',
+  'localhost',
+  '127.0.0.1',
+  '192.168.',
+  '10.0.',
+  '10.1.',
+  '172.16.',
+  'relay.bchnostr.com',
+  'relay.nostr.bg',
+];
 
 function fail(message) {
   console.error(`nsite-manifest: ${message}`);
@@ -73,10 +86,35 @@ function normalizeServer(value) {
   }
 }
 
+function hasControlChars(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+function normalizeWssRelay(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== 'wss:' || url.username || url.password || !url.hostname) return null;
+    url.hash = '';
+    const normalized = url.toString();
+    const lower = normalized.toLowerCase();
+    if (RELAY_BLOCKLIST.some((blocked) => lower.includes(blocked))) return null;
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeSource(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 1024 || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  if (!trimmed || trimmed.length > 1024 || /\s/.test(trimmed) || hasControlChars(trimmed)) return null;
   if (/^https:\/\//i.test(trimmed)) {
     try {
       const url = new URL(trimmed);
@@ -86,8 +124,39 @@ function normalizeSource(value) {
       return null;
     }
   }
-  if (/^nostr:\/\//i.test(trimmed)) return trimmed;
+  if (/^nostr:\/\//i.test(trimmed)) {
+    const rest = trimmed.slice('nostr://'.length);
+    if (!rest || rest.length > 900) return null;
+    if (/^naddr1[0-9a-z]+$/i.test(rest)) {
+      try {
+        const decoded = nip19.decode(rest.toLowerCase());
+        return decoded.type === 'naddr' && decoded.data.kind === 30617 ? trimmed : null;
+      } catch {
+        return null;
+      }
+    }
+    const parts = rest.split('/');
+    if (parts.length < 2 || parts.length > 3) return null;
+    if (parts.some((part) => !part || part.length > 512 || !/^[A-Za-z0-9._~%:@!$&'()*+,;=-]+$/.test(part))) return null;
+    return trimmed;
+  }
   return null;
+}
+
+function parseAppAddress(value) {
+  if (typeof value !== 'string' || value.length > 512) return null;
+  const first = value.indexOf(':');
+  const second = value.indexOf(':', first + 1);
+  if (first <= 0 || second <= first + 1) return null;
+  const kindRaw = value.slice(0, first);
+  const pubkeyRaw = value.slice(first + 1, second);
+  const dTag = value.slice(second + 1);
+  if (!/^\d+$/.test(kindRaw)) return null;
+  const kind = Number(kindRaw);
+  if (!Number.isInteger(kind) || kind < 30000 || kind > 39999) return null;
+  if (!/^[0-9a-f]{64}$/i.test(pubkeyRaw)) return null;
+  if (!dTag || dTag.length > 256 || /\s/.test(dTag) || hasControlChars(dTag)) return null;
+  return { kind, pubkey: pubkeyRaw.toLowerCase(), dTag };
 }
 
 function collectFiles(dir, relative = '', out = []) {
@@ -157,14 +226,20 @@ function main() {
   for (const entry of paths) tags.push(['path', entry.path, entry.sha256]);
   tags.push(['x', aggregate, 'aggregate']);
 
-  const title = typeof config.title === 'string' ? config.title.trim().slice(0, 200) : '';
+  const title = typeof config.title === 'string' ? config.title.trim() : '';
+  if (title.length > 200) fail('config.title must be at most 200 characters');
   if (title) tags.push(['title', title]);
-  const description = typeof config.description === 'string' ? config.description.trim().slice(0, 1000) : '';
+  const description = typeof config.description === 'string' ? config.description.trim() : '';
+  if (description.length > 1000) fail('config.description must be at most 1000 characters');
   if (description) tags.push(['description', description]);
-  const source = normalizeSource(config.source);
-  if (source) tags.push(['source', source]);
+  if (config.source !== undefined) {
+    const source = normalizeSource(config.source);
+    if (!source) fail(`invalid config.source (must be https:// or NIP-34 nostr:// git URL): ${String(config.source)}`);
+    tags.push(['source', source]);
+  }
 
   const servers = Array.isArray(config.servers) ? config.servers : [];
+  if (servers.length > 20) fail('config.servers may contain at most 20 entries');
   const seenServers = new Set();
   for (const raw of servers) {
     const server = normalizeServer(raw);
@@ -175,11 +250,14 @@ function main() {
     if (seenServers.size >= 20) break;
   }
   if (Array.isArray(config.apps)) {
-    for (const app of config.apps.slice(0, 50)) {
-      if (!app || typeof app !== 'object') continue;
-      if (typeof app.address === 'string' && typeof app.relay === 'string' && /^wss:\/\/\S+$/i.test(app.relay)) {
-        tags.push(['app', app.address, app.relay]);
-      }
+    if (config.apps.length > 50) fail('config.apps may contain at most 50 entries');
+    for (const app of config.apps) {
+      if (!app || typeof app !== 'object' || Array.isArray(app)) fail('invalid app entry in config.apps');
+      const address = parseAppAddress(app.address);
+      if (!address) fail(`invalid app address in config.apps: ${String(app.address)}`);
+      const relay = normalizeWssRelay(app.relay);
+      if (!relay) fail(`invalid app relay in config.apps: ${String(app.relay)}`);
+      tags.push(['app', `${address.kind}:${address.pubkey}:${address.dTag}`, relay]);
     }
   }
 

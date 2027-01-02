@@ -241,10 +241,13 @@ export function parseRelayDiscoveryEvent(event: unknown): RelayDiscovery | null 
       const negated = trimmed.startsWith('!');
       const key = negated ? trimmed.slice(1) : trimmed;
       if (!/^[a-z0-9_-]{1,32}$/.test(key)) return null;
-      if (!requirements.some((req) => req.key === key && req.value === !negated)) {
+      const existing = requirements.find((req) => req.key === key);
+      if (existing) {
+        if (existing.value !== !negated) return null;
+      } else {
         requirements.push({ key, value: !negated });
+        if (requirements.length > 64) return null;
       }
-      if (requirements.length > 64) return null;
     }
   }
 

@@ -1,6 +1,6 @@
 import React from 'react';
-import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools';
 import { RELAY_DISCOVERY_KIND, RELAY_MONITOR_KIND } from '../lib/nip66';
 
@@ -68,4 +68,64 @@ describe('RelayLiveness', () => {
     expect(screen.getByText(/No kind 30166 reports found/i)).toBeInTheDocument();
     expect(screen.queryByText(/offline/i)).not.toBeInTheDocument();
   });
+
+  it('does not show a green consensus banner when fresh monitors all report no RTT', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const monitors = [generateSecretKey(), generateSecretKey()].map((secret) => finalizeEvent({
+      kind: RELAY_DISCOVERY_KIND,
+      created_at: now - 30,
+      content: '',
+      tags: [['d', 'wss://relay.example.com/'], ['n', 'clearnet']],
+    }, secret));
+    mockQuery.mockImplementation((options: { filters: Array<{ kinds?: number[] }> }) => {
+      const kinds = options.filters?.[0]?.kinds ?? [];
+      if (kinds.includes(RELAY_DISCOVERY_KIND)) return { events: monitors, loading: false };
+      return { events: [], loading: false };
+    });
+
+    render(<RelayLiveness relayUrl="wss://relay.example.com" />);
+    expect(screen.getByText(/Monitors report no RTT \(suppressed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Consensus from 2 fresh monitors/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Mass-down guard active/i)).toBeInTheDocument();
+  });
+
+  it('updates freshness on a timer so ages go stale while the panel stays open', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_700_000_000_000));
+    try {
+      const secret = generateSecretKey();
+      const discovery = finalizeEvent({
+        kind: RELAY_DISCOVERY_KIND,
+        created_at: 1_700_000_000 - 240,
+        content: '',
+        tags: [['d', 'wss://relay.example.com/']],
+      }, secret);
+      const announcement = finalizeEvent({
+        kind: RELAY_MONITOR_KIND,
+        created_at: 1_700_000_000 - 240,
+        content: '',
+        tags: [['frequency', '60']],
+      }, secret);
+      mockQuery.mockImplementation((options: { filters: Array<{ kinds?: number[] }> }) => {
+        const kinds = options.filters?.[0]?.kinds ?? [];
+        if (kinds.includes(RELAY_DISCOVERY_KIND)) return { events: [discovery], loading: false };
+        if (kinds.includes(RELAY_MONITOR_KIND)) return { events: [announcement], loading: false };
+        return { events: [], loading: false };
+      });
+
+      render(<RelayLiveness relayUrl="wss://relay.example.com" />);
+      expect(screen.getAllByText(/^fresh$/i).length).toBeGreaterThan(0);
+      act(() => {
+        vi.advanceTimersByTime(120000);
+      });
+      expect(screen.getAllByText(/^stale$/i).length).toBeGreaterThan(0);
+      expect(screen.queryByText(/^fresh$/i)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });

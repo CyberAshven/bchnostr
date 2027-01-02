@@ -63,8 +63,18 @@ export const MAX_NIP29_TAG_ITEMS = 64;
 export const MAX_NIP29_TAG_STRING = 8192;
 export const MAX_NIP29_TOTAL_TAG_BYTES = 131072;
 export const MAX_NIP29_EVENT_CONTENT = 65536;
-export const MAX_NIP29_GROUP_LIST_ENTRIES = 500;
-export const MAX_NIP29_PINS = 500;
+export const MAX_NIP29_GROUP_LIST_ENTRIES = 200;
+export const MAX_NIP29_PINS = 250;
+export const MAX_NIP29_STORED_GROUPS = 200;
+export const MAX_NIP29_PENDING_META_EVENTS = 100;
+export const MAX_NIP29_PENDING_META_BYTES = 2 * 1024 * 1024;
+export const MAX_NIP29_META_EVENTS_PER_CONNECTION = 2000;
+export const MAX_NIP29_CACHED_ADMIN_GROUPS = 100;
+export const MAX_NIP29_CACHED_ADMINS_PER_GROUP = 100;
+export const MAX_NIP29_CACHED_ADMIN_CACHE_BYTES = 65536;
+export const NIP29_ADMIN_CACHE_STORAGE_KEY = 'bchnostr:nip29-admin-cache';
+export const MAX_NIP29_OUTBOX_RELAYS = 8;
+export const NIP29_DEFAULT_OUTBOX_RELAYS = ['wss://nos.lol/', 'wss://relay.primal.net/'];
 
 export interface Nip29Template {
   kind: number;
@@ -232,6 +242,12 @@ export function validateNip29Tags(tags: unknown): tags is string[][] {
     }
   }
   return true;
+}
+
+function assertTemplateTags(tags: string[][]): void {
+  if (!validateNip29Tags(tags)) {
+    throw new Error(`Event tags exceed NIP-29 limits (max ${MAX_NIP29_TAGS} tags and bounded item sizes)`);
+  }
 }
 
 /** Bounds check for a signed relay event before verifyEvent(). */
@@ -407,6 +423,7 @@ function buildMetadataTagFields(input: GroupMetadataInput): string[][] {
 export function buildGroupMetadataTemplate(input: GroupMetadataInput): Nip29Template {
   const groupId = assertGroupId(input.groupId);
   const tags = [['d', groupId], ...buildMetadataTagFields(input)];
+  assertTemplateTags(tags);
   return {
     kind: NIP29_GROUP_METADATA_KIND,
     content: '',
@@ -505,6 +522,7 @@ export function buildGroupAdminsTemplate(input: {
     count += 1;
     if (count > MAX_NIP29_TAGS - 2) throw new Error('Too many admins');
   }
+  assertTemplateTags(tags);
   return {
     kind: NIP29_GROUP_ADMINS_KIND,
     content: assertContent(input.content ?? '', 2000, 'Admins content'),
@@ -571,6 +589,7 @@ export function buildGroupMembersTemplate(input: {
     seen.add(pubkey);
     tags.push(['p', pubkey]);
   }
+  assertTemplateTags(tags);
   return {
     kind: NIP29_GROUP_MEMBERS_KIND,
     content: assertContent(input.content ?? '', 2000, 'Members content'),
@@ -633,6 +652,7 @@ export function buildGroupRolesTemplate(input: {
     if (description) tags.push(['role', name, description]);
     else tags.push(['role', name]);
   }
+  assertTemplateTags(tags);
   return {
     kind: NIP29_GROUP_ROLES_KIND,
     content: assertContent(input.content ?? '', 2000, 'Roles content'),
@@ -737,10 +757,12 @@ export function buildGroupPinsTemplate(input: {
   createdAt?: number;
 }): Nip29Template {
   const groupId = assertGroupId(input.groupId);
+  const tags = [['d', groupId], ...normalizePinRefs(input.refs)];
+  assertTemplateTags(tags);
   return {
     kind: NIP29_GROUP_PINS_KIND,
     content: '',
-    tags: [['d', groupId], ...normalizePinRefs(input.refs)],
+    tags,
     created_at: input.createdAt ?? Math.floor(Date.now() / 1000),
   };
 }
@@ -801,6 +823,7 @@ export function buildGroupMessageTemplate(input: {
   const uniqueRefs = [...new Set(refs.map(assertPreviousRef))];
   const tags: string[][] = [['h', groupId]];
   if (uniqueRefs.length > 0) tags.push(['previous', ...uniqueRefs]);
+  assertTemplateTags(tags);
   return {
     kind: NIP29_CHAT_KIND,
     content,
@@ -858,10 +881,12 @@ export function selectPreviousRefs(
 }
 
 function baseTemplate(kind: number, groupId: string, content: string, tags: string[][], createdAt?: number): Nip29Template {
+  const allTags = [['h', groupId], ...tags];
+  assertTemplateTags(allTags);
   return {
     kind,
     content,
-    tags: [['h', groupId], ...tags],
+    tags: allTags,
     created_at: createdAt ?? Math.floor(Date.now() / 1000),
   };
 }
@@ -1064,7 +1089,7 @@ export function parseGroupModerationEvent(event: unknown, expectedGroupId?: stri
       metadata.banner = clean;
     }
     if (parentTags.length === 1) {
-      if (!isValidNip29GroupId(parentTags[0][1])) return null;
+      if (!isValidNip29GroupId(parentTags[0][1]) || parentTags[0][1] === groupId) return null;
       metadata.parent = parentTags[0][1];
     } else {
       metadata.parent = null;
@@ -1225,6 +1250,7 @@ export function buildGroupListTemplate(input: {
     relays.add(relayUrl);
   }
   for (const relay of relays) tags.push(['r', relay]);
+  assertTemplateTags(tags);
   return {
     kind: NIP29_GROUP_LIST_KIND,
     content: '',
@@ -1265,6 +1291,29 @@ export function parseGroupList(event: unknown): GroupList | null {
   if (core.id) result.id = core.id;
   if (core.pubkey) result.pubkey = core.pubkey;
   return result;
+}
+
+/** Move a group's kind 10009 entry to another relay, preserving other entries. */
+export function mergeGroupListEntryForRelay(
+  entries: readonly GroupListEntry[],
+  input: { groupId: string; relayUrl: string; name?: string },
+): GroupListEntry[] {
+  const groupId = assertGroupId(input.groupId);
+  const relayUrl = normalizeWssRelayUrl(input.relayUrl);
+  if (!relayUrl) throw new Error('Migration relay must be an allowed wss:// relay');
+  const existingName = entries.find((entry) => entry.groupId === groupId && entry.name)?.name;
+  const remaining = entries
+    .filter((entry) => entry.groupId !== groupId)
+    .map((entry) => ({ ...entry }));
+  const name = input.name ?? existingName;
+  const next: GroupListEntry[] = [
+    ...remaining,
+    { groupId, relayUrl, ...(name ? { name } : {}) },
+  ];
+  if (next.length > MAX_NIP29_GROUP_LIST_ENTRIES) {
+    next.splice(0, next.length - MAX_NIP29_GROUP_LIST_ENTRIES);
+  }
+  return next;
 }
 
 export interface ParsedGroupReference {
@@ -1472,6 +1521,8 @@ export function detectGroupMigrationWarnings(input: {
   if (!current) return [];
   const byRelay = new Map<string, GroupMigrationWarning>();
   for (const source of input.sources) {
+    const role = source.role ?? 'unknown';
+    if (role === 'unknown') continue;
     const parsed = parseGroupList(source.event);
     if (!parsed) continue;
     const sourcePubkey = source.pubkey && isHex64(source.pubkey)
@@ -1491,7 +1542,6 @@ export function detectGroupMigrationWarnings(input: {
         };
         byRelay.set(entry.relayUrl, warning);
       }
-      const role = source.role ?? 'unknown';
       if (!warning.sources.some((s) => s.pubkey === sourcePubkey && s.role === role)) {
         warning.sources.push({ pubkey: sourcePubkey, role, createdAt: parsed.createdAt });
       }
@@ -1531,6 +1581,260 @@ export function classifyRelayOkError(message: string): RelayOkErrorKind {
   if (/\brate.?limit|\bslow down\b/i.test(text)) return 'rate-limited';
   if (/\binvalid\b|\bmalformed\b|\bbad\b/i.test(text)) return 'invalid';
   return 'other';
+}
+
+// ── Bounded in-memory queues and group records ────────────────────
+
+export interface Nip29PendingQueue<T> {
+  items: T[];
+  bytes: number;
+  dropped: number;
+}
+
+export function createNip29PendingQueue<T>(): Nip29PendingQueue<T> {
+  return { items: [], bytes: 0, dropped: 0 };
+}
+
+/** Conservative UTF-16 byte estimate for one event before it is buffered. */
+export function estimateNip29EventBytes(event: unknown): number {
+  try {
+    return JSON.stringify(event).length * 2;
+  } catch {
+    return MAX_NIP29_PENDING_META_BYTES + 1;
+  }
+}
+
+export function enqueueNip29PendingEvent<T>(
+  queue: Nip29PendingQueue<T>,
+  item: T,
+  sizeBytes: number,
+  maxItems = MAX_NIP29_PENDING_META_EVENTS,
+  maxBytes = MAX_NIP29_PENDING_META_BYTES,
+): boolean {
+  const size = Number.isFinite(sizeBytes) && sizeBytes > 0 ? Math.ceil(sizeBytes) : 1;
+  if (queue.items.length >= maxItems || queue.bytes + size > maxBytes) {
+    queue.dropped += 1;
+    return false;
+  }
+  queue.items.push(item);
+  queue.bytes += size;
+  return true;
+}
+
+export function drainNip29PendingQueue<T>(queue: Nip29PendingQueue<T>): T[] {
+  const items = queue.items;
+  queue.items = [];
+  queue.bytes = 0;
+  return items;
+}
+
+/**
+ * Insert or replace a newest-per-group record while capping distinct groups.
+ * When full, the oldest stored group (by createdAt then id) is dropped.
+ */
+export function upsertBoundedGroupRecord<T extends { groupId: string; createdAt: number; id?: string }>(
+  record: Record<string, T>,
+  value: T,
+  maxEntries = MAX_NIP29_STORED_GROUPS,
+): Record<string, T> {
+  const limit = Math.max(1, Math.floor(maxEntries));
+  const existing = record[value.groupId];
+  if (existing) {
+    if (existing.createdAt > value.createdAt) return record;
+    if (existing.createdAt === value.createdAt && (existing.id ?? '') >= (value.id ?? '')) return record;
+    return { ...record, [value.groupId]: value };
+  }
+  if (Object.keys(record).length < limit) {
+    return { ...record, [value.groupId]: value };
+  }
+  const oldest = Object.entries(record).sort((a, b) => {
+    const byTime = a[1].createdAt - b[1].createdAt;
+    if (byTime !== 0) return byTime;
+    return (a[1].id ?? '').localeCompare(b[1].id ?? '') || a[0].localeCompare(b[0]);
+  })[0];
+  const next = { ...record };
+  if (oldest) delete next[oldest[0]];
+  next[value.groupId] = value;
+  return next;
+}
+
+// ── Persisted admin cache (scoped by relay + group) ───────────────
+
+export interface CachedGroupAdmins {
+  relayUrl: string;
+  groupId: string;
+  admins: string[];
+  updatedAt: number;
+}
+
+function normalizeCachedGroupAdmins(raw: unknown): CachedGroupAdmins | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.relayUrl !== 'string' || typeof raw.groupId !== 'string') return null;
+  const relayUrl = normalizeWssRelayUrl(raw.relayUrl);
+  if (!relayUrl || !isValidNip29GroupId(raw.groupId)) return null;
+  if (!Array.isArray(raw.admins)) return null;
+  const admins: string[] = [];
+  for (const admin of raw.admins) {
+    if (!isHex64(admin)) continue;
+    const pubkey = normalizeHex64(admin);
+    if (!admins.includes(pubkey)) admins.push(pubkey);
+    if (admins.length >= MAX_NIP29_CACHED_ADMINS_PER_GROUP) break;
+  }
+  const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt >= 0
+    ? Math.floor(raw.updatedAt)
+    : 0;
+  return { relayUrl, groupId: raw.groupId, admins, updatedAt };
+}
+
+function pruneAdminCache(records: readonly CachedGroupAdmins[]): CachedGroupAdmins[] {
+  const byKey = new Map<string, CachedGroupAdmins>();
+  for (const record of records) {
+    const normalized = normalizeCachedGroupAdmins(record);
+    if (!normalized) continue;
+    const key = `${normalized.relayUrl}\n${normalized.groupId}`;
+    const existing = byKey.get(key);
+    if (!existing || normalized.updatedAt > existing.updatedAt) {
+      byKey.set(key, normalized);
+    }
+  }
+  const sorted = [...byKey.values()].sort((a, b) => b.updatedAt - a.updatedAt
+    || a.relayUrl.localeCompare(b.relayUrl)
+    || a.groupId.localeCompare(b.groupId))
+    .slice(0, MAX_NIP29_CACHED_ADMIN_GROUPS);
+  while (sorted.length > 0 && JSON.stringify(sorted).length > MAX_NIP29_CACHED_ADMIN_CACHE_BYTES) {
+    sorted.pop();
+  }
+  return sorted;
+}
+
+export function parseGroupAdminCache(raw: unknown): CachedGroupAdmins[] {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    if (!raw || raw.length > MAX_NIP29_CACHED_ADMIN_CACHE_BYTES * 2) return [];
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) return [];
+  const records: CachedGroupAdmins[] = [];
+  for (const item of parsed.slice(0, MAX_NIP29_CACHED_ADMIN_GROUPS * 2)) {
+    const normalized = normalizeCachedGroupAdmins(item);
+    if (normalized) records.push(normalized);
+  }
+  return pruneAdminCache(records);
+}
+
+export function serializeGroupAdminCache(records: readonly CachedGroupAdmins[]): string {
+  return JSON.stringify(pruneAdminCache(records));
+}
+
+export function upsertGroupAdminCache(
+  records: readonly CachedGroupAdmins[],
+  input: { relayUrl: string; groupId: string; admins: readonly string[]; updatedAt?: number },
+): CachedGroupAdmins[] {
+  const incoming = normalizeCachedGroupAdmins({
+    relayUrl: input.relayUrl,
+    groupId: input.groupId,
+    admins: input.admins,
+    updatedAt: input.updatedAt ?? Math.floor(Date.now() / 1000),
+  });
+  const base = pruneAdminCache(records);
+  if (!incoming) return base;
+  const existing = base.find((record) => record.relayUrl === incoming.relayUrl && record.groupId === incoming.groupId);
+  if (existing && existing.updatedAt > incoming.updatedAt) return base;
+  const withoutGroup = base.filter((record) => !(record.relayUrl === incoming.relayUrl && record.groupId === incoming.groupId));
+  if (incoming.admins.length === 0) return pruneAdminCache(withoutGroup);
+  return pruneAdminCache([...withoutGroup, incoming]);
+}
+
+export function cachedAdminPubkeys(
+  records: readonly CachedGroupAdmins[],
+  filter: { relayUrl?: string; groupId?: string } = {},
+): string[] {
+  const relayUrl = filter.relayUrl ? normalizeWssRelayUrl(filter.relayUrl) : null;
+  if (filter.relayUrl && !relayUrl) return [];
+  const result: string[] = [];
+  for (const record of records) {
+    if (relayUrl && record.relayUrl !== relayUrl) continue;
+    if (filter.groupId && record.groupId !== filter.groupId) continue;
+    for (const admin of record.admins) {
+      if (!result.includes(admin)) result.push(admin);
+    }
+  }
+  return result;
+}
+
+export function cachedGroupIds(
+  records: readonly CachedGroupAdmins[],
+  filter: { relayUrl?: string } = {},
+): string[] {
+  const relayUrl = filter.relayUrl ? normalizeWssRelayUrl(filter.relayUrl) : null;
+  if (filter.relayUrl && !relayUrl) return [];
+  const result: string[] = [];
+  for (const record of records) {
+    if (relayUrl && record.relayUrl !== relayUrl) continue;
+    if (!result.includes(record.groupId)) result.push(record.groupId);
+  }
+  return result;
+}
+
+export function cachedAdminsForGroup(
+  records: readonly CachedGroupAdmins[],
+  groupId: string,
+  relayUrl?: string | null,
+): string[] {
+  if (!isValidNip29GroupId(groupId)) return [];
+  const normalizedRelay = relayUrl ? normalizeWssRelayUrl(relayUrl) : null;
+  if (normalizedRelay) {
+    const current = cachedAdminPubkeys(records.filter((record) => record.relayUrl === normalizedRelay), { groupId });
+    if (current.length > 0) return current;
+  }
+  return cachedAdminPubkeys(records, { groupId });
+}
+
+/** Parse configured read/outbox relays for NIP-29 migration checks, bounded. */
+export function collectNip29OutboxRelays(config: unknown): string[] {
+  let parsed: unknown = config;
+  if (typeof config === 'string') {
+    if (!config || config.length > 500000) return [...NIP29_DEFAULT_OUTBOX_RELAYS];
+    try {
+      parsed = JSON.parse(config);
+    } catch {
+      return [...NIP29_DEFAULT_OUTBOX_RELAYS];
+    }
+  }
+  const relays: string[] = [];
+  if (isRecord(parsed) && isRecord(parsed.relayMetadata) && Array.isArray(parsed.relayMetadata.relays)) {
+    for (const entry of parsed.relayMetadata.relays.slice(0, 100)) {
+      if (!isRecord(entry) || entry.read === false || typeof entry.url !== 'string') continue;
+      const normalized = normalizeWssRelayUrl(entry.url);
+      if (!normalized || relays.includes(normalized)) continue;
+      relays.push(normalized);
+      if (relays.length >= MAX_NIP29_OUTBOX_RELAYS) break;
+    }
+  }
+  if (relays.length === 0) {
+    for (const raw of NIP29_DEFAULT_OUTBOX_RELAYS) {
+      const normalized = normalizeWssRelayUrl(raw);
+      if (normalized && !relays.includes(normalized)) relays.push(normalized);
+    }
+  }
+  return relays.slice(0, MAX_NIP29_OUTBOX_RELAYS);
+}
+
+export function isNip29RelaySelfMismatch(
+  expected: string | null | undefined,
+  actual: string | null | undefined,
+): boolean {
+  if (!expected || !actual) return false;
+  if (!isHex64(expected) || !isHex64(actual)) return false;
+  return expected.toLowerCase() !== actual.toLowerCase();
+}
+
+export function isNip29AuthRetryable(message: string, authPending: boolean): boolean {
+  return /auth-required/i.test(message) || authPending;
 }
 
 export function relayOkErrorLabel(kind: RelayOkErrorKind): string {

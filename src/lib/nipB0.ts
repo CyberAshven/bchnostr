@@ -16,6 +16,9 @@ export interface NipB0Template {
 
 export interface WebBookmark {
   kind: typeof WEB_BOOKMARK_KIND;
+  /** Raw `d` tag value exactly as authored, used for address / kind 5 coordinates. */
+  rawD: string;
+  /** Normalized URI used for display and href reconstruction. */
   d: string;
   href: string;
   title?: string;
@@ -162,11 +165,19 @@ function cleanTopics(topics: readonly unknown[]): string[] {
   return result;
 }
 
-export function webBookmarkAddress(pubkey: string, dOrUrl: string): string | null {
+export function webBookmarkAddress(
+  pubkey: string,
+  dOrUrl: string,
+  options: { raw?: boolean } = {},
+): string | null {
   if (!isHex64(pubkey)) return null;
-  const d = normalizeBookmarkUri(dOrUrl);
-  if (!d) return null;
-  return `${WEB_BOOKMARK_KIND}:${pubkey.toLowerCase()}:${d}`;
+  const normalized = normalizeBookmarkUri(dOrUrl);
+  if (!normalized) return null;
+  if (options.raw) {
+    if (typeof dOrUrl !== 'string' || !dOrUrl || dOrUrl.length > 2048) return null;
+    return `${WEB_BOOKMARK_KIND}:${pubkey.toLowerCase()}:${dOrUrl}`;
+  }
+  return `${WEB_BOOKMARK_KIND}:${pubkey.toLowerCase()}:${normalized}`;
 }
 
 export function buildWebBookmarkTemplate(input: WebBookmarkInput): NipB0Template {
@@ -211,7 +222,8 @@ export function parseWebBookmark(event: unknown): WebBookmark | null {
   const tags = event.tags as string[][];
   const dTags = tags.filter((tag) => tag[0] === 'd');
   if (dTags.length !== 1 || typeof dTags[0][1] !== 'string') return null;
-  const d = normalizeBookmarkUri(dTags[0][1]);
+  const rawD = dTags[0][1];
+  const d = normalizeBookmarkUri(rawD);
   if (!d) return null;
   const href = bookmarkHref(d);
   if (!href) return null;
@@ -235,6 +247,7 @@ export function parseWebBookmark(event: unknown): WebBookmark | null {
 
   const bookmark: WebBookmark = {
     kind: WEB_BOOKMARK_KIND,
+    rawD,
     d,
     href,
     description,
@@ -245,7 +258,7 @@ export function parseWebBookmark(event: unknown): WebBookmark | null {
   if (publishedAt !== undefined) bookmark.publishedAt = publishedAt;
   if (isHex64(event.pubkey)) {
     bookmark.author = event.pubkey.toLowerCase();
-    bookmark.address = `${WEB_BOOKMARK_KIND}:${bookmark.author}:${d}`;
+    bookmark.address = webBookmarkAddress(bookmark.author, rawD, { raw: true }) ?? undefined;
   }
   if (isHex64(event.id)) bookmark.id = event.id.toLowerCase();
   return bookmark;
@@ -255,10 +268,12 @@ export function parseWebBookmark(event: unknown): WebBookmark | null {
 export function buildWebBookmarkDeleteTemplate(input: {
   pubkey: string;
   dOrUrl: string;
+  /** Preserve dOrUrl as the exact raw coordinate instead of normalizing it. */
+  raw?: boolean;
   reason?: string;
   createdAt?: number;
 }): NipB0Template {
-  const address = webBookmarkAddress(input.pubkey, input.dOrUrl);
+  const address = webBookmarkAddress(input.pubkey, input.dOrUrl, { raw: input.raw === true });
   if (!address) throw new Error('Cannot delete bookmark: invalid pubkey or bookmark URL');
   const reason = cleanText(input.reason ?? '', 500);
   return {

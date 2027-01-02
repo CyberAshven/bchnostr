@@ -207,13 +207,21 @@ export default function BookmarksPage() {
     allRelays: true,
   });
 
+  // Retain the last non-empty events list so the Posts tab does not flash empty
+  // while a background refetch temporarily resolves with no events.
+  const [retainedEvents, setRetainedEvents] = useState(events);
+  if (events.length > 0 && events !== retainedEvents) {
+    setRetainedEvents(events);
+  }
+  const stableEvents = events.length > 0 ? events : retainedEvents;
+
   const loading = tab === 'web' ? webBookmarks.loading : bookmarksLoading || eventsLoading;
 
   // Sort events to match bookmark order (newest bookmarks first)
   // Filter to only events that are still in the bookmark list
   const sortedEvents = useMemo(() => {
     const bookmarkSet = new Set(bookmarks);
-    return [...events]
+    return [...stableEvents]
       .filter(e => bookmarkSet.has(e.id))
       .sort((a, b) => {
         const aIdx = bookmarks.indexOf(a.id);
@@ -221,7 +229,7 @@ export default function BookmarksPage() {
         // Later in the array = newer bookmark = show first
         return bIdx - aIdx;
       });
-  }, [events, bookmarks]);
+  }, [stableEvents, bookmarks]);
 
   const subtitle = tab === 'posts'
     ? (bookmarks.length > 0 ? `${bookmarks.length} saved post${bookmarks.length !== 1 ? 's' : ''}` : 'Save posts to read later')
