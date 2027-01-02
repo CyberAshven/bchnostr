@@ -18,6 +18,8 @@ import { fetchRelayInfo } from '../lib/nip11';
 import { normalizeWssRelayUrl } from '../lib/relayPolicy';
 import {
   MAX_NIP29_EVENT_CONTENT,
+  MAX_NIP29_META_EVENTS_PER_CONNECTION,
+  NIP29_ADMIN_CACHE_STORAGE_KEY,
   NIP29_CLIENT_WRITABLE_KINDS,
   NIP29_GROUP_ADMINS_KIND,
   NIP29_GROUP_LIST_KIND,
@@ -28,12 +30,23 @@ import {
   buildGroupMessageTemplate,
   buildJoinRequestTemplate,
   buildLeaveRequestTemplate,
+  cachedAdminPubkeys,
+  cachedAdminsForGroup,
+  cachedGroupIds,
   classifyRelayOkError,
+  collectNip29OutboxRelays,
+  createNip29PendingQueue,
   detectGroupMigrationWarnings,
+  drainNip29PendingQueue,
+  enqueueNip29PendingEvent,
+  estimateNip29EventBytes,
   getMembershipState,
   isGroupAdmin,
+  isNip29AuthRetryable,
+  isNip29RelaySelfMismatch,
   isValidNip29GroupId,
   parseGroupAdmins,
+  parseGroupAdminCache,
   parseGroupList,
   parseGroupMembers,
   parseGroupMessage,
@@ -43,9 +56,13 @@ import {
   parseGroupPins,
   parseGroupRoles,
   selectPreviousRefs,
+  serializeGroupAdminCache,
+  upsertBoundedGroupRecord,
+  upsertGroupAdminCache,
   validateNip29SignedEvent,
   validateNip29Tags,
   buildSubgroupTree,
+  type CachedGroupAdmins,
   type GroupAdmins,
   type GroupList,
   type GroupListEntry,
@@ -133,16 +150,28 @@ function fetchSigner(): RelayGroupSigner | null {
   return signer ?? null;
 }
 
-function upsertGroupRecord<T extends { groupId: string; createdAt: number; id?: string }>(
-  record: Record<string, T>,
-  value: T,
-): Record<string, T> {
-  const existing = record[value.groupId];
-  if (existing) {
-    if (existing.createdAt > value.createdAt) return record;
-    if (existing.createdAt === value.createdAt && (existing.id ?? '') >= (value.id ?? '')) return record;
+function loadCachedGroupAdmins(): CachedGroupAdmins[] {
+  try {
+    return parseGroupAdminCache(localStorage.getItem(NIP29_ADMIN_CACHE_STORAGE_KEY));
+  } catch {
+    return [];
   }
-  return { ...record, [value.groupId]: value };
+}
+
+function persistCachedGroupAdmins(records: readonly CachedGroupAdmins[]): void {
+  try {
+    localStorage.setItem(NIP29_ADMIN_CACHE_STORAGE_KEY, serializeGroupAdminCache(records));
+  } catch {
+    // localStorage may be unavailable or full
+  }
+}
+
+function loadOutboxRelays(): string[] {
+  try {
+    return collectNip29OutboxRelays(localStorage.getItem('nostr:app-config'));
+  } catch {
+    return collectNip29OutboxRelays(null);
+  }
 }
 
 function upsertListEvent(
@@ -199,15 +228,25 @@ export interface UseRelayGroupsOptions {
   relay: string;
   userPubkey?: string | null;
   selectedGroupId?: string | null;
+  expectedRelaySelfPubkey?: string | null;
 }
 
-export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledSelectedGroupId }: UseRelayGroupsOptions) {
+export function useRelayGroups({
+  relay,
+  userPubkey,
+  selectedGroupId: controlledSelectedGroupId,
+  expectedRelaySelfPubkey,
+}: UseRelayGroupsOptions) {
   const normalizedRelay = useMemo(() => normalizeWssRelayUrl(relay), [relay]);
   const relayInputPresent = relay.trim().length > 0;
   const relayError = normalizedRelay ? null : relayInputPresent ? 'Relay URL must be an allowed wss:// relay' : null;
   const normalizedUser = userPubkey && /^[0-9a-f]{64}$/i.test(userPubkey) ? userPubkey.toLowerCase() : null;
+  const normalizedExpectedSelf = expectedRelaySelfPubkey && /^[0-9a-f]{64}$/i.test(expectedRelaySelfPubkey)
+    ? expectedRelaySelfPubkey.toLowerCase()
+    : null;
 
   const [connection, setConnection] = useState<RelayGroupConnectionStatus>('idle');
+  const [connectedRelayUrl, setConnectedRelayUrl] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [relaySelfPubkey, setRelaySelfPubkey] = useState<string | null>(null);
   const [relayInfoError, setRelayInfoError] = useState<string | null>(null);
@@ -217,8 +256,11 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
   const [loading, setLoading] = useState(false);
   const [lastNotice, setLastNotice] = useState<string | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [cachedAdminRecords, setCachedAdminRecords] = useState<CachedGroupAdmins[]>(() => loadCachedGroupAdmins());
+  const [outboxListEventsByAuthor, setOutboxListEventsByAuthor] = useState<Record<string, Event>>({});
 
   const storeRef = useRef<GroupsStore>(store);
+  const cachedAdminRecordsRef = useRef<CachedGroupAdmins[]>(cachedAdminRecords);
   const selectedGroupIdRef = useRef<string | null>(controlledSelectedGroupId ?? null);
   const socketRef = useRef<WebSocket | null>(null);
   const sendSignedRef = useRef<((event: Event) => Promise<GroupPublishResult>) | null>(null);
@@ -228,23 +270,28 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
   const adminPubkeysRef = useRef<Set<string>>(new Set());
   const friendPubkeysRef = useRef<string[]>([]);
   const generationRef = useRef(0);
+  const outboxSubCounterRef = useRef(0);
 
   const commitStore = useCallback((updater: (prev: GroupsStore) => GroupsStore) => {
     const next = updater(storeRef.current);
     storeRef.current = next;
     setStore(next);
-  }, []);
+  }, [setStore]);
 
   const selectedGroupId = controlledSelectedGroupId !== undefined
     ? controlledSelectedGroupId
     : selectedGroupIdState;
+  const relaySelfMismatch = isNip29RelaySelfMismatch(normalizedExpectedSelf, relaySelfPubkey);
+  const relaySelfUnverified = Boolean(normalizedExpectedSelf && !relaySelfPubkey);
+  const relaySelfMatchesExpected = !normalizedExpectedSelf || relaySelfPubkey === normalizedExpectedSelf;
+  const pinnedUnavailable = !normalizedRelay || connection === 'disconnected' || connection === 'error';
 
   const selectGroup = useCallback((id: string | null) => {
     const next = id && isValidNip29GroupId(id) ? id : null;
     if (controlledSelectedGroupId === undefined) setSelectedGroupIdState(next);
     selectedGroupIdRef.current = next;
     groupSyncRef.current?.();
-  }, [controlledSelectedGroupId]);
+  }, [controlledSelectedGroupId, setSelectedGroupIdState]);
 
   useEffect(() => {
     selectedGroupIdRef.current = selectedGroupId;
@@ -260,20 +307,28 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
     let ws: WebSocket | null = null;
     let selfResolved = false;
     let relaySelf: string | null = null;
-    let pendingMetaEvents: Event[] = [];
+    const pendingMetaQueue = createNip29PendingQueue<Event>();
+    let metaEventsReceived = 0;
     let subCounter = 0;
     let groupSub: { id: string; groupId: string } | null = null;
     let migrationSub: { id: string; key: string } | null = null;
     let authChain: Promise<void> = Promise.resolve();
     let authCompleted = false;
+    let authPendingCount = 0;
 
     activeSubsRef.current = new Map();
-    adminPubkeysRef.current = new Set();
+    const restoredAdminCache = loadCachedGroupAdmins();
+    const cacheChanged = serializeGroupAdminCache(restoredAdminCache) !== serializeGroupAdminCache(cachedAdminRecordsRef.current);
+    if (restoredAdminCache.length > 0) {
+      cachedAdminRecordsRef.current = restoredAdminCache;
+    }
+    adminPubkeysRef.current = new Set(cachedAdminPubkeys(cachedAdminRecordsRef.current, { relayUrl }));
     friendPubkeysRef.current = [];
     storeRef.current = emptyStore();
     queueMicrotask(() => {
       if (cancelled || generation !== generationRef.current) return;
-      setFriendPubkeys([]);
+      if (cacheChanged) setCachedAdminRecords(cachedAdminRecordsRef.current);
+      setFriendPubkeys((prev) => (prev.length === 0 ? prev : []));
       setStore(emptyStore());
       setRelaySelfPubkey(null);
       setRelayInfoError(null);
@@ -344,12 +399,30 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const authWs = ws;
       const authGen = generation;
+      authPendingCount += 1;
       authChain = authChain.then(async () => {
-        const ok = await answerRelayAuth(authWs, relayUrl, challenge);
-        if (!ok || cancelled || authGen !== generationRef.current) return;
-        authCompleted = true;
-        resendSubs();
-        resendPendingAfterAuth();
+        try {
+          const ok = await answerRelayAuth(authWs, relayUrl, challenge);
+          if (cancelled || authGen !== generationRef.current) return;
+          if (!ok) {
+            for (const pending of [...pendingMap.values()]) {
+              if (pending.needsAuth) {
+                finishPending(pending, {
+                  accepted: false,
+                  message: 'Relay AUTH failed',
+                  errorKind: 'auth',
+                  eventId: pending.event.id,
+                });
+              }
+            }
+            return;
+          }
+          authCompleted = true;
+          resendSubs();
+          resendPendingAfterAuth();
+        } finally {
+          authPendingCount = Math.max(0, authPendingCount - 1);
+        }
       });
     };
 
@@ -444,52 +517,60 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
     const processMetaEvent = (event: Event) => {
       if (!NIP29_RELAY_AUTHORED_KINDS.has(event.kind)) return;
       if (!relaySelf) {
-        if (!selfResolved && pendingMetaEvents.length < 1000) pendingMetaEvents.push(event);
+        if (!selfResolved) {
+          enqueueNip29PendingEvent(pendingMetaQueue, event, estimateNip29EventBytes(event));
+        }
         return;
       }
       if (event.pubkey !== relaySelf) return;
       if (event.kind === 39000) {
         const metadata = parseGroupMetadata(event);
         if (metadata) {
-          commitStore((prev) => ({ ...prev, metadata: upsertGroupRecord(prev.metadata, metadata) }));
+          commitStore((prev) => ({ ...prev, metadata: upsertBoundedGroupRecord(prev.metadata, metadata) }));
         }
         return;
       }
       if (event.kind === NIP29_GROUP_ADMINS_KIND) {
         const admins = parseGroupAdmins(event);
         if (admins) {
-          let changed = false;
-          for (const admin of admins.admins) {
-            if (!adminPubkeysRef.current.has(admin.pubkey)) {
-              adminPubkeysRef.current.add(admin.pubkey);
-              changed = true;
-            }
-          }
-          commitStore((prev) => ({ ...prev, admins: upsertGroupRecord(prev.admins, admins) }));
-          if (changed) updateMigrationSub();
+          const updatedCache = upsertGroupAdminCache(cachedAdminRecordsRef.current, {
+            relayUrl,
+            groupId: admins.groupId,
+            admins: admins.admins.map((admin) => admin.pubkey),
+            updatedAt: admins.createdAt,
+          });
+          cachedAdminRecordsRef.current = updatedCache;
+          persistCachedGroupAdmins(updatedCache);
+          setCachedAdminRecords(updatedCache);
+          adminPubkeysRef.current = new Set(cachedAdminPubkeys(updatedCache, { relayUrl }));
+          commitStore((prev) => ({ ...prev, admins: upsertBoundedGroupRecord(prev.admins, admins) }));
+          updateMigrationSub();
         }
         return;
       }
       if (event.kind === 39002) {
         const members = parseGroupMembers(event);
-        if (members) commitStore((prev) => ({ ...prev, members: upsertGroupRecord(prev.members, members) }));
+        if (members) commitStore((prev) => ({ ...prev, members: upsertBoundedGroupRecord(prev.members, members) }));
         return;
       }
       if (event.kind === 39003) {
         const roles = parseGroupRoles(event);
-        if (roles) commitStore((prev) => ({ ...prev, roles: upsertGroupRecord(prev.roles, roles) }));
+        if (roles) commitStore((prev) => ({ ...prev, roles: upsertBoundedGroupRecord(prev.roles, roles) }));
         return;
       }
       if (event.kind === 39004) {
         const participants = parseGroupLivekitParticipants(event);
         if (participants) {
-          commitStore((prev) => ({ ...prev, participants: upsertGroupRecord(prev.participants, participants) }));
+          commitStore((prev) => ({
+            ...prev,
+            participants: upsertBoundedGroupRecord(prev.participants, participants),
+          }));
         }
         return;
       }
       if (event.kind === 39005) {
         const pins = parseGroupPins(event);
-        if (pins) commitStore((prev) => ({ ...prev, pins: upsertGroupRecord(prev.pins, pins) }));
+        if (pins) commitStore((prev) => ({ ...prev, pins: upsertBoundedGroupRecord(prev.pins, pins) }));
       }
     };
 
@@ -499,8 +580,7 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
       relaySelf = self;
       setRelaySelfPubkey(self);
       setRelayInfoError(error);
-      const queued = pendingMetaEvents;
-      pendingMetaEvents = [];
+      const queued = drainNip29PendingQueue(pendingMetaQueue);
       if (self) for (const event of queued) processMetaEvent(event);
     };
 
@@ -578,6 +658,8 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
       }
 
       if (NIP29_RELAY_AUTHORED_KINDS.has(event.kind)) {
+        if (metaEventsReceived >= MAX_NIP29_META_EVENTS_PER_CONNECTION) return;
+        metaEventsReceived += 1;
         processMetaEvent(event);
         return;
       }
@@ -641,6 +723,7 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
     ws.onopen = () => {
       if (cancelled || generation !== generationRef.current) return;
       setConnection('connected');
+      setConnectedRelayUrl(relayUrl);
       setConnectionError(null);
       resendSubs();
       updateMigrationSub();
@@ -700,9 +783,9 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
           });
           return;
         }
-        if (/auth-required|restricted/i.test(message) && pending.authRetries < 1) {
+        if (isNip29AuthRetryable(message, authPendingCount > 0) && pending.authRetries < 1) {
           pending.authRetries += 1;
-          if (authCompleted) {
+          if (authCompleted && authPendingCount === 0) {
             sendJson(['EVENT', pending.event]);
           } else {
             pending.needsAuth = true;
@@ -726,6 +809,7 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
     ws.onclose = (event) => {
       if (cancelled || generation !== generationRef.current) return;
       setConnection('disconnected');
+      setConnectedRelayUrl(null);
       setConnectionError(`Relay connection closed${event.code ? ` (${event.code})` : ''}`);
       setLoading(false);
       for (const pending of [...pendingMap.values()]) {
@@ -766,9 +850,136 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
     };
   }, [normalizedRelay, normalizedUser, refreshNonce, commitStore]);
 
+  // Independent kind:10009 migration/fork check over the user's configured
+  // read/outbox relays. This does not use the pinned group socket or generic
+  // Nostr hooks/cache, and also runs while the pinned relay is unavailable.
+  useEffect(() => {
+    const authorSet = new Set<string>();
+    for (const pubkey of cachedAdminPubkeys(cachedAdminRecords)) authorSet.add(pubkey);
+    for (const pubkey of friendPubkeys) authorSet.add(pubkey);
+    if (normalizedUser) authorSet.add(normalizedUser);
+    const authors = [...authorSet]
+      .filter((pubkey) => /^[0-9a-f]{64}$/i.test(pubkey))
+      .slice(0, 150)
+      .sort();
+    if (authors.length === 0) return;
+    const relays = loadOutboxRelays();
+    if (relays.length === 0) return;
+    const authorLookup = new Set(authors);
+    const filter = {
+      kinds: [NIP29_GROUP_LIST_KIND],
+      authors,
+      limit: Math.min(400, authors.length * 2 + 10),
+    };
+    let cancelled = false;
+    const sockets: WebSocket[] = [];
+    const timers: ReturnType<typeof setTimeout>[] = [];
+
+    for (const outboxRelay of relays) {
+      try {
+        const ws = new WebSocket(outboxRelay);
+        sockets.push(ws);
+        let finished = false;
+        outboxSubCounterRef.current += 1;
+        const subId = `n29mig_${outboxSubCounterRef.current}`.slice(0, 64);
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          try {
+            ws.close();
+          } catch {
+            // ignore close failures
+          }
+        };
+        timers.push(setTimeout(finish, 8000));
+        ws.onopen = () => {
+          if (cancelled || finished) return;
+          try {
+            ws.send(JSON.stringify(['REQ', subId, filter]));
+          } catch {
+            finish();
+          }
+        };
+        ws.onmessage = (messageEvent) => {
+          if (cancelled || finished) return;
+          if (typeof messageEvent.data !== 'string' || messageEvent.data.length > 512 * 1024) return;
+          let data: unknown;
+          try {
+            data = JSON.parse(messageEvent.data);
+          } catch {
+            return;
+          }
+          if (!Array.isArray(data) || data.length < 2) return;
+          if (data[0] === 'AUTH' && typeof data[1] === 'string' && data[1].length <= 512) {
+            void answerRelayAuth(ws, outboxRelay, data[1]).then((ok) => {
+              if (!ok || cancelled || finished || ws.readyState !== WebSocket.OPEN) return;
+              try {
+                ws.send(JSON.stringify(['REQ', subId, filter]));
+              } catch {
+                finish();
+              }
+            });
+            return;
+          }
+          if (data[0] === 'EOSE' && data[1] === subId) {
+            finish();
+            return;
+          }
+          if (data[0] !== 'EVENT' || data[1] !== subId) return;
+          const raw = data[2];
+          if (!validateNip29SignedEvent(raw)) return;
+          let event: Event;
+          try {
+            if (!verifyEvent(raw)) return;
+            event = raw;
+          } catch {
+            return;
+          }
+          if (event.kind !== NIP29_GROUP_LIST_KIND || !authorLookup.has(event.pubkey)) return;
+          if (!parseGroupList(event)) return;
+          if (cancelled || finished) return;
+          setOutboxListEventsByAuthor((prev) => {
+            const next = upsertListEvent(prev, event);
+            const keys = Object.keys(next);
+            if (keys.length <= 200) return next;
+            const trimmed = { ...next };
+            const oldest = keys.sort((a, b) => next[a].created_at - next[b].created_at);
+            for (const key of oldest.slice(0, keys.length - 200)) delete trimmed[key];
+            return trimmed;
+          });
+        };
+        ws.onerror = finish;
+        ws.onclose = finish;
+      } catch {
+        // skip unusable relay entries; never affects pinned connectivity
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      for (const timer of timers) clearTimeout(timer);
+      for (const ws of sockets) {
+        try {
+          ws.close();
+        } catch {
+          // ignore close failures
+        }
+      }
+    };
+  }, [normalizedUser, friendPubkeys, cachedAdminRecords, pinnedUnavailable, refreshNonce]);
+
   const publishTemplate = useCallback(async (template: Nip29Template): Promise<GroupPublishResult> => {
     if (!NIP29_CLIENT_WRITABLE_KINDS.has(template.kind)) {
       return { accepted: false, message: 'This event kind is relay-generated and cannot be published by a client', errorKind: 'invalid' };
+    }
+    if (!relaySelfMatchesExpected) {
+      return {
+        accepted: false,
+        message: relaySelfMismatch
+          ? 'Relay NIP-11 self pubkey does not match the group naddr pubkey; writes are disabled'
+          : 'Waiting for the relay NIP-11 self pubkey before enabling group writes',
+        errorKind: 'invalid',
+      };
     }
     if (!Number.isInteger(template.kind) || template.kind < 0 || template.kind > 65535) {
       return { accepted: false, message: 'Invalid event kind', errorKind: 'invalid' };
@@ -827,7 +1038,7 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
         errorKind: 'signer',
       };
     }
-  }, [normalizedRelay, normalizedUser]);
+  }, [normalizedRelay, normalizedUser, relaySelfMatchesExpected, relaySelfMismatch]);
 
   const sendMessage = useCallback(async (groupId: string, content: string): Promise<GroupPublishResult> => {
     if (!isValidNip29GroupId(groupId)) {
@@ -892,7 +1103,7 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
 
   const refresh = useCallback(() => {
     setRefreshNonce((value) => value + 1);
-  }, []);
+  }, [setRefreshNonce]);
 
   const groups = useMemo(() => Object.values(store.metadata), [store.metadata]);
   const groupTree: SubgroupTree = useMemo(() => buildSubgroupTree(groups), [groups]);
@@ -907,32 +1118,45 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
   const currentRelayUrl = normalizedRelay;
   const migrationWarnings: GroupMigrationWarning[] = useMemo(() => {
     if (!currentRelayUrl) return [];
-    const adminPubkeys = new Set<string>();
-    for (const admins of Object.values(store.admins)) {
-      for (const admin of admins.admins) adminPubkeys.add(admin.pubkey);
+    const combinedListEvents: Record<string, Event> = { ...outboxListEventsByAuthor };
+    for (const [pubkey, event] of Object.entries(store.listEventsByAuthor)) {
+      const existing = combinedListEvents[pubkey];
+      if (!existing || event.created_at > existing.created_at
+        || (event.created_at === existing.created_at && event.id > existing.id)) {
+        combinedListEvents[pubkey] = event;
+      }
     }
-    const adminSet = adminPubkeys;
     const friendSet = new Set(friendPubkeys);
     const groupIds = new Set<string>();
     for (const metadata of groups) groupIds.add(metadata.groupId);
     if (selectedGroupId) groupIds.add(selectedGroupId);
     if (myGroupList) for (const entry of myGroupList.entries) groupIds.add(entry.groupId);
-    const allSources: GroupListSourceEvent[] = Object.entries(store.listEventsByAuthor).map(([pubkey, event]) => ({
-      event,
-      pubkey,
-      role: normalizedUser && pubkey === normalizedUser
-        ? 'self'
-        : adminSet.has(pubkey)
-          ? 'admin'
-          : friendSet.has(pubkey)
-            ? 'friend'
-            : 'unknown',
-    }));
-    if (allSources.length === 0) return [];
+    for (const groupId of cachedGroupIds(cachedAdminRecords, { relayUrl: currentRelayUrl })) {
+      groupIds.add(groupId);
+    }
+    if (groupIds.size === 0 || Object.keys(combinedListEvents).length === 0) return [];
     const seen = new Set<string>();
     const warnings: GroupMigrationWarning[] = [];
     for (const groupId of groupIds) {
-      for (const warning of detectGroupMigrationWarnings({ groupId, currentRelayUrl, sources: allSources })) {
+      const groupAdmins = new Set<string>();
+      for (const admin of store.admins[groupId]?.admins ?? []) groupAdmins.add(admin.pubkey);
+      for (const admin of cachedAdminsForGroup(cachedAdminRecords, groupId, currentRelayUrl)) {
+        groupAdmins.add(admin);
+      }
+      const sources: GroupListSourceEvent[] = [];
+      for (const [pubkey, event] of Object.entries(combinedListEvents)) {
+        const role: GroupListSourceEvent['role'] = normalizedUser && pubkey === normalizedUser
+          ? 'self'
+          : groupAdmins.has(pubkey)
+            ? 'admin'
+            : friendSet.has(pubkey)
+              ? 'friend'
+              : 'unknown';
+        if (role === 'unknown') continue;
+        sources.push({ event, pubkey, role });
+      }
+      if (sources.length === 0) continue;
+      for (const warning of detectGroupMigrationWarnings({ groupId, currentRelayUrl, sources })) {
         const key = `${warning.groupId}\n${warning.newRelayUrl}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -943,6 +1167,8 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
   }, [
     store.admins,
     store.listEventsByAuthor,
+    outboxListEventsByAuthor,
+    cachedAdminRecords,
     groups,
     selectedGroupId,
     myGroupList,
@@ -965,8 +1191,12 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
   const selectedSubgroups = selectedGroupId
     ? groupTree.byId.get(selectedGroupId)?.children ?? []
     : [];
+  const connectionForCurrentRelay: RelayGroupConnectionStatus = connection === 'connected'
+    && connectedRelayUrl !== normalizedRelay
+    ? 'connecting'
+    : connection;
   const effectiveConnection: RelayGroupConnectionStatus = normalizedRelay
-    ? connection
+    ? connectionForCurrentRelay
     : relayInputPresent
       ? 'invalid'
       : 'idle';
@@ -982,6 +1212,9 @@ export function useRelayGroups({ relay, userPubkey, selectedGroupId: controlledS
     connection: effectiveConnection,
     connectionError: effectiveConnectionError,
     relaySelfPubkey,
+    relaySelfMismatch,
+    relaySelfUnverified,
+    expectedRelaySelfPubkey: normalizedExpectedSelf,
     relayInfoError,
     loading,
     groups,

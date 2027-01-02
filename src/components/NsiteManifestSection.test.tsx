@@ -34,16 +34,31 @@ describe('NsiteManifestSection', () => {
           pubkey: PUBKEY,
           id: '2'.repeat(64),
         },
+        {
+          ...buildNamedSiteTemplate({
+            identifier: 'other',
+            paths: [{ path: '/index.html', sha256: 'c'.repeat(64) }],
+            title: 'Wrong Author',
+            createdAt: 150,
+          }),
+          pubkey: 'b'.repeat(64),
+          id: '4'.repeat(64),
+        },
         { kind: 35128, created_at: 1, content: '', tags: [['d', 'bad-'], ['path', '/index.html', 'nothex']], pubkey: PUBKEY, id: '3'.repeat(64) },
       ],
       loading: false,
     });
 
-    render(<NsiteManifestSection pubkey={PUBKEY} />);
+    render(<NsiteManifestSection pubkey={PUBKEY.toUpperCase()} />);
     expect(screen.getByText(/Nsites \(NIP-5A\)/i)).toBeInTheDocument();
     expect(screen.getByText('My Blog')).toBeInTheDocument();
     expect(screen.getByText('My Root')).toBeInTheDocument();
+    expect(screen.queryByText('Wrong Author')).not.toBeInTheDocument();
     expect(screen.queryByText(/bad-/)).not.toBeInTheDocument();
+    expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({
+      filters: [{ kinds: [15128, 35128, 5128], authors: [PUBKEY], limit: 100 }],
+      enabled: true,
+    }));
 
     const link = screen.getByRole('link', { name: /Open My Blog/i });
     expect(link.getAttribute('href')).toBe(`https://${namedSiteLabel(PUBKEY, 'blog')}.nsite.lol`);

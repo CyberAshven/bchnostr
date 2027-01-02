@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { finalizeEvent, generateSecretKey, type Event } from 'nostr-tools';
-import { NIP29_CHAT_KIND, NIP29_GROUP_METADATA_KIND } from '../lib/nip29';
+import {
+  NIP29_ADMIN_CACHE_STORAGE_KEY,
+  NIP29_CHAT_KIND,
+  NIP29_GROUP_METADATA_KIND,
+  parseGroupAdminCache,
+} from '../lib/nip29';
 import type { GroupPublishResult } from './useRelayGroups';
 
 const { mockFetchRelayInfo, mockAnswerRelayAuth } = vi.hoisted(() => ({
@@ -63,6 +68,18 @@ const USER = finalizeEvent({ kind: 0, created_at: 0, tags: [], content: '' }, US
 const RELAY_SECRET = generateSecretKey();
 const RELAY_PUBKEY = finalizeEvent({ kind: 0, created_at: 0, tags: [], content: '' }, RELAY_SECRET).pubkey;
 const OTHER_SECRET = generateSecretKey();
+const ADMIN_A_SECRET = generateSecretKey();
+const ADMIN_A = finalizeEvent({ kind: 0, created_at: 0, tags: [], content: '' }, ADMIN_A_SECRET).pubkey;
+const ADMIN_B_SECRET = generateSecretKey();
+const ADMIN_B = finalizeEvent({ kind: 0, created_at: 0, tags: [], content: '' }, ADMIN_B_SECRET).pubkey;
+
+const PINNED_URL = 'wss://groups.example.com/';
+
+function getPinnedSocket(): FakeWebSocket {
+  const socket = FakeWebSocket.instances.find((instance) => instance.url === PINNED_URL);
+  if (!socket) throw new Error('Pinned relay socket not created');
+  return socket;
+}
 
 function signed(secret: Uint8Array, kind: number, tags: string[][], content = '', createdAt = 1_700_000_000): Event {
   return finalizeEvent({ kind, created_at: createdAt, tags, content }, secret);
@@ -96,6 +113,7 @@ function findGroupSubId(ws: FakeWebSocket, groupId: string): string {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   FakeWebSocket.instances = [];
   vi.stubGlobal('WebSocket', FakeWebSocket);
   mockFetchRelayInfo.mockReset();
@@ -120,9 +138,9 @@ describe('useRelayGroups pinned relay client', () => {
       relay: 'WSS://Groups.Example.com:443',
       userPubkey: USER,
     }));
-    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
-    const ws = FakeWebSocket.instances[0];
-    expect(ws.url).toBe('wss://groups.example.com/');
+    await waitFor(() => expect(FakeWebSocket.instances.some((instance) => instance.url === PINNED_URL)).toBe(true));
+    const ws = getPinnedSocket();
+    expect(ws.url).toBe(PINNED_URL);
     act(() => ws.open());
     await waitFor(() => expect(result.current.connection).toBe('connected'));
     await waitFor(() => expect(result.current.relaySelfPubkey).toBe(RELAY_PUBKEY));
@@ -158,8 +176,8 @@ describe('useRelayGroups pinned relay client', () => {
 
   it('answers NIP-42 AUTH, resends subscriptions, signs messages with h + previous refs and surfaces OK errors', async () => {
     const { result, unmount } = renderHook(() => useRelayGroups({ relay: 'wss://groups.example.com', userPubkey: USER }));
-    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
-    const ws = FakeWebSocket.instances[0];
+    await waitFor(() => expect(FakeWebSocket.instances.some((instance) => instance.url === PINNED_URL)).toBe(true));
+    const ws = getPinnedSocket();
     act(() => ws.open());
     await waitFor(() => expect(result.current.relaySelfPubkey).toBe(RELAY_PUBKEY));
     const metaId = findSubId(ws, NIP29_GROUP_METADATA_KIND);
@@ -208,6 +226,129 @@ describe('useRelayGroups pinned relay client', () => {
     const rejected = await pending!;
     expect(rejected).toMatchObject({ accepted: false, errorKind: 'duplicate' });
     expect(rejected.message).toBe('duplicate: already a member');
+    unmount();
+  });
+
+  it('does not retry ordinary restricted OK errors but retries while an AUTH challenge is pending', async () => {
+    const { result, unmount } = renderHook(() => useRelayGroups({ relay: 'wss://groups.example.com', userPubkey: USER }));
+    await waitFor(() => expect(FakeWebSocket.instances.some((instance) => instance.url === PINNED_URL)).toBe(true));
+    const ws = getPinnedSocket();
+    act(() => ws.open());
+    await waitFor(() => expect(result.current.relaySelfPubkey).toBe(RELAY_PUBKEY));
+
+    const reqBefore = ws.messages().filter((m) => m[0] === 'REQ').length;
+    act(() => ws.receive(['AUTH', 'challenge-auth']));
+    await waitFor(() => expect(ws.messages().filter((m) => m[0] === 'REQ').length).toBeGreaterThan(reqBefore));
+
+    let pending: Promise<GroupPublishResult> | null = null;
+    act(() => {
+      pending = result.current.sendMessage('pizza', 'first');
+    });
+    await waitFor(() => expect(ws.messages().filter((m) => m[0] === 'EVENT')).toHaveLength(1));
+    const firstEvent = ws.messages().find((m) => m[0] === 'EVENT')?.[1] as Event;
+    act(() => ws.receive(['OK', firstEvent.id, false, 'restricted: only members']));
+    const restricted = await pending!;
+    expect(restricted).toMatchObject({ accepted: false, errorKind: 'restricted' });
+    await act(async () => { await Promise.resolve(); });
+    expect(ws.messages().filter((m) => m[0] === 'EVENT')).toHaveLength(1);
+
+    let resolveAuth: ((ok: boolean) => void) | null = null;
+    mockAnswerRelayAuth.mockImplementation(() => new Promise<boolean>((resolve) => { resolveAuth = resolve; }));
+    act(() => ws.receive(['AUTH', 'challenge-pending']));
+    await waitFor(() => expect(resolveAuth).not.toBeNull());
+    act(() => {
+      pending = result.current.sendMessage('pizza', 'second');
+    });
+    await waitFor(() => expect(ws.messages().filter((m) => m[0] === 'EVENT')).toHaveLength(2));
+    const secondEvent = [...ws.messages()].reverse().find((m) => m[0] === 'EVENT')?.[1] as Event;
+    act(() => ws.receive(['OK', secondEvent.id, false, 'restricted: only members']));
+    expect(ws.messages().filter((m) => m[0] === 'EVENT')).toHaveLength(2);
+    act(() => resolveAuth?.(true));
+    await waitFor(() => expect(ws.messages().filter((m) => m[0] === 'EVENT')).toHaveLength(3));
+    act(() => ws.receive(['OK', secondEvent.id, true, 'accepted']));
+    const retried = await pending!;
+    expect(retried.accepted).toBe(true);
+    unmount();
+  });
+
+  it('disables writes when the naddr expected relay self pubkey does not match NIP-11', async () => {
+    const { result, unmount } = renderHook(() => useRelayGroups({
+      relay: 'wss://groups.example.com',
+      userPubkey: USER,
+      expectedRelaySelfPubkey: 'f'.repeat(64),
+    }));
+    await waitFor(() => expect(FakeWebSocket.instances.some((instance) => instance.url === PINNED_URL)).toBe(true));
+    const ws = getPinnedSocket();
+    act(() => ws.open());
+    await waitFor(() => expect(result.current.relaySelfPubkey).toBe(RELAY_PUBKEY));
+    expect(result.current.relaySelfMismatch).toBe(true);
+    const rejected = await result.current.sendMessage('pizza', 'blocked');
+    expect(rejected).toMatchObject({ accepted: false, errorKind: 'invalid' });
+    expect(rejected.message).toMatch(/self pubkey/i);
+    expect(ws.messages().some((m) => m[0] === 'EVENT')).toBe(false);
+    unmount();
+  });
+
+  it('restores cached admins, removes dropped admins from newest 39001, and checks outbox 10009 while pinned relay is offline', async () => {
+    localStorage.setItem(NIP29_ADMIN_CACHE_STORAGE_KEY, JSON.stringify([{
+      relayUrl: PINNED_URL,
+      groupId: 'pizza',
+      admins: [ADMIN_A],
+      updatedAt: 100,
+    }]));
+    localStorage.setItem('nostr:app-config', JSON.stringify({
+      relayMetadata: { relays: [{ url: 'wss://outbox.example.com', read: true }] },
+    }));
+    const { result, unmount } = renderHook(() => useRelayGroups({ relay: 'wss://groups.example.com', userPubkey: USER }));
+    await waitFor(() => expect(FakeWebSocket.instances.some((instance) => instance.url === PINNED_URL)).toBe(true));
+    await waitFor(() => expect(FakeWebSocket.instances.some((instance) => instance.url === 'wss://outbox.example.com/')).toBe(true));
+
+    const pinned = getPinnedSocket();
+    const outbox = FakeWebSocket.instances.find((instance) => instance.url === 'wss://outbox.example.com/')!;
+    act(() => outbox.open());
+    await waitFor(() => expect(outbox.messages().some((m) => m[0] === 'REQ')).toBe(true));
+    const outboxReq = outbox.messages().find((m) => m[0] === 'REQ')!;
+    const outboxFilter = outboxReq[2] as { kinds: number[]; authors: string[] };
+    expect(outboxFilter.kinds).toEqual([10009]);
+    expect(outboxFilter.authors).toContain(ADMIN_A);
+    const outboxSubId = outboxReq[1] as string;
+    const movedList = signed(ADMIN_A_SECRET, 10009, [['group', 'pizza', 'wss://new.example.com/', 'Pizza']]);
+    act(() => outbox.receive(['EVENT', outboxSubId, movedList]));
+    await waitFor(() => expect(result.current.migrationWarnings).toHaveLength(1));
+    expect(result.current.migrationWarnings[0]).toMatchObject({
+      groupId: 'pizza',
+      newRelayUrl: 'wss://new.example.com/',
+      currentRelayUrl: PINNED_URL,
+    });
+    expect(result.current.connection).not.toBe('connected');
+
+    act(() => pinned.open());
+    await waitFor(() => expect(result.current.relaySelfPubkey).toBe(RELAY_PUBKEY));
+    await waitFor(() => expect(pinned.messages().some((m) => {
+      if (m[0] !== 'REQ') return false;
+      return m.slice(2).some((filter) => (filter as { kinds?: number[] }).kinds?.includes(10009));
+    })).toBe(true));
+
+    const metaSubId = findSubId(pinned, NIP29_GROUP_METADATA_KIND);
+    act(() => pinned.receive(['EVENT', metaSubId, signed(RELAY_SECRET, 39001, [['d', 'pizza'], ['p', ADMIN_A]], '', 1000)]));
+    await waitFor(() => {
+      const cache = parseGroupAdminCache(localStorage.getItem(NIP29_ADMIN_CACHE_STORAGE_KEY));
+      expect(cache.find((record) => record.groupId === 'pizza')?.admins).toEqual([ADMIN_A]);
+    });
+    act(() => pinned.receive(['EVENT', metaSubId, signed(RELAY_SECRET, 39001, [['d', 'pizza'], ['p', ADMIN_B]], '', 1001)]));
+    await waitFor(() => {
+      const cache = parseGroupAdminCache(localStorage.getItem(NIP29_ADMIN_CACHE_STORAGE_KEY));
+      expect(cache.find((record) => record.groupId === 'pizza')?.admins).toEqual([ADMIN_B]);
+    });
+    await waitFor(() => {
+      const migrationReq = [...pinned.messages()].reverse().find((m) => {
+        if (m[0] !== 'REQ') return false;
+        return m.slice(2).some((filter) => (filter as { kinds?: number[] }).kinds?.includes(10009));
+      });
+      const filter = migrationReq?.[2] as { authors?: string[] } | undefined;
+      expect(filter?.authors).toContain(ADMIN_B);
+      expect(filter?.authors).not.toContain(ADMIN_A);
+    });
     unmount();
   });
 });

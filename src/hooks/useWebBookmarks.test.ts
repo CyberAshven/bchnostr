@@ -45,7 +45,7 @@ describe('useWebBookmarks', () => {
       enabled: true,
     }));
     expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({
-      filters: [{ kinds: [WEB_BOOKMARK_DELETE_KIND], authors: [PUBKEY], '#k': ['39701'], limit: 200 }],
+      filters: [{ kinds: [WEB_BOOKMARK_DELETE_KIND], authors: [PUBKEY], limit: 300 }],
       enabled: true,
     }));
 
@@ -107,6 +107,63 @@ describe('useWebBookmarks', () => {
       ['k', '39701'],
     ]);
     expect(result.current.bookmarks).toHaveLength(0);
+  });
+
+  it('preserves raw d coordinates and keeps raw variants distinct when querying', async () => {
+    const refetch = vi.fn();
+    mockQuery.mockImplementation((options: { filters: Array<{ kinds?: number[] }> }) => {
+      const kinds = options.filters?.[0]?.kinds ?? [];
+      if (kinds.includes(WEB_BOOKMARK_KIND)) {
+        return {
+          events: [
+            {
+              kind: WEB_BOOKMARK_KIND,
+              pubkey: PUBKEY,
+              created_at: 100,
+              content: '',
+              tags: [['d', 'https://alice.blog/post'], ['title', 'Raw A']],
+              id: 'a'.repeat(64),
+              sig: 'f'.repeat(128),
+            },
+            {
+              kind: WEB_BOOKMARK_KIND,
+              pubkey: PUBKEY,
+              created_at: 101,
+              content: '',
+              tags: [['d', 'https://ALICE.BLOG/post'], ['title', 'Raw B']],
+              id: 'b'.repeat(64),
+              sig: 'f'.repeat(128),
+            },
+          ],
+          loading: false,
+          refetch,
+        };
+      }
+      return { events: [], loading: false, refetch };
+    });
+
+    const { result } = renderHook(() => useWebBookmarks(PUBKEY));
+    expect(result.current.bookmarks).toHaveLength(2);
+    const rawA = result.current.bookmarks.find((bookmark) => bookmark.title === 'Raw A')!;
+    const rawB = result.current.bookmarks.find((bookmark) => bookmark.title === 'Raw B')!;
+    expect(rawA).toMatchObject({
+      rawD: 'https://alice.blog/post',
+      d: 'alice.blog/post',
+      href: 'https://alice.blog/post',
+      address: `39701:${PUBKEY}:https://alice.blog/post`,
+    });
+    expect(rawB).toMatchObject({
+      rawD: 'https://ALICE.BLOG/post',
+      d: 'alice.blog/post',
+      address: `39701:${PUBKEY}:https://ALICE.BLOG/post`,
+    });
+
+    await act(async () => {
+      await result.current.deleteBookmark(rawA);
+    });
+    const deleteCall = mockPublish.mock.calls.at(-1)?.[0] as { kind: number; tags: string[][] };
+    expect(deleteCall.kind).toBe(WEB_BOOKMARK_DELETE_KIND);
+    expect(deleteCall.tags[0]).toEqual(['a', `39701:${PUBKEY}:https://alice.blog/post`]);
   });
 
   it('rejects non-http(s) URLs without publishing', async () => {

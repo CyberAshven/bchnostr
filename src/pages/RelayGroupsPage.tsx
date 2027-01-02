@@ -36,6 +36,7 @@ import {
   buildEditMetadataTemplate,
   buildGroupReference,
   buildPutUserTemplate,
+  mergeGroupListEntryForRelay,
   buildRemoveUserTemplate,
   buildUpdatePinListTemplate,
   parseGroupReference,
@@ -48,6 +49,12 @@ import {
 } from '../lib/nip29';
 
 const RELAY_STORAGE_KEY = 'bchnostr:relay-groups-relay';
+
+interface PendingMigration {
+  warning: GroupMigrationWarning;
+  entries: GroupListEntry[];
+  relayUrl: string;
+}
 
 function loadConfiguredRelays(): string[] {
   try {
@@ -462,8 +469,11 @@ export default function RelayGroupsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [migrationBusy, setMigrationBusy] = useState(false);
   const [migrationResult, setMigrationResult] = useState<GroupPublishResult | null>(null);
+  const [pendingMigration, setPendingMigration] = useState<PendingMigration | null>(null);
+  const [expectedRelaySelfPubkey, setExpectedRelaySelfPubkey] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const migrationInFlightRef = useRef(false);
 
   const {
     relayUrl,
@@ -471,6 +481,8 @@ export default function RelayGroupsPage() {
     connection,
     connectionError,
     relaySelfPubkey,
+    relaySelfMismatch,
+    relaySelfUnverified,
     relayInfoError,
     loading,
     groups,
@@ -487,7 +499,11 @@ export default function RelayGroupsPage() {
     joinGroup,
     leaveGroup,
     saveMyGroups,
-  } = useRelayGroups({ relay: activeRelay, userPubkey: user?.pubkey ?? null });
+  } = useRelayGroups({
+    relay: activeRelay,
+    userPubkey: user?.pubkey ?? null,
+    expectedRelaySelfPubkey,
+  });
 
   const firstRootId = groupTree.roots[0]?.groupId ?? groups[0]?.groupId ?? null;
 
@@ -505,7 +521,7 @@ export default function RelayGroupsPage() {
     messagesEndRef.current?.scrollIntoView({ block: 'end' });
   }, [selectedGroupId, selectedGroup.messages.length]);
 
-  const connectRelay = (input: string) => {
+  const connectRelay = (input: string, expectedSelf: string | null = null) => {
     const normalized = normalizeWssRelayUrl(input);
     if (!normalized) {
       setRelayFormError('Enter an allowed wss:// relay URL (local and blocklisted relays are rejected)');
@@ -513,6 +529,9 @@ export default function RelayGroupsPage() {
     }
     setRelayFormError(null);
     setRelayInput(normalized);
+    setExpectedRelaySelfPubkey(
+      expectedSelf && /^[0-9a-f]{64}$/i.test(expectedSelf) ? expectedSelf.toLowerCase() : null,
+    );
     try {
       localStorage.setItem(RELAY_STORAGE_KEY, normalized);
     } catch {
@@ -536,7 +555,7 @@ export default function RelayGroupsPage() {
     setInviteCode(parsed.invite ?? '');
     setLinkInput('');
     chooseGroup(parsed.groupId);
-    connectRelay(parsed.relayUrl);
+    connectRelay(parsed.relayUrl, parsed.relaySelfPubkey);
   };
 
   const runAction = async (label: string, action: () => Promise<GroupPublishResult>) => {
@@ -551,45 +570,111 @@ export default function RelayGroupsPage() {
     }
   };
 
+  const expectedSelfBlocked = expectedRelaySelfPubkey !== null && relaySelfPubkey !== expectedRelaySelfPubkey;
+  const writesAllowed = !expectedSelfBlocked && !relaySelfMismatch && !relaySelfUnverified;
+
   const handleJoin = () => {
-    if (!selectedGroupId) return;
+    if (!selectedGroupId || !writesAllowed) return;
     void runAction('join', () => joinGroup(selectedGroupId, inviteCode.trim() || undefined));
   };
 
   const handleLeave = () => {
-    if (!selectedGroupId) return;
+    if (!selectedGroupId || !writesAllowed) return;
     void runAction('leave', () => leaveGroup(selectedGroupId));
   };
 
   const handleSend = async () => {
-    if (!selectedGroupId || !messageText.trim()) return;
+    if (!selectedGroupId || !messageText.trim() || !writesAllowed) return;
     const result = await runAction('send', () => sendMessage(selectedGroupId, messageText));
     if (result.accepted) setMessageText('');
   };
 
-  const handleAcceptMigration = async (warning: GroupMigrationWarning) => {
-    setMigrationBusy(true);
-    setMigrationResult(null);
-    try {
-      if (user) {
-        const previous = myGroups.find((entry) => entry.groupId === warning.groupId);
-        const entries: GroupListEntry[] = [
-          ...myGroups.filter((entry) => entry.groupId !== warning.groupId),
-          {
-            groupId: warning.groupId,
-            relayUrl: warning.newRelayUrl,
-            ...(previous?.name ? { name: previous.name } : {}),
-          },
-        ];
-        const result = await saveMyGroups(entries);
-        setMigrationResult(result);
-      }
-      chooseGroup(warning.groupId);
-      connectRelay(warning.newRelayUrl);
-    } finally {
-      setMigrationBusy(false);
+  const handleAcceptMigration = (warning: GroupMigrationWarning) => {
+    const normalizedRelay = normalizeWssRelayUrl(warning.newRelayUrl);
+    if (!normalizedRelay) {
+      setMigrationResult({
+        accepted: false,
+        message: 'Migration relay URL is not an allowed wss:// relay',
+        errorKind: 'invalid',
+      });
+      return;
     }
+    let entries: GroupListEntry[];
+    try {
+      entries = mergeGroupListEntryForRelay(myGroups, {
+        groupId: warning.groupId,
+        relayUrl: normalizedRelay,
+      });
+    } catch (error) {
+      setMigrationResult({
+        accepted: false,
+        message: error instanceof Error ? error.message : 'Could not prepare group migration',
+        errorKind: 'invalid',
+      });
+      return;
+    }
+    setMigrationResult(null);
+    chooseGroup(warning.groupId);
+    connectRelay(normalizedRelay);
+    if (!user) {
+      setMigrationBusy(false);
+      setPendingMigration(null);
+      setMigrationResult({
+        accepted: false,
+        message: `Switched to ${normalizedRelay}, but kind 10009 was not updated because you are not logged in`,
+        errorKind: 'signer',
+      });
+      return;
+    }
+    setPendingMigration({ warning, entries, relayUrl: normalizedRelay });
+    setMigrationBusy(true);
   };
+
+  useEffect(() => {
+    if (!pendingMigration) return;
+    let cancelled = false;
+    const timeout = setTimeout(() => {
+      if (cancelled || migrationInFlightRef.current) return;
+      setMigrationResult({
+        accepted: false,
+        message: `Timed out connecting to ${pendingMigration.relayUrl}; kind 10009 was not updated`,
+        errorKind: 'timeout',
+      });
+      setPendingMigration(null);
+      setMigrationBusy(false);
+    }, 12000);
+    if (!relayUrl || relayUrl !== pendingMigration.relayUrl || connection !== 'connected'
+      || migrationInFlightRef.current) {
+      return () => {
+        cancelled = true;
+        clearTimeout(timeout);
+      };
+    }
+    migrationInFlightRef.current = true;
+    const inFlight = pendingMigration;
+    void (async () => {
+      try {
+        const result = await saveMyGroups(inFlight.entries);
+        clearTimeout(timeout);
+        if (result.accepted) {
+          setMigrationResult({
+            ...result,
+            message: `Switched to ${inFlight.relayUrl} and saved kind 10009 for ${inFlight.warning.groupId}. ${result.message}`,
+          });
+        } else {
+          setMigrationResult(result);
+        }
+        setPendingMigration(null);
+        setMigrationBusy(false);
+      } finally {
+        migrationInFlightRef.current = false;
+      }
+    })();
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+    };
+  }, [pendingMigration, relayUrl, connection, saveMyGroups]);
 
   const copyText = async (text: string, key: string) => {
     try {
@@ -629,7 +714,7 @@ export default function RelayGroupsPage() {
             : 'Idle';
 
   const selectValue = configuredRelays.includes(relayInput) ? relayInput : '';
-  const canSend = Boolean(user) && !busy && messageText.trim().length > 0
+  const canSend = Boolean(user) && !busy && writesAllowed && messageText.trim().length > 0
     && !(metadata?.restricted && !selectedGroup.membership.isMember);
 
   return (
@@ -709,6 +794,24 @@ export default function RelayGroupsPage() {
               <span>{relayInfoError}</span>
             </div>
           )}
+          {relaySelfUnverified && expectedRelaySelfPubkey && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Waiting for this relay{"'"}s NIP-11 self pubkey to verify the group naddr (expected{' '}
+                <span className="font-mono">{shortKey(expectedRelaySelfPubkey)}</span>) before enabling join, send or moderation writes.
+              </span>
+            </div>
+          )}
+          {relaySelfMismatch && expectedRelaySelfPubkey && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-700 dark:text-red-300">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Relay NIP-11 self pubkey <span className="font-mono">{shortKey(relaySelfPubkey)}</span> does not match the group naddr pubkey{' '}
+                <span className="font-mono">{shortKey(expectedRelaySelfPubkey)}</span>. Join, send and moderation writes are disabled; reading remains available.
+              </span>
+            </div>
+          )}
 
           <div className="border-t border-border pt-3">
             <button
@@ -753,12 +856,19 @@ export default function RelayGroupsPage() {
                 key={`${warning.groupId}\n${warning.newRelayUrl}`}
                 warning={warning}
                 busy={migrationBusy}
-                onAccept={(item) => { void handleAcceptMigration(item); }}
+                onAccept={(item) => { handleAcceptMigration(item); }}
               />
             ))}
-            <ResultNotice result={migrationResult} />
           </div>
         )}
+        {pendingMigration && (
+          <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/50 p-3 text-xs text-muted-foreground">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            Switching to <span className="font-mono break-all">{pendingMigration.relayUrl}</span> and saving updated kind 10009 for{' '}
+            <span className="font-mono">{pendingMigration.warning.groupId}</span>...
+          </div>
+        )}
+        {migrationResult && <ResultNotice result={migrationResult} />}
 
         {lastNotice && (
           <div className="flex items-start gap-2 rounded-xl border border-border bg-muted/50 p-3 text-xs text-muted-foreground">
@@ -978,7 +1088,7 @@ export default function RelayGroupsPage() {
                           <button
                             type="button"
                             onClick={handleLeave}
-                            disabled={busy !== null}
+                            disabled={busy !== null || !writesAllowed}
                             className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 text-xs font-semibold hover:bg-red-500/10 disabled:opacity-50"
                           >
                             {busy === 'leave' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
@@ -988,7 +1098,7 @@ export default function RelayGroupsPage() {
                           <button
                             type="button"
                             onClick={handleJoin}
-                            disabled={busy !== null}
+                            disabled={busy !== null || !writesAllowed}
                             className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold disabled:opacity-50"
                           >
                             {busy === 'join' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
@@ -1136,8 +1246,10 @@ export default function RelayGroupsPage() {
                       onChange={(event) => setMessageText(event.target.value)}
                       rows={3}
                       maxLength={MAX_NIP29_MESSAGE_CONTENT}
-                      disabled={!user}
-                      placeholder={user ? 'Write a message to this group...' : 'Log in to send group messages'}
+                      disabled={!user || !writesAllowed}
+                      placeholder={user
+                        ? writesAllowed ? 'Write a message to this group...' : 'Writes disabled until the relay self pubkey is verified'
+                        : 'Log in to send group messages'}
                       className="w-full bg-muted rounded-xl px-3 py-2.5 text-sm resize-y focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-60"
                     />
                     <div className="flex items-center justify-between gap-2">
@@ -1160,7 +1272,7 @@ export default function RelayGroupsPage() {
                   </div>
                 </div>
 
-                {user && selectedGroup.isAdmin && selectedGroupId && (
+                {user && selectedGroup.isAdmin && selectedGroupId && writesAllowed && (
                   <AdminModerationPanel
                     key={selectedGroupId}
                     groupId={selectedGroupId}

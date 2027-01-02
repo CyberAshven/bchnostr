@@ -27,7 +27,10 @@ function bookmarksFromEvents(
     if (event.pubkey.toLowerCase() !== pubkey) continue;
     const parsed = parseWebBookmark(event);
     if (!parsed) continue;
-    const address = webBookmarkAddress(pubkey, parsed.d) ?? parsed.d;
+    // Key by the exact raw d coordinate so raw variants do not collide.
+    const address = parsed.address
+      ?? webBookmarkAddress(pubkey, parsed.rawD, { raw: true })
+      ?? `${WEB_BOOKMARK_KIND}:${pubkey}:${parsed.rawD}`;
     const existing = byAddress.get(address);
     if (existing && existing.createdAt > parsed.createdAt) continue;
     if (existing && existing.createdAt === parsed.createdAt && (existing.id ?? '') >= (parsed.id ?? '')) continue;
@@ -57,7 +60,7 @@ export function useWebBookmarks(pubkey?: string | null) {
 
   const deletionQuery = useNostrQuery({
     filters: normalizedPubkey
-      ? [{ kinds: [WEB_BOOKMARK_DELETE_KIND], authors: [normalizedPubkey], '#k': [String(WEB_BOOKMARK_KIND)], limit: 200 }]
+      ? [{ kinds: [WEB_BOOKMARK_DELETE_KIND], authors: [normalizedPubkey], limit: 300 }]
       : [],
     enabled: Boolean(normalizedPubkey),
   });
@@ -66,7 +69,9 @@ export function useWebBookmarks(pubkey?: string | null) {
     if (!normalizedPubkey) return [];
     const merged = new Map<string, WebBookmark>();
     for (const bookmark of bookmarksFromEvents(bookmarkQuery.events, normalizedPubkey)) {
-      const address = webBookmarkAddress(normalizedPubkey, bookmark.d) ?? bookmark.d;
+      const address = bookmark.address
+        ?? webBookmarkAddress(normalizedPubkey, bookmark.rawD, { raw: true })
+        ?? `${WEB_BOOKMARK_KIND}:${normalizedPubkey}:${bookmark.rawD}`;
       merged.set(address, bookmark);
     }
     for (const [address, bookmark] of Object.entries(optimistic)) {
@@ -141,7 +146,9 @@ export function useWebBookmarks(pubkey?: string | null) {
         setError('Relay stored the bookmark but it could not be parsed');
         return null;
       }
-      const address = webBookmarkAddress(normalizedPubkey, parsed.d) ?? `${WEB_BOOKMARK_KIND}:${normalizedPubkey}:${parsed.d}`;
+      const address = parsed.address
+        ?? webBookmarkAddress(normalizedPubkey, parsed.rawD, { raw: true })
+        ?? `${WEB_BOOKMARK_KIND}:${normalizedPubkey}:${parsed.rawD}`;
       const stored: WebBookmark = { ...parsed, author: normalizedPubkey, address };
       setOptimistic((prev) => ({ ...prev, [address]: stored }));
       setOptimisticDeleted((prev) => {
@@ -168,7 +175,9 @@ export function useWebBookmarks(pubkey?: string | null) {
       setError('Log in to edit web bookmarks');
       return null;
     }
-    const oldAddress = webBookmarkAddress(normalizedPubkey, bookmark.d) ?? bookmark.address ?? bookmark.d;
+    const oldAddress = bookmark.address
+      ?? webBookmarkAddress(normalizedPubkey, bookmark.rawD, { raw: true })
+      ?? bookmark.rawD;
     const createdAt = Math.max(Math.floor(Date.now() / 1000), bookmark.createdAt + 1);
     let template;
     try {
@@ -198,13 +207,16 @@ export function useWebBookmarks(pubkey?: string | null) {
         setError('Relay stored the bookmark but it could not be parsed');
         return null;
       }
-      const newAddress = webBookmarkAddress(normalizedPubkey, parsed.d) ?? `${WEB_BOOKMARK_KIND}:${normalizedPubkey}:${parsed.d}`;
+      const newAddress = parsed.address
+        ?? webBookmarkAddress(normalizedPubkey, parsed.rawD, { raw: true })
+        ?? `${WEB_BOOKMARK_KIND}:${normalizedPubkey}:${parsed.rawD}`;
       const stored: WebBookmark = { ...parsed, author: normalizedPubkey, address: newAddress };
 
       if (newAddress !== oldAddress) {
         const removeTemplate = buildWebBookmarkDeleteTemplate({
           pubkey: normalizedPubkey,
-          dOrUrl: bookmark.d,
+          dOrUrl: bookmark.rawD,
+          raw: true,
           createdAt: Math.max(template.created_at, bookmark.createdAt + 1),
         });
         await publish({
@@ -248,13 +260,16 @@ export function useWebBookmarks(pubkey?: string | null) {
     try {
       template = buildWebBookmarkDeleteTemplate({
         pubkey: normalizedPubkey,
-        dOrUrl: bookmark.d,
+        dOrUrl: bookmark.rawD,
+        raw: true,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid bookmark deletion');
       return false;
     }
-    const address = webBookmarkAddress(normalizedPubkey, bookmark.d) ?? bookmark.address ?? bookmark.d;
+    const address = bookmark.address
+      ?? webBookmarkAddress(normalizedPubkey, bookmark.rawD, { raw: true })
+      ?? bookmark.rawD;
     setSaving(true);
     setError(null);
     try {
