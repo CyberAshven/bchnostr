@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   acceptAll,
+  appDataUpdateProposalType,
   clientStateDecoder,
   clientStateEncoder,
   createCommit,
@@ -46,6 +47,7 @@ import { getPublicKey } from 'nostr-tools';
 import { createNsecSigner } from '../nsecSigner';
 import { createNip17GiftWraps, unwrapNip17Wrap } from '../nip17';
 import { decodeNostrGroupData, encodeNostrGroupData, MARMOT_GROUP_DATA_EXT } from './groupData';
+import { encodeAdminPolicy } from './marmot';
 import { hexToBytes } from '@noble/hashes/utils.js';
 
 const A = 'a'.repeat(64);
@@ -189,6 +191,36 @@ describe('MLS Marmot engine', () => {
     }) as unknown as Parameters<typeof policy>[0];
     expect(policy(input(duplicateA.publicPackage))).toBe('reject');
     expect(policy(input(freshB.publicPackage))).toBe('accept');
+  });
+
+  it('gates app data update proposals to admins and validates component data', async () => {
+    const { impl } = await ensureMlsCrypto();
+    const aKp = await generateMlsKeyPackage(A);
+    const bKp = await generateMlsKeyPackage(B);
+    const state = await createGroup({
+      context: mlsContext(impl),
+      groupId: new Uint8Array(32).fill(33),
+      keyPackage: aKp.publicPackage,
+      privateKeyPackage: aKp.privatePackage,
+    });
+    const step = await commitAddMember(state, bKp.publicPackage);
+    expect(authenticatedSender(step.newState, 1)).toBe(B);
+    const policy = createMlsIncomingPolicy(step.newState, [A]);
+    const input = (senderLeafIndex: number, componentId: number, update: Uint8Array) => ({
+      kind: 'proposal',
+      proposal: {
+        proposal: {
+          proposalType: appDataUpdateProposalType,
+          appDataUpdate: { componentId, operation: 'update', update },
+        },
+        senderLeafIndex,
+      },
+    }) as unknown as Parameters<typeof policy>[0];
+    expect(policy(input(1, 0x8003, encodeAdminPolicy([B])))).toBe('reject');
+    expect(policy(input(0, 0x8003, encodeAdminPolicy([B])))).toBe('accept');
+    expect(policy(input(0, 0x8003, encodeAdminPolicy([])))).toBe('reject');
+    expect(policy(input(0, 0x7fff, new Uint8Array([1])))).toBe('reject');
+    expect(policy(input(0, 0x7f01, new Uint8Array([2])))).toBe('reject');
   });
 
   it('rejects credential identity changes in updates and self-update commits', async () => {

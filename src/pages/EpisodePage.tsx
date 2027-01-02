@@ -23,7 +23,7 @@ import { useAppContext } from '../hooks/useAppContext';
 import { useNostrProfile, useNostrQuery } from '../hooks/useNostrQuery';
 import { useNostrPublish } from '../hooks/useNostrPublish';
 import { useBCHAddress } from '../hooks/useBCHAddress';
-import { useBCHPodcast, usePodcastFeed } from '../hooks/usePodcast';
+import { useBCHPodcast, useNipF4Episodes, usePodcastFeed } from '../hooks/usePodcast';
 import {
   findEpisodeBySlug, episodeSlug, episodeExternalId, podcastPath,
   formatEpisodeDuration, formatEpisodeDate, recordEpisodeView, recordPlayClick,
@@ -394,7 +394,12 @@ export default function EpisodePage() {
 
   const { podcast, loading: showLoading } = useBCHPodcast(pubkey);
   const { profile } = useNostrProfile(pubkey);
-  const { episodes, loading: feedLoading, error } = usePodcastFeed(podcast?.feedUrl);
+  const { episodes: feedEpisodes, loading: feedLoading, error } = usePodcastFeed(podcast?.feedUrl);
+  const {
+    episodes: standardEpisodes,
+    loading: standardLoading,
+  } = useNipF4Episodes(podcast && !podcast.feedUrl ? pubkey : undefined);
+  const episodes = feedEpisodes.length > 0 ? feedEpisodes : standardEpisodes;
   const { address: creatorAddress } = useBCHAddress(pubkey);
   const [boostOpen, setBoostOpen] = useState(false);
 
@@ -411,7 +416,7 @@ export default function EpisodePage() {
     return <EmptyState title="Episode not found" body="That episode link isn’t valid." />;
   }
 
-  if ((showLoading && !podcast) || (feedLoading && !episode)) {
+  if ((showLoading && !podcast) || ((feedLoading || standardLoading) && !episode)) {
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
         <div className="w-8 h-8 border-3 border-primary/20 border-t-primary rounded-full animate-spin" />

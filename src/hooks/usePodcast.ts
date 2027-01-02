@@ -24,6 +24,116 @@ import {
   getCachedFeed, isCacheStale, refreshFeed, activePodcastBoosts,
   type PodcastShow, type PodcastEpisode, type FeedErrorKind, type PodcastBoostData,
 } from '../lib/podcast';
+import {
+  PODCAST_SHOW_KIND, PODCAST_EPISODE_KIND, PODCAST_FAVORITES_KIND, parsePodcastShow,
+  parsePodcastEpisode, buildFavoritePodcastsTemplate, parseFavoritePodcasts,
+} from '../lib/nipF4';
+
+function podcastFromNipF4(ev: Event): PodcastShow | null {
+  const show = parsePodcastShow(ev);
+  if (!show) return null;
+  return {
+    name: show.title,
+    description: show.description || '',
+    image: show.image || '',
+    feedUrl: '',
+    website: show.websites[0] || '',
+    hosts: show.authors.map((a) => a.pubkey),
+    category: 'other',
+    bch: '',
+    guid: '',
+    pubkey: ev.pubkey,
+    created_at: ev.created_at,
+    event: ev,
+  };
+}
+
+function newestFollowListPerAuthor(events: Event[]): Event[] {
+  const byAuthor = new Map<string, Event>();
+  for (const ev of events) {
+    if (ev.kind !== PODCAST_FOLLOW_KIND && ev.kind !== PODCAST_FAVORITES_KIND) continue;
+    const existing = byAuthor.get(ev.pubkey);
+    if (!existing || ev.created_at > existing.created_at) byAuthor.set(ev.pubkey, ev);
+  }
+  return [...byAuthor.values()];
+}
+
+function followTargets(ev: Event): string[] {
+  return ev.kind === PODCAST_FAVORITES_KIND
+    ? parseFavoritePodcasts(ev.tags)
+    : parsePodcastFollows(ev);
+}
+
+function podcastEpisodeFromNipF4(event: Event): PodcastEpisode | null {
+  const episode = parsePodcastEpisode(event);
+  if (!episode) return null;
+  const audio = episode.audio[0];
+  if (!audio) return null;
+  return {
+    guid: event.id,
+    title: episode.title,
+    description: episode.description || episode.content || '',
+    publishedAt: event.created_at,
+    audioUrl: audio.url,
+    duration: 0,
+    image: episode.image || '',
+    link: '',
+    episodeNumber: null,
+    seasonNumber: null,
+  } satisfies PodcastEpisode;
+}
+
+function sortPodcastEpisodes(events: Event[]): PodcastEpisode[] {
+  return events
+    .map(podcastEpisodeFromNipF4)
+    .filter((episode): episode is PodcastEpisode => episode !== null)
+    .sort((a, b) => b.publishedAt - a.publishedAt);
+}
+
+/** NIP-F4 episode events (kind 54) for shows that have no RSS feed mirror. */
+export function useNipF4Episodes(pubkey: string | undefined): {
+  episodes: PodcastEpisode[];
+  loading: boolean;
+} {
+  const { events, loading } = useNostrQuery({
+    filters: pubkey ? [{ kinds: [PODCAST_EPISODE_KIND], authors: [pubkey], limit: 100 }] : [],
+    enabled: !!pubkey,
+    allRelays: true,
+  });
+  const episodes = useMemo(() => sortPodcastEpisodes(events), [events]);
+  return { episodes, loading: !!pubkey && loading };
+}
+
+/** NIP-F4 episodes grouped by author for directory search and sorting. */
+export function useNipF4EpisodesForAuthors(pubkeys: string[]): {
+  episodesByAuthor: Map<string, PodcastEpisode[]>;
+  loading: boolean;
+} {
+  const key = useMemo(() => [...new Set(pubkeys)].slice(0, 100).join(','), [pubkeys]);
+  const authors = useMemo(() => (key ? key.split(',') : []), [key]);
+  const { events, loading } = useNostrQuery({
+    filters: authors.length > 0
+      ? [{ kinds: [PODCAST_EPISODE_KIND], authors, limit: 500 }]
+      : [],
+    enabled: authors.length > 0,
+    allRelays: true,
+  });
+  const episodesByAuthor = useMemo(() => {
+    const byAuthor = new Map<string, Event[]>();
+    for (const event of events) {
+      const list = byAuthor.get(event.pubkey) ?? [];
+      list.push(event);
+      byAuthor.set(event.pubkey, list);
+    }
+    const result = new Map<string, PodcastEpisode[]>();
+    for (const [pubkey, list] of byAuthor) {
+      const episodes = sortPodcastEpisodes(list);
+      if (episodes.length > 0) result.set(pubkey, episodes);
+    }
+    return result;
+  }, [events]);
+  return { episodesByAuthor, loading: authors.length > 0 && loading };
+}
 
 // ── One creator's show ────────────────────────────────────────────
 
@@ -37,7 +147,10 @@ export interface UsePodcastResult {
 export function useBCHPodcast(pubkey: string | undefined): UsePodcastResult {
   const { events, loading, refetch } = useNostrQuery({
     filters: pubkey
-      ? [{ kinds: [PODCAST_KIND], authors: [pubkey], '#d': [PODCAST_D_TAG], limit: 1 }]
+      ? [
+          { kinds: [PODCAST_KIND], authors: [pubkey], '#d': [PODCAST_D_TAG], limit: 1 },
+          { kinds: [PODCAST_SHOW_KIND], authors: [pubkey], limit: 1 },
+        ]
       : [],
     enabled: !!pubkey,
     allRelays: true,
@@ -45,9 +158,19 @@ export function useBCHPodcast(pubkey: string | undefined): UsePodcastResult {
 
   const podcast = useMemo(() => {
     if (events.length === 0) return null;
-    // Newest wins — 30078 is replaceable.
-    const newest = [...events].sort((a, b) => b.created_at - a.created_at)[0];
-    return parsePodcast(newest);
+    // Prefer the legacy kind 30078 show because it carries the RSS feed URL
+    // that episode pages need; kind 10154 is the NIP-F4 standard mirror for
+    // other clients and a fallback for NIP-F4-only shows.
+    const legacy = events
+      .filter((event) => event.kind === PODCAST_KIND)
+      .sort((a, b) => b.created_at - a.created_at)
+      .map(parsePodcast)
+      .find((show): show is PodcastShow => show !== null);
+    if (legacy) return legacy;
+    const standard = events
+      .filter((event) => event.kind === PODCAST_SHOW_KIND)
+      .sort((a, b) => b.created_at - a.created_at)[0];
+    return standard ? podcastFromNipF4(standard) : null;
   }, [events]);
 
   return { podcast, loading, refetch };
@@ -153,21 +276,39 @@ export function usePodcastDirectory(category?: string): UsePodcastDirectoryResul
     const t = category && category !== 'all'
       ? [PODCAST_TAG, `${PODCAST_CAT_PREFIX}${category}`]
       : [PODCAST_TAG];
-    return [{ kinds: [PODCAST_KIND], '#t': t, limit: 200 }];
+    const list: Array<{ kinds: number[]; '#t'?: string[]; limit: number }> = [
+      { kinds: [PODCAST_KIND], '#t': t, limit: 200 },
+    ];
+    if (!category || category === 'all') {
+      list.push({ kinds: [PODCAST_SHOW_KIND], limit: 200 });
+    }
+    return list;
   }, [category]);
 
   const { events, loading, refetch } = useNostrQuery({ filters, allRelays: true });
 
   const podcasts = useMemo(() => {
-    // One show per author, newest wins.
-    const byAuthor = new Map<string, Event>();
+    // One show per author: prefer the legacy kind 30078 record (it carries
+    // the RSS feed), falling back to the NIP-F4 kind 10154 mirror.
+    const byAuthor = new Map<string, { legacy?: PodcastShow; standard?: PodcastShow }>();
     for (const ev of events) {
-      const existing = byAuthor.get(ev.pubkey);
-      if (!existing || ev.created_at > existing.created_at) byAuthor.set(ev.pubkey, ev);
+      if (ev.kind === PODCAST_KIND) {
+        const parsed = parsePodcast(ev);
+        if (!parsed) continue;
+        const entry = byAuthor.get(ev.pubkey) || {};
+        if (!entry.legacy || ev.created_at > entry.legacy.created_at) entry.legacy = parsed;
+        byAuthor.set(ev.pubkey, entry);
+      } else if (ev.kind === PODCAST_SHOW_KIND) {
+        const parsed = podcastFromNipF4(ev);
+        if (!parsed) continue;
+        const entry = byAuthor.get(ev.pubkey) || {};
+        if (!entry.standard || ev.created_at > entry.standard.created_at) entry.standard = parsed;
+        byAuthor.set(ev.pubkey, entry);
+      }
     }
     return [...byAuthor.values()]
-      .map(parsePodcast)
-      .filter((p): p is PodcastShow => p !== null)
+      .map((entry) => entry.legacy ?? entry.standard)
+      .filter((p): p is PodcastShow => p !== null && p !== undefined)
       // A category filter uses an indexed tag, but a malicious event could
       // carry several — re-check client-side so the tab never lies.
       .filter(p => !category || category === 'all' || p.category === category)
@@ -205,10 +346,13 @@ export function usePodcastFollows(): UsePodcastFollowsResult {
 
   const { events, loading } = useNostrQuery({
     filters: user
-      ? [{
-          kinds: [PODCAST_FOLLOW_KIND], authors: [user.pubkey],
-          '#d': [PODCAST_FOLLOW_D_TAG], limit: 1,
-        }]
+      ? [
+          {
+            kinds: [PODCAST_FOLLOW_KIND], authors: [user.pubkey],
+            '#d': [PODCAST_FOLLOW_D_TAG], limit: 1,
+          },
+          { kinds: [10054], authors: [user.pubkey], limit: 1 },
+        ]
       : [],
     enabled: !!user,
     allRelays: true,
@@ -216,8 +360,10 @@ export function usePodcastFollows(): UsePodcastFollowsResult {
 
   const relayFollows = useMemo(() => {
     if (events.length === 0) return [];
-    const newest = [...events].sort((a, b) => b.created_at - a.created_at)[0];
-    return parsePodcastFollows(newest);
+    const legacy = events.filter(e => e.kind === PODCAST_FOLLOW_KIND).sort((a, b) => b.created_at - a.created_at)[0];
+    const standard = events.filter(e => e.kind === 10054).sort((a, b) => b.created_at - a.created_at)[0];
+    if (standard && (!legacy || standard.created_at > legacy.created_at)) return parseFavoritePodcasts(standard.tags);
+    return parsePodcastFollows(legacy);
   }, [events]);
 
   // Optimistic state wins until the relay round-trip catches up, so the
@@ -246,6 +392,10 @@ export function usePodcastFollows(): UsePodcastFollowsResult {
         tags,
         created_at: Math.floor(Date.now() / 1000),
       });
+      // NIP-F4 favorite podcasts mirror (kind 10054).
+      try {
+        await publish(buildFavoritePodcastsTemplate(next));
+      } catch { /* legacy follow still succeeded */ }
       return true;
     } catch {
       // Roll back so the UI doesn't claim a follow that never landed.
@@ -271,10 +421,13 @@ export function usePodcastFollowerCount(pubkey: string | undefined): {
 } {
   const { events, loading } = useNostrQuery({
     filters: pubkey
-      ? [{
-          kinds: [PODCAST_FOLLOW_KIND], '#t': [PODCAST_FOLLOW_TAG],
-          '#p': [pubkey], limit: 500,
-        }]
+      ? [
+          {
+            kinds: [PODCAST_FOLLOW_KIND], '#t': [PODCAST_FOLLOW_TAG],
+            '#p': [pubkey], limit: 500,
+          },
+          { kinds: [PODCAST_FAVORITES_KIND], '#p': [pubkey], limit: 500 },
+        ]
       : [],
     enabled: !!pubkey,
     allRelays: true,
@@ -283,10 +436,10 @@ export function usePodcastFollowerCount(pubkey: string | undefined): {
   const count = useMemo(() => {
     if (!pubkey) return 0;
     const authors = new Set<string>();
-    for (const ev of events) {
-      // Re-verify the p-tag: relays occasionally over-return, and a stale
-      // list that no longer includes us must not be counted.
-      if (parsePodcastFollows(ev).includes(pubkey)) authors.add(ev.pubkey);
+    // Only the newest list per author counts; an unfollow that updated only
+    // kind 10054 must beat a stale legacy kind 30078 p-tag.
+    for (const ev of newestFollowListPerAuthor(events)) {
+      if (followTargets(ev).includes(pubkey)) authors.add(ev.pubkey);
     }
     return authors.size;
   }, [events, pubkey]);
@@ -301,10 +454,13 @@ export function usePodcastFollowerCounts(pubkeys: string[]): Map<string, number>
 
   const { events } = useNostrQuery({
     filters: authors.length > 0
-      ? [{
-          kinds: [PODCAST_FOLLOW_KIND], '#t': [PODCAST_FOLLOW_TAG],
-          '#p': authors, limit: 1000,
-        }]
+      ? [
+          {
+            kinds: [PODCAST_FOLLOW_KIND], '#t': [PODCAST_FOLLOW_TAG],
+            '#p': authors, limit: 1000,
+          },
+          { kinds: [PODCAST_FAVORITES_KIND], '#p': authors, limit: 1000 },
+        ]
       : [],
     enabled: authors.length > 0,
     allRelays: true,
@@ -312,8 +468,8 @@ export function usePodcastFollowerCounts(pubkeys: string[]): Map<string, number>
 
   return useMemo(() => {
     const counts = new Map<string, Set<string>>();
-    for (const ev of events) {
-      for (const target of parsePodcastFollows(ev)) {
+    for (const ev of newestFollowListPerAuthor(events)) {
+      for (const target of followTargets(ev)) {
         if (!counts.has(target)) counts.set(target, new Set());
         counts.get(target)!.add(ev.pubkey);
       }

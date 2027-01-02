@@ -529,13 +529,13 @@ function NotificationRow({ notif, isUnread }: { notif: Notification; isUnread: b
       await publish({
         kind: 7,
         content: '+',
-        tags: [['e', notif.event.id], ['p', notif.fromPubkey]],
+        tags: [['e', notif.event.id], ['p', notif.fromPubkey], ['k', String(notif.event.kind)]],
         created_at: Math.floor(Date.now() / 1000),
       });
     } catch {
       setLiked(false);
     }
-  }, [user, liked, publish, notif.event.id, notif.fromPubkey]);
+  }, [user, liked, publish, notif.event.id, notif.fromPubkey, notif.event.kind]);
 
   const timeAgoStr = (() => {
     const secs = Math.floor(Date.now() / 1000 - notif.timestamp);
@@ -602,7 +602,7 @@ function NotificationRow({ notif, isUnread }: { notif: Notification; isUnread: b
           </span>
         </p>
 
-        {(notif.type === 'reply' || notif.type === 'friend_post' || notif.type === 'favorite_post') && notif.event.content && (
+        {(notif.type === 'reply' || notif.type === 'mention' || notif.type === 'friend_post' || notif.type === 'favorite_post') && notif.event.content && (
           <p className={`text-xs mt-1 line-clamp-2 ${isUnread ? 'text-foreground/70' : 'text-muted-foreground/60'}`}>
             {notif.event.content.slice(0, 180)}
           </p>

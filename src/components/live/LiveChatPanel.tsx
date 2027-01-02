@@ -22,8 +22,9 @@ import {
 import { useAppContext } from '../../hooks/useAppContext';
 import { useNostrQuery, useNostrProfile } from '../../hooks/useNostrQuery';
 import { useNostrPublish } from '../../hooks/useNostrPublish';
-import { LIVE_CHAT_KIND, slog, swarn } from '../../lib/streamCredentials';
+import { CHAT_KIND, LIVE_CHAT_KIND, LIVE_CHAT_KINDS, slog, swarn } from '../../lib/streamCredentials';
 import { timeAgo } from '../../lib/utils';
+import { nip19 } from 'nostr-tools';
 import BCHTipButton from '../BCHTipButton';
 import VerifiedBadge from '../VerifiedBadge';
 import type { Event } from 'nostr-tools';
@@ -61,11 +62,18 @@ function isImageUrl(url: string): boolean {
  * Deliberately builds React nodes — never innerHTML — because chat
  * content is fully attacker-controlled.
  */
+/** NIP-C7 replies prefix the text with a nostr:nevent quote line; the parent
+ *  is already rendered from the q tag, so hide that transport line. */
+function cleanChatText(text: string): string {
+  return text.replace(/^nostr:nevent1[0-9a-z]+\s*\n/i, '');
+}
+
 function renderContent(text: string, myName: string | null): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   let key = 0;
+  const cleaned = cleanChatText(text);
 
-  for (const segment of text.split(URL_RE)) {
+  for (const segment of cleaned.split(URL_RE)) {
     if (!segment) continue;
 
     if (/^https?:\/\//i.test(segment)) {
@@ -113,7 +121,7 @@ function renderContent(text: string, myName: string | null): React.ReactNode[] {
 
 /** First safe link in a message, for the preview card. */
 function firstLink(text: string): string | null {
-  const m = text.match(URL_RE);
+  const m = cleanChatText(text).match(URL_RE);
   if (!m) return null;
   return safeUrl(m[0]);
 }
@@ -302,7 +310,7 @@ const MessageRow = React.memo(function MessageRow({
             {/* Name only — avoids a nested hover card inside the quote */}
             <NameInlineStatic pubkey={parent.pubkey} />
           </span>
-          <span className="truncate opacity-80">{parent.content}</span>
+          <span className="truncate opacity-80">{cleanChatText(parent.content)}</span>
         </div>
       )}
 
@@ -442,7 +450,7 @@ export default function LiveChatPanel({
   const { events, loading, refetch } = useNostrQuery({
     filters: aTag
       ? [
-          { kinds: [LIVE_CHAT_KIND], '#a': [aTag], limit: 200, since },
+          { kinds: [...LIVE_CHAT_KINDS], '#a': [aTag], limit: 200, since },
           { kinds: [REACTION_KIND], '#a': [aTag], limit: 300, since },
         ]
       : [],
@@ -451,12 +459,12 @@ export default function LiveChatPanel({
 
   useEffect(() => { if (aTag) slog('chat', `bound to room a=${aTag}`); }, [aTag]);
 
-  const { messages, reactionsByTarget } = useMemo(() => {
+  const { messages, reactionsByTarget, byId } = useMemo(() => {
     const msgs: Event[] = [];
     const reactions = new Map<string, Map<string, number>>();
 
     for (const ev of events) {
-      if (ev.kind === LIVE_CHAT_KIND) {
+      if ((LIVE_CHAT_KINDS as readonly number[]).includes(ev.kind)) {
         msgs.push(ev);
       } else if (ev.kind === REACTION_KIND) {
         // Reaction targets the message id via its last `e` tag.
@@ -471,16 +479,13 @@ export default function LiveChatPanel({
     }
 
     msgs.sort((a, b) => a.created_at - b.created_at);
-    // Bound the DOM: keep the most recent window.
+    // Bound the DOM: keep the most recent window, but keep every fetched
+    // event in the lookup map so replies to older messages still quote them.
     const windowed = msgs.length > MAX_RENDERED ? msgs.slice(-MAX_RENDERED) : msgs;
-    return { messages: windowed, reactionsByTarget: reactions };
+    const allById = new Map<string, Event>();
+    for (const ev of msgs) allById.set(ev.id, ev);
+    return { messages: windowed, reactionsByTarget: reactions, byId: allById };
   }, [events]);
-
-  const byId = useMemo(() => {
-    const m = new Map<string, Event>();
-    for (const ev of messages) m.set(ev.id, ev);
-    return m;
-  }, [messages]);
 
   const modSet = useMemo(() => new Set(moderators), [moderators]);
   const myName = myProfile?.name || myProfile?.display_name || null;
@@ -538,14 +543,19 @@ export default function LiveChatPanel({
     setSending(true);
     try {
       const tags: string[][] = [['a', aTag, '', 'root']];
-      // Threaded reply: mark the parent and notify its author.
+      // NIP-C7 reply quotes the parent with a `q` tag and a nostr:nevent in content.
+      let content = text;
       if (replyTo) {
-        tags.push(['e', replyTo.id, '', 'reply']);
+        tags.push(['q', replyTo.id, '', replyTo.pubkey]);
         tags.push(['p', replyTo.pubkey]);
+        try {
+          const nevent = nip19.neventEncode({ id: replyTo.id, author: replyTo.pubkey, kind: replyTo.kind });
+          content = `nostr:${nevent}\n${text}`;
+        } catch { /* keep plain text */ }
       }
       await publish({
-        kind: LIVE_CHAT_KIND,
-        content: text,
+        kind: CHAT_KIND,
+        content,
         tags,
         created_at: Math.floor(Date.now() / 1000),
       });
@@ -583,7 +593,8 @@ export default function LiveChatPanel({
   }, [user, publish, aTag, refetch, byId]);
 
   const parentOf = useCallback((ev: Event): Event | null => {
-    const replyId = ev.tags.find(t => t[0] === 'e' && t[3] === 'reply')?.[1]
+    const replyId = ev.tags.find(t => t[0] === 'q')?.[1]
+      || ev.tags.find(t => t[0] === 'e' && t[3] === 'reply')?.[1]
       || ev.tags.find(t => t[0] === 'e')?.[1];
     if (!replyId) return null;
     return byId.get(replyId) || null;

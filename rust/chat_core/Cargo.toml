@@ -1,0 +1,16 @@
+[package]
+name = "bchnostr_chat_core"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Bounded Marmot/NIP-EE chat state core for BCHNostr"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

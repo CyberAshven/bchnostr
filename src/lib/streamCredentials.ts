@@ -8,7 +8,11 @@
 // The kind 30311 event carries the stream URL in the `streaming` tag.
 
 export const STREAM_EVENT_KIND = 30311;
+/** NIP-C7 chat message kind (current standard). */
+export const CHAT_KIND = 9;
+/** Legacy NIP-53 live chat kind, still read for older streams. */
 export const LIVE_CHAT_KIND = 1311;
+export const LIVE_CHAT_KINDS = [CHAT_KIND, LIVE_CHAT_KIND] as const;
 
 // ── Heartbeat / Liveness ─────────────────────────────────────────
 export const HEARTBEAT_INTERVAL_MS = 30_000;  // Creator publishes every 30s

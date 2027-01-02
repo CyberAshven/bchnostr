@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { getEventHash, verifyEvent, type UnsignedEvent, type Event } from 'nostr-tools';
+import { getEventHash, SimplePool, verifyEvent, type UnsignedEvent, type Event } from 'nostr-tools';
 import { answerRelayAuth } from '../lib/relayAuth';
 import { isRelayAllowed } from '../lib/relayPolicy';
 import { MAX_BROWSER_POW_DIFFICULTY, mineEventPow, readNonceTag } from '../lib/nip13';
@@ -20,10 +20,19 @@ const CLIENT_TAG = [
 // and utility addressable events (30078 — boosts, referrals, faucet, etc.).
 const CLIENT_TAG_KINDS = new Set([
   1,      // Short text note (posts, replies)
+  20,     // Picture-first event (NIP-68)
+  24,     // Public message (NIP-A4)
+  54,     // Podcast episode (NIP-F4)
+  64,     // Chess PGN (NIP-64)
   22,     // Short video (Cash Clips)
   21,     // Video event
   1068,   // Poll
   1111,   // Community post
+  1222,   // Voice message root (NIP-A0)
+  1244,   // Voice message reply (NIP-A0)
+  1337,   // Code snippet (NIP-C0)
+  9802,   // Highlight (NIP-84)
+  38383,  // P2P order (NIP-69)
   30023,  // Long-form article / blog / job listing / merchant listing
   30024,  // Draft article
   30100,  // P2P exchange offer
@@ -120,6 +129,46 @@ function saveLocalEvents() {
 
 export function getLocalEvents(): Event[] {
   return localEvents;
+}
+
+/** Collect NIP-65 inbox (read) relays from kind 10002 relay-list events. */
+export function collectNip65InboxRelays(events: Event[]): string[] {
+  const relays = new Set<string>();
+  for (const event of events) {
+    if (event.kind !== 10002) continue;
+    for (const tag of event.tags || []) {
+      if (tag[0] !== 'r' || typeof tag[1] !== 'string') continue;
+      const marker = (tag[2] || '').toLowerCase();
+      if (marker && !marker.includes('read')) continue;
+      if (!/^wss?:\/\//i.test(tag[1])) continue;
+      if (!isRelayAllowed(tag[1])) continue;
+      relays.add(tag[1]);
+    }
+  }
+  return [...relays];
+}
+
+async function fetchRecipientInboxRelays(pubkeys: string[], seedRelays: string[]): Promise<string[]> {
+  const authors = [...new Set(
+    pubkeys
+      .map((pubkey) => pubkey.toLowerCase())
+      .filter((pubkey) => /^[0-9a-f]{64}$/.test(pubkey)),
+  )];
+  if (authors.length === 0) return [];
+  const seed = [...new Set([...seedRelays, 'wss://purplepag.es'].filter((url) => isRelayAllowed(url)))];
+  const pool = new SimplePool();
+  try {
+    const events = await pool.querySync(
+      seed,
+      { kinds: [10002], authors, limit: authors.length * 2 },
+      { maxWait: 2500 },
+    );
+    return collectNip65InboxRelays(events);
+  } catch {
+    return [];
+  } finally {
+    pool.destroy();
+  }
 }
 
 export interface PublishOptions {
@@ -243,15 +292,25 @@ export function useNostrPublish() {
       'wss://relay.nostr.net',
     ];
     const isCommunityEvent = signed.kind === 1111 || signed.kind === 34550 || signed.kind === 4550;
+    const recipientInboxRelays = signed.kind === 24
+      ? await fetchRecipientInboxRelays(
+          (signed.tags || [])
+            .filter((tag: string[]) => tag[0] === 'p' && typeof tag[1] === 'string')
+            .map((tag: string[]) => tag[1]),
+          baseRelays,
+        )
+      : [];
     const relays = customRelays.length > 0
-      ? customRelays
+      ? [...new Set([...customRelays, ...recipientInboxRelays])]
       : (event.kind === 3 || event.kind === 0)
         ? [...new Set([...CONTACT_PRIORITY_RELAYS, ...baseRelays])]
-        : needsWideReach
-          ? [...new Set([...REPLY_PROPAGATION_RELAYS, ...baseRelays])]
-          : isCommunityEvent
-            ? [...new Set([...COMMUNITY_PROPAGATION_RELAYS, ...baseRelays])]
-            : baseRelays;
+        : signed.kind === 24
+          ? [...new Set([...baseRelays, ...recipientInboxRelays])]
+          : needsWideReach
+            ? [...new Set([...REPLY_PROPAGATION_RELAYS, ...baseRelays])]
+            : isCommunityEvent
+              ? [...new Set([...COMMUNITY_PROPAGATION_RELAYS, ...baseRelays])]
+              : baseRelays;
 
     // Each relay resolves to a result describing whether it ACCEPTED the
     // event. Previously any relay response (or even a rejection / timeout)

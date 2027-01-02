@@ -6,6 +6,8 @@
 //   - Unstoppable Domains .crypto/.nft/.x/.wallet/.blockchain/.bitcoin/.dao/.888
 //   - Handshake names in explicit forms (alice/, alice.exist/, alice.hns,
 //     alice@alice.hns, _@alice.hns, hns:alice) over Handshake-aware DoH.
+//   - OpenNIC TLDs and EmerDNS (.emc etc, via OpenNIC Tier2 DoH)
+//   - Solana Name Service (.sol, on-chain records via Solana JSON-RPC)
 
 import {
   describeNamecoinIdentifier,
@@ -28,6 +30,21 @@ import {
   looksLikeUnstoppableIdentifier,
   resolveUnstoppable,
 } from './decentralized/unstoppable';
+import {
+  describeOpenNicIdentifier,
+  looksLikeOpenNicIdentifier,
+  resolveOpenNic,
+} from './decentralized/opennic';
+import {
+  describeEmercoinIdentifier,
+  looksLikeEmercoinIdentifier,
+  resolveEmercoin,
+} from './decentralized/emercoin';
+import {
+  describeSnsIdentifier,
+  looksLikeSnsIdentifier,
+  resolveSns,
+} from './decentralized/sns';
 import {
   PROVIDER_LABELS,
   providerMeta,
@@ -63,12 +80,18 @@ export {
   parseWildrootNostrRecord,
   resolveHandshake,
 } from './decentralized/handshake';
+export { OPENNIC_TLDS, OPENNIC_DOH_URLS, parseOpenNicIdentifier, resolveOpenNic } from './decentralized/opennic';
+export { EMERCOIN_TLDS, EMERCOIN_DOH_URLS, parseEmercoinIdentifier, resolveEmercoin } from './decentralized/emercoin';
+export { SNS_RPC_URLS, SNS_PROGRAM_ID, parseSnsIdentifier, resolveSns, deriveSnsDomainAddress, deriveSnsRecordAddress } from './decentralized/sns';
 
 export function detectDecentralizedProvider(input: string): DecentralizedProvider | null {
   if (parseNamecoinIdentifier(input) !== null) return 'namecoin';
   if (looksLikeEnsIdentifier(input)) return 'ens';
   if (looksLikeUnstoppableIdentifier(input)) return 'unstoppable';
   if (looksLikeHandshakeIdentifier(input)) return 'handshake';
+  if (looksLikeOpenNicIdentifier(input)) return 'opennic';
+  if (looksLikeEmercoinIdentifier(input)) return 'emercoin';
+  if (looksLikeSnsIdentifier(input)) return 'sns';
   return null;
 }
 
@@ -92,6 +115,12 @@ export function describeDecentralizedIdentifier(input: string): string {
       return describeUnstoppableIdentifier(input);
     case 'handshake':
       return describeHandshakeIdentifier(input);
+    case 'opennic':
+      return describeOpenNicIdentifier(input);
+    case 'emercoin':
+      return describeEmercoinIdentifier(input);
+    case 'sns':
+      return describeSnsIdentifier(input);
     default:
       return 'Decentralized name';
   }
@@ -138,6 +167,12 @@ async function resolveProvider(
       return resolveUnstoppable(identifier, signal);
     case 'handshake':
       return resolveHandshake(identifier, signal);
+    case 'opennic':
+      return resolveOpenNic(identifier, signal);
+    case 'emercoin':
+      return resolveEmercoin(identifier, signal);
+    case 'sns':
+      return resolveSns(identifier, signal);
   }
 }
 

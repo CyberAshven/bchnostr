@@ -682,7 +682,7 @@ function LiveDashboard({ pubkey, aTag }: { pubkey: string; aTag: string }) {
   const [since] = useState(() => Math.floor(Date.now() / 1000) - 86400);
 
   const { events: chatEvents } = useNostrQuery({
-    filters: aTag ? [{ kinds: [LIVE_CHAT_KIND], '#a': [aTag], limit: 300, since }] : [],
+    filters: aTag ? [{ kinds: [9, LIVE_CHAT_KIND], '#a': [aTag], limit: 300, since }] : [],
     enabled: !!aTag,
   });
 

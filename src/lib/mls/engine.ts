@@ -80,8 +80,45 @@ import {
   ACCOUNT_IDENTITY_PROOF_EXT,
   buildAccountIdentityProofExtensionWithSigner,
   hasAccountIdentityProof,
+  mlsSignatureScheme,
   verifyPeerLeafAccountIdentityProof,
 } from './identityProof';
+import {
+  buildAccountIdentityProofV2,
+  buildAccountIdentityProofV3,
+  makeAccountProofLeafDictionary,
+  makeLeafIdentityDictionary,
+  encodeWelcomeWrapKeyComponent,
+  generateWelcomeWrapKeypair,
+  validateAndExtractWelcomeWrapKey,
+  assertKeyPackageProofPlacement,
+  verifyLeafMarmotV2Proofs,
+  extractWelcomeWrapKey,
+  primaryDeviceSlot,
+  makeMarmotV2GroupAppDataExtension,
+  extractRoutingFromGroupExtensions,
+  decodeGroupProfileComponent,
+  decodeAdminPolicyComponent,
+  decodeNostrRoutingComponent,
+  extractVisibilityFromGroupExtensions,
+  readGroupAppDataDictionary,
+  readLeafAppDataDictionary,
+  keyPackageHasWelcomeWrapKey,
+  COMP_ACCOUNT_IDENTITY_PROOF_V2,
+  COMP_PROFILE,
+  COMP_ADMIN_POLICY,
+  COMP_NOSTR_ROUTING,
+  COMP_BCHNOSTR_VISIBILITY,
+  encryptMarmotPqWelcomeV1,
+  decryptMarmotPqWelcomeV1,
+  createPqWelcomeGiftWrap,
+  unwrapPqWelcomeGiftWrap,
+  pqWelcomeSignerFromWindow,
+  COMP_LAST_RESORT,
+  COMP_WELCOME_WRAP_KEY,
+  KIND_PQ_WELCOME,
+  WELCOME_WRAP_KEY_LEN,
+} from './marmotV2';
 import { signRelayAuthTemplate } from '../relayAuth';
 import { encodeNostrGroupData, decodeNostrGroupData, MARMOT_GROUP_DATA_EXT } from './groupData';
 import {
@@ -93,6 +130,7 @@ export const KIND_KEY_PACKAGE_LEGACY = 443;
 export const KIND_KEY_PACKAGE = 30443;
 export const KIND_KEY_PACKAGE_RELAYS = 10051;
 export const KIND_WELCOME = 444;
+export const KIND_PQ_WELCOME_RUMOR = KIND_PQ_WELCOME;
 export const KIND_GROUP_EVENT = 445;
 export const KIND_CHAT = 9;
 export const KIND_FILE = 15;
@@ -160,6 +198,9 @@ interface NostrSignerLike {
 interface KeyPackageBundle {
   publicPackage: KeyPackage;
   privatePackage: PrivateKeyPackage;
+  /** 0x8014 MLKEM768-X25519 welcome-wrap keypair, per KeyPackage. */
+  wrapSk?: Uint8Array;
+  wrapPk?: Uint8Array;
 }
 
 function getOptionalSigner(): NostrSignerLike | null {
@@ -296,14 +337,17 @@ export async function ensureMlsCrypto(): Promise<{ impl: CiphersuiteImpl }> {
 
 // ── Relay pool with NIP-42 AUTH ────────────────────────────────────
 
-let pool: SimplePool | null = null;
+type RelayPoolKind = 'group' | 'inbox' | 'keyPackage';
+const pools: Partial<Record<RelayPoolKind, SimplePool>> = {};
 
-function getPool(): SimplePool {
-  if (!pool) {
-    pool = new SimplePool();
-    pool.automaticallyAuth = () => signRelayAuthTemplate;
+function getPool(kind: RelayPoolKind = 'group'): SimplePool {
+  let selected = pools[kind];
+  if (!selected) {
+    selected = new SimplePool();
+    selected.automaticallyAuth = () => signRelayAuthTemplate;
+    pools[kind] = selected;
   }
-  return pool;
+  return selected;
 }
 
 function queryAuthParams(maxWait = 6000): Parameters<SimplePool['querySync']>[2] {
@@ -317,12 +361,12 @@ function allowedRelays(extra: string[] = []): string[] {
   );
 }
 
-async function publishEvents(relays: string[], events: Event[]): Promise<void> {
+async function publishEvents(relays: string[], events: Event[], poolKind: RelayPoolKind = 'group'): Promise<void> {
   if (events.length === 0) return;
   const targets = allowedRelays(relays);
   if (targets.length === 0) throw new Error('No allowed relays for MLS');
   const results = await Promise.allSettled(
-    events.flatMap((event) => getPool().publish(targets, event, { onauth: signRelayAuthTemplate })),
+    events.flatMap((event) => getPool(poolKind).publish(targets, event, { onauth: signRelayAuthTemplate })),
   );
   const accepted = results.filter((result) => result.status === 'fulfilled').length;
   if (accepted === 0) throw new Error('No relay accepted the MLS event');
@@ -515,18 +559,47 @@ export async function generateMlsKeyPackage(pubkey: string): Promise<KeyPackageB
   const privateKey = random32();
   const publicKey = ed25519.getPublicKey(privateKey);
   let proofExtension: Awaited<ReturnType<typeof buildAccountIdentityProofExtensionWithSigner>> | null = null;
+  const leafNodeExtensions: import('ts-mls').LeafNodeExtension[] = [];
   const signer = getOptionalSigner();
-  if (signer?.signSchnorrDigest) {
-    const signerPubkey = await signer.getPublicKey();
+  const signatureScheme = mlsSignatureScheme(CIPHERSUITE_NUMBER);
+  if (signer) {
+    const signerPubkey = await signer.getPublicKey().catch(() => '');
     if (signerPubkey.toLowerCase() === pubkey.toLowerCase()) {
-      proofExtension = await buildAccountIdentityProofExtensionWithSigner({
-        accountIdentity: hexToBytes(pubkey),
-        mlsSignaturePublicKey: publicKey,
+      if (signer.signSchnorrDigest) {
+        proofExtension = await buildAccountIdentityProofExtensionWithSigner({
+          accountIdentity: hexToBytes(pubkey),
+          mlsSignaturePublicKey: publicKey,
+          ciphersuite: CIPHERSUITE_NUMBER,
+          signDigest: (digest) => signer.signSchnorrDigest!(digest),
+        });
+        leafNodeExtensions.push(proofExtension);
+      }
+      const proofSigner = {
+        getPublicKey: async () => signerPubkey,
+        signEvent: (event: UnsignedEvent & { id?: string }) => signer.signEvent(event),
+      };
+      const v2Proof = await buildAccountIdentityProofV2({
+        signer: proofSigner,
         ciphersuite: CIPHERSUITE_NUMBER,
-        signDigest: (digest) => signer.signSchnorrDigest!(digest),
+        signatureScheme,
+        mlsSignatureKey: publicKey,
       });
+      let v3Proof: Uint8Array | undefined;
+      try {
+        v3Proof = await buildAccountIdentityProofV3({
+          signer: proofSigner,
+          ciphersuite: CIPHERSUITE_NUMBER,
+          signatureScheme,
+          mlsSignatureKey: publicKey,
+        });
+      } catch {
+        // v3 is optional for a v2 group; omit it if PQ signing is unavailable.
+        v3Proof = undefined;
+      }
+      leafNodeExtensions.push(makeAccountProofLeafDictionary({ v2Proof, v3Proof }));
     }
   }
+  const wrap = await generateWelcomeWrapKeypair();
   const capabilities = defaultCapabilities();
   capabilities.extensions = [
     ...capabilities.extensions,
@@ -541,7 +614,7 @@ export async function generateMlsKeyPackage(pubkey: string): Promise<KeyPackageB
     appDataUpdateProposalType,
     selfRemoveProposalType,
   ];
-  return generateKeyPackageWithKey({
+  const bundle = await generateKeyPackageWithKey({
     credential: {
       credentialType: defaultCredentialTypes.basic,
       identity: hexToBytes(pubkey),
@@ -553,29 +626,57 @@ export async function generateMlsKeyPackage(pubkey: string): Promise<KeyPackageB
         extensionType: LAST_RESORT_EXT,
         extensionData: new Uint8Array(0),
       }),
+      makeLeafIdentityDictionary([
+        { componentId: COMP_LAST_RESORT, data: new Uint8Array(0) },
+        { componentId: COMP_WELCOME_WRAP_KEY, data: encodeWelcomeWrapKeyComponent(wrap.publicKey) },
+      ]),
     ],
-    leafNodeExtensions: proofExtension ? [proofExtension] : [],
+    leafNodeExtensions: leafNodeExtensions.length > 0 ? leafNodeExtensions : [],
     signatureKeyPair: { signKey: privateKey, publicKey },
     cipherSuite: impl,
   });
+  return { ...bundle, wrapSk: wrap.secretKey, wrapPk: wrap.publicKey };
 }
 
-function encodeStoredKeyPackage(bundle: KeyPackageBundle): { publicB64: string; privateB64: string } {
+function encodeStoredKeyPackage(bundle: KeyPackageBundle): {
+  publicB64: string;
+  privateB64: string;
+  wrapSkB64?: string;
+  wrapPkB64?: string;
+} {
   return {
     publicB64: bytesToB64(encode(mlsMessageEncoder, wrapKeyPackage(bundle.publicPackage))),
     privateB64: bytesToB64(encode(privateKeyPackageEncoder, bundle.privatePackage)),
+    ...(bundle.wrapSk && bundle.wrapPk
+      ? { wrapSkB64: bytesToB64(bundle.wrapSk), wrapPkB64: bytesToB64(bundle.wrapPk) }
+      : {}),
   };
 }
 
 function decodeStoredKeyPackage(stored: unknown): KeyPackageBundle | null {
   if (!stored || typeof stored !== 'object') return null;
-  const value = stored as { publicB64?: unknown; privateB64?: unknown };
+  const value = stored as {
+    publicB64?: unknown;
+    privateB64?: unknown;
+    wrapSkB64?: unknown;
+    wrapPkB64?: unknown;
+  };
   if (typeof value.publicB64 !== 'string' || typeof value.privateB64 !== 'string') return null;
   try {
     const msg = decode(mlsMessageDecoder, b64ToBytes(value.publicB64));
     const privatePackage = decode(privateKeyPackageDecoder, b64ToBytes(value.privateB64));
     if (!msg || msg.wireformat !== wireformats.mls_key_package || !privatePackage) return null;
-    return { publicPackage: msg.keyPackage, privatePackage };
+    let wrapSk: Uint8Array | undefined;
+    let wrapPk: Uint8Array | undefined;
+    if (typeof value.wrapSkB64 === 'string' && typeof value.wrapPkB64 === 'string') {
+      const sk = b64ToBytes(value.wrapSkB64);
+      const pk = b64ToBytes(value.wrapPkB64);
+      if (sk.length === 32 && pk.length === WELCOME_WRAP_KEY_LEN) {
+        wrapSk = sk;
+        wrapPk = pk;
+      }
+    }
+    return { publicPackage: msg.keyPackage, privatePackage, ...(wrapSk ? { wrapSk } : {}), ...(wrapPk ? { wrapPk } : {}) };
   } catch {
     return null;
   }
@@ -631,6 +732,13 @@ async function loadOrCreateKeyPackage(pubkey: string): Promise<KeyPackageBundle>
         if (signerPubkey.toLowerCase() === pubkey.toLowerCase()) needsRegeneration = true;
       }
     }
+    if (!needsRegeneration) {
+      const leafDict = readLeafAppDataDictionary(existing.publicPackage.leafNode);
+      const hasV2Proof = leafDict.some((entry) => entry.componentId === COMP_ACCOUNT_IDENTITY_PROOF_V2);
+      if (!existing.wrapSk || !existing.wrapPk || !hasV2Proof || !keyPackageHasWelcomeWrapKey(existing.publicPackage)) {
+        needsRegeneration = true;
+      }
+    }
     if (needsRegeneration) {
       archiveKeyPackage(pubkey, existing);
       const generated = await generateMlsKeyPackage(pubkey);
@@ -652,8 +760,10 @@ async function loadOrCreateKeyPackage(pubkey: string): Promise<KeyPackageBundle>
 }
 
 function mip00Slot(pubkey: string, deviceIndex = 0): string {
+  // Marmot v2 slots are random per device, independent of the account key.
+  if (deviceIndex === 0) return primaryDeviceSlot(pubkey);
   return bytesToHex(
-    sha256(new TextEncoder().encode(`bchnostr:ts-mls:key-package:${pubkey}:${deviceIndex}`)),
+    sha256(new TextEncoder().encode(`bchnostr:ts-mls:secondary-slot:${pubkey}:${deviceIndex}`)),
   );
 }
 
@@ -721,12 +831,17 @@ export function keyPackageFromEvent(event: { content: string; tags: string[][] }
   }
   const encoding = event.tags.find((t) => t[0] === 'encoding')?.[1];
   try {
-    if (encoding === 'base64') {
-      const bytes = b64ToBytes(event.content);
-      const bare = decode(keyPackageDecoder, bytes);
-      if (bare) return bare;
-      const msg = decode(mlsMessageDecoder, bytes);
-      return msg?.wireformat === wireformats.mls_key_package ? msg.keyPackage : null;
+    if (encoding === 'base64' || (!encoding && /^[A-Za-z0-9+/]+={0,2}$/.test(event.content.trim()) && event.content.trim().length % 4 === 0)) {
+      try {
+        const bytes = b64ToBytes(event.content);
+        const bare = decode(keyPackageDecoder, bytes);
+        if (bare) return bare;
+        const msg = decode(mlsMessageDecoder, bytes);
+        if (msg?.wireformat === wireformats.mls_key_package) return msg.keyPackage;
+      } catch {
+        if (encoding === 'base64') throw new Error('invalid base64 key package');
+      }
+      // A non-encoding tag does not preclude legacy hex/JSON envelopes.
     }
     const bytes = /^[0-9a-f]+$/i.test(event.content) ? hexToBytes(event.content) : null;
     if (bytes) {
@@ -763,6 +878,15 @@ export const PAYTACA_ENVELOPE_GROUP_LIMIT = 500;
 export function keyPackageEventsFilter(pubkey: string) {
   return {
     kinds: [KIND_KEY_PACKAGE, KIND_KEY_PACKAGE_LEGACY],
+    authors: [pubkey],
+    limit: MLS_KEY_PACKAGE_QUERY_LIMIT,
+  };
+}
+
+/** Marmot v2 30443-only slot filter. */
+export function keyPackageEventsFilterV2(pubkey: string) {
+  return {
+    kinds: [KIND_KEY_PACKAGE],
     authors: [pubkey],
     limit: MLS_KEY_PACKAGE_QUERY_LIMIT,
   };
@@ -818,6 +942,11 @@ export async function publishMlsKeyPackage(pubkey: string): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
   const hasProof = hasAccountIdentityProof(bundle.publicPackage.leafNode);
   const extensions = ['0x0006', '0xf2ee', '0x000a', ...(hasProof ? ['0xf2f1'] : [])];
+  const appComponents = [
+    '0x0001', '0x8001', '0x8003', '0x8004', '0x8009', '0x800c',
+    ...(bundle.publicPackage.leafNode.extensions.some((ext) => ext.extensionType === APP_DATA_DICTIONARY_EXT) ? ['0x8011'] : []),
+    ...(bundle.wrapPk ? ['0x8014'] : []),
+  ];
   const mip00 = await signTemplate({
     kind: KIND_KEY_PACKAGE,
     created_at: now,
@@ -828,10 +957,10 @@ export async function publishMlsKeyPackage(pubkey: string): Promise<void> {
       ['mls_ciphersuite', CIPHERSUITE_ID],
       ['mls_extensions', ...extensions],
       ['mls_proposals', '0x0002', '0x0008', '0x000a'],
-      ['relays', ...relays],
+      ['app_components', ...appComponents],
       ['i', bytesToHex(ref)],
+      ['relays', ...relays],
       ['client', 'BCHNostr'],
-      ['encoding', 'base64'],
     ],
   });
   const legacy = await signTemplate({
@@ -873,7 +1002,7 @@ export async function publishMlsKeyPackage(pubkey: string): Promise<void> {
       data: { mlsKeyPackage: wrappedKeyPackageB64 },
     }),
   });
-  await publishEvents(relays, [mip00, legacy, relayList, paytacaKpOptn, paytacaKpPaytaca]);
+  await publishEvents(relays, [mip00, legacy, relayList, paytacaKpOptn, paytacaKpPaytaca], 'keyPackage');
   try {
     localStorage.setItem(keyPackagePublishedKey(pubkey), String(now));
   } catch {
@@ -887,7 +1016,10 @@ function verifyPeerKeyPackageProof(kp: KeyPackage, expectedPubkey: string): void
     throw new Error('KeyPackage credential does not match invitee npub');
   }
   try {
+    assertKeyPackageProofPlacement(kp);
     verifyPeerLeafAccountIdentityProof(kp.leafNode, CIPHERSUITE_NUMBER);
+    verifyLeafMarmotV2Proofs(kp.leafNode, CIPHERSUITE_NUMBER, mlsSignatureScheme(CIPHERSUITE_NUMBER));
+    validateAndExtractWelcomeWrapKey(kp);
   } catch (e) {
     throw new Error(
       `Peer account identity proof is invalid: ${e instanceof Error ? e.message : String(e)}`,
@@ -904,16 +1036,20 @@ async function fetchPeerKeyPackage(
   source: MlsWire;
   eventId: string;
   relays: string[];
+  wrapKey?: { kemId: number; publicKey: Uint8Array };
 } | null> {
   const base = allowedRelays(extraRelays);
   if (base.length === 0) return null;
-  const list = await getPool()
+  const kpPool = getPool('keyPackage');
+  const list = await kpPool
     .get(base, { kinds: [KIND_KEY_PACKAGE_RELAYS], authors: [pubkey] }, queryAuthParams(5000))
     .catch(() => null);
   const memberRelays = list ? keyPackageRelayUrls(list.tags) : [];
   const lookup = allowedRelays([...extraRelays, ...memberRelays]);
-  const events = await getPool()
-    .querySync(lookup, keyPackageEventsFilter(pubkey), queryAuthParams(6000))
+  // Marmot v2 selection uses 30443 slots only; legacy kinds remain read-only
+  // fallback when no 30443 candidate exists.
+  const events = await kpPool
+    .querySync(lookup, keyPackageEventsFilterV2(pubkey), queryAuthParams(6000))
     .catch(() => [] as Event[]);
   events.sort((a, b) => b.created_at - a.created_at);
   for (const event of events) {
@@ -921,10 +1057,40 @@ async function fetchPeerKeyPackage(
     if (!kp) continue;
     const holder = credentialPubkeyHex(kp.leafNode.credential);
     if (holder && holder !== pubkey.toLowerCase()) continue;
-    verifyPeerKeyPackageProof(kp, pubkey);
-    return { keyPackage: kp, source: 'nip-ee', eventId: event.id, relays: tagValues(event.tags, 'relays') };
+    try {
+      verifyPeerKeyPackageProof(kp, pubkey);
+    } catch {
+      continue;
+    }
+    return {
+      keyPackage: kp,
+      source: 'nip-ee',
+      eventId: event.id,
+      relays: tagValues(event.tags, 'relays'),
+      wrapKey: extractWelcomeWrapKey(kp) ?? undefined,
+    };
   }
-  const paytaca = await getPool()
+  const legacyEvents = await kpPool
+    .querySync(lookup, keyPackageEventsFilter(pubkey), queryAuthParams(6000))
+    .catch(() => [] as Event[]);
+  legacyEvents.sort((a, b) => b.created_at - a.created_at);
+  for (const event of legacyEvents) {
+    const kp = keyPackageFromEvent(event);
+    if (!kp) continue;
+    const holder = credentialPubkeyHex(kp.leafNode.credential);
+    if (holder && holder !== pubkey.toLowerCase()) continue;
+    try {
+      verifyPeerKeyPackageProof(kp, pubkey);
+    } catch {
+      continue;
+    }
+    return {
+      keyPackage: kp, source: 'nip-ee', eventId: event.id,
+      relays: tagValues(event.tags, 'relays'),
+      wrapKey: extractWelcomeWrapKey(kp) ?? undefined,
+    };
+  }
+  const paytaca = await kpPool
     .get(lookup, paytacaKeyPackageFilter(pubkey), queryAuthParams(5000))
     .catch(() => null);
   if (paytaca) {
@@ -1287,6 +1453,47 @@ interface ProposalLike {
   proposalType?: number;
   add?: { keyPackage: KeyPackage };
   update?: { leafNode?: { credential?: unknown } };
+  appDataUpdate?: {
+    componentId?: number;
+    operation?: string;
+    update?: Uint8Array;
+  };
+}
+
+function isAdminOnlyProposal(proposal: ProposalLike): boolean {
+  return proposal.proposalType === defaultProposalTypes.add
+    || proposal.proposalType === defaultProposalTypes.remove
+    || proposal.proposalType === defaultProposalTypes.group_context_extensions
+    || proposal.proposalType === appDataUpdateProposalType;
+}
+
+function validateAppDataUpdateProposal(proposal: ProposalLike): boolean {
+  const update = proposal.appDataUpdate;
+  if (!update || typeof update.componentId !== 'number') return false;
+  if (update.operation !== 'update' || !(update.update instanceof Uint8Array)) {
+    // Removing core group metadata is never exposed by this client.
+    return false;
+  }
+  if (update.update.length > 8192) return false;
+  try {
+    switch (update.componentId) {
+      case COMP_PROFILE:
+        return decodeGroupProfileComponent(update.update) !== null;
+      case COMP_ADMIN_POLICY: {
+        const admins = decodeAdminPolicyComponent(update.update);
+        return admins !== null && admins.length > 0;
+      }
+      case COMP_NOSTR_ROUTING:
+        decodeNostrRoutingComponent(update.update);
+        return true;
+      case COMP_BCHNOSTR_VISIBILITY:
+        return update.update.length === 1 && (update.update[0] === 0 || update.update[0] === 1);
+      default:
+        return false;
+    }
+  } catch {
+    return false;
+  }
 }
 
 function updateKeepsIdentity(
@@ -1323,26 +1530,32 @@ export function createMlsIncomingPolicy(
       if (typeof pubkey === 'string' && existing.has(pubkey)) return 'reject';
       if (pubkey === null) return 'reject';
       if (!updateKeepsIdentity(state, incoming.proposal.senderLeafIndex, proposal)) return 'reject';
+      if (isAdminOnlyProposal(proposal)) {
+        const proposalSender = senderPubkey(incoming.proposal.senderLeafIndex);
+        if (proposalSender === null || !admins.has(proposalSender.toLowerCase())) return 'reject';
+      }
+      if (proposal.proposalType === appDataUpdateProposalType && !validateAppDataUpdateProposal(proposal)) {
+        return 'reject';
+      }
       return 'accept';
     }
     const sender = senderPubkey(incoming.senderLeafIndex);
-    const senderIsAdmin = admins.size === 0 || (sender !== null && admins.has(sender.toLowerCase()));
+    const senderIsAdmin = sender !== null && admins.has(sender.toLowerCase());
     for (const entry of incoming.proposals) {
-      if (!updateKeepsIdentity(
-        state,
-        entry.senderLeafIndex,
-        entry.proposal as unknown as ProposalLike,
-      )) {
+      const entryProposal = entry.proposal as unknown as ProposalLike;
+      if (!updateKeepsIdentity(state, entry.senderLeafIndex, entryProposal)) {
+        return 'reject';
+      }
+      if (isAdminOnlyProposal(entryProposal)) {
+        const entrySender = senderPubkey(entry.senderLeafIndex);
+        if (entrySender === null || !admins.has(entrySender.toLowerCase())) return 'reject';
+      }
+      if (entryProposal.proposalType === appDataUpdateProposalType && !validateAppDataUpdateProposal(entryProposal)) {
         return 'reject';
       }
     }
     const proposals = incoming.proposals.map((p) => p.proposal as unknown as ProposalLike);
-    const membership = proposals.some(
-      (p) =>
-        p.proposalType === defaultProposalTypes.add ||
-        p.proposalType === defaultProposalTypes.remove ||
-        p.proposalType === defaultProposalTypes.group_context_extensions,
-    );
+    const membership = proposals.some(isAdminOnlyProposal);
     if (membership && !senderIsAdmin) return 'reject';
     const seen = new Set(existing);
     for (const proposal of proposals) {
@@ -1373,15 +1586,18 @@ async function keyPackageSignedBy(pubkey: string, signaturePublicKey: Uint8Array
   const normalized = pubkey.toLowerCase();
   const base = allowedRelays();
   if (base.length === 0) return false;
-  const list = await getPool()
+  const kpPool = getPool('keyPackage');
+  const list = await kpPool
     .get(base, { kinds: [KIND_KEY_PACKAGE_RELAYS], authors: [normalized] }, queryAuthParams(4000))
     .catch(() => null);
   const memberRelays = list ? keyPackageRelayUrls(list.tags) : [];
   const lookup = allowedRelays([...memberRelays]);
-  const events = await getPool()
+  // Verify against every accepted KeyPackage source, including legacy kind
+  // 443 events, otherwise members reject commits that added a 443 invitee.
+  const events = await kpPool
     .querySync(lookup, keyPackageEventsFilter(normalized), queryAuthParams(6000))
     .catch(() => [] as Event[]);
-  const legacyEvents = await getPool()
+  const legacyEvents = await kpPool
     .querySync(lookup, paytacaKeyPackageFilter(normalized), queryAuthParams(6000))
     .catch(() => [] as Event[]);
   for (const event of [...events, ...legacyEvents]) {
@@ -1452,6 +1668,13 @@ async function verifyAddedKeyPackages(
     if (matching.length !== 1) return false;
     const leaf = matching[0]!;
     if (credentialPubkeyHex(leaf.credential) !== pubkey) return false;
+    try {
+      assertKeyPackageProofPlacement(kp);
+      verifyLeafMarmotV2Proofs(kp.leafNode, CIPHERSUITE_NUMBER, mlsSignatureScheme(CIPHERSUITE_NUMBER));
+      validateAndExtractWelcomeWrapKey(kp);
+    } catch {
+      return false;
+    }
     if (!(await keyPackageSignedBy(pubkey, leaf.signaturePublicKey))) return false;
   }
   for (const leaf of leaves) {
@@ -1483,8 +1706,31 @@ function extractGroupData(state: ClientState) {
     extensionData?: Uint8Array;
   }[];
   const ext = extensions.find((e) => e.extensionType === MARMOT_GROUP_DATA_EXT);
-  if (!ext?.extensionData) return null;
-  return decodeNostrGroupData(ext.extensionData);
+  const legacy = ext?.extensionData ? decodeNostrGroupData(ext.extensionData) : null;
+  const routing = extractRoutingFromGroupExtensions(state.groupContext.extensions);
+  const v2Dict = readGroupAppDataDictionary(state.groupContext.extensions);
+  const profileEntry = v2Dict.find((entry) => entry.componentId === COMP_PROFILE);
+  const adminEntry = v2Dict.find((entry) => entry.componentId === COMP_ADMIN_POLICY);
+  const v2Profile = profileEntry ? decodeGroupProfileComponent(profileEntry.data) : null;
+  const v2Admins = adminEntry ? decodeAdminPolicyComponent(adminEntry.data) : null;
+  const visibility = extractVisibilityFromGroupExtensions(state.groupContext.extensions) ?? undefined;
+  const base = legacy ?? (routing ? {
+    nostrGroupId: routing.nostrGroupId,
+    name: 'MLS Group',
+    description: '',
+    adminPubKeys: [] as string[],
+    relays: [] as string[],
+  } : null);
+  if (!base) return null;
+  return {
+    ...base,
+    nostrGroupId: routing?.nostrGroupId ?? base.nostrGroupId,
+    name: v2Profile?.name || base.name,
+    description: v2Profile?.description || base.description,
+    adminPubKeys: v2Admins ?? base.adminPubKeys,
+    relays: routing?.relays ?? base.relays,
+    ...(visibility ? { visibility } : {}),
+  };
 }
 
 function groupRelays(record: MlsGroupRecord | null, extra: string[] = []): string[] {
@@ -1498,8 +1744,9 @@ function updateRecordFromState(pubkey: string, nostrGroupIdHex: string, state: C
   if (data) {
     record.name = data.name || record.name;
     record.description = data.description;
-    record.adminPubKeys = data.adminPubKeys;
+    if (data.adminPubKeys.length > 0) record.adminPubKeys = data.adminPubKeys;
     record.relays = allowedRelays(data.relays);
+    if (data.visibility) record.visibility = data.visibility;
   }
   record.memberPubKeys = coalescedMemberPubKeys(state);
   if (hasPaytacaStyleMember(state)) record.preferNip44Exporter = true;
@@ -1512,7 +1759,7 @@ export async function createMlsGroup(
   name: string,
   description = '',
   relays: string[] = [],
-  opts?: { visibility?: MlsVisibility },
+  opts?: { visibility?: MlsVisibility; marmotV2?: boolean },
 ): Promise<MlsGroupRecord> {
   const { impl } = await ensureMlsCrypto();
   const bundle = await loadOrCreateKeyPackage(pubkey);
@@ -1540,6 +1787,14 @@ export async function createMlsGroup(
         extensionType: MARMOT_GROUP_DATA_EXT,
         extensionData: groupData,
       }),
+      ...(opts?.marmotV2 ? [makeMarmotV2GroupAppDataExtension({
+        name: name || 'MLS Group',
+        description,
+        adminPubKey: pubkey,
+        nostrGroupId,
+        relays: targets,
+        visibility: opts.visibility ?? 'open',
+      })] : []),
     ],
   });
   const record: MlsGroupRecord = {
@@ -1595,7 +1850,14 @@ async function publishCommit(
   nostrGroupIdHex: string,
   previousState: ClientState,
   result: { commit: MlsMessage; newState: ClientState; welcome?: MlsMessage },
-  welcome?: { recipient: string; keyPackageEventId: string; relays: string[]; paytacaSource?: boolean },
+  welcome?: {
+    recipient: string;
+    keyPackageEventId: string;
+    relays: string[];
+    paytacaSource?: boolean;
+    wrapKey?: Uint8Array;
+    keyPackageRef?: Uint8Array;
+  },
 ): Promise<void> {
   const record = findGroup(pubkey, nostrGroupIdHex);
   const relays = groupRelays(record);
@@ -1637,17 +1899,39 @@ async function publishCommit(
   const welcomeRelays = welcome ? allowedRelays(welcome.relays) : [];
   const welcomeEvents: Event[] = [];
   if (welcome && result.welcome) {
-    const welcomeEvent = await giftWrap(
-      welcome.recipient,
-      bytesToHex(encodeMlsBytes(result.welcome)),
-      KIND_WELCOME,
-      [
-        ['relays', ...welcomeRelays],
-        ['e', welcome.keyPackageEventId],
-        ['visibility', record?.visibility ?? 'open'],
-      ],
-    );
-    welcomeEvents.push(welcomeEvent);
+    const welcomeBytes = encodeMlsBytes(result.welcome);
+    // Private groups without a visibility component (legacy-compatible groups
+    // or pre-component groups) cannot carry visibility in a kind 442 welcome,
+    // whose rumor tags must be empty. Use the tagged kind 444 welcome instead
+    // so the invitee joins as private rather than accidentally open.
+    const privateWithoutVisibilityComponent = record?.visibility === 'private'
+      && extractVisibilityFromGroupExtensions(result.newState.groupContext.extensions) === null;
+    if (welcome.wrapKey && welcome.keyPackageRef && !privateWithoutVisibilityComponent) {
+      // Marmot v2 kind 442 post-quantum welcome under the KeyPackage 0x8014 wrap key.
+      const pq = await encryptMarmotPqWelcomeV1({
+        mlsWelcomeBytes: welcomeBytes,
+        recipientPubkey: hexToBytes(welcome.recipient),
+        wrapPubkey: welcome.wrapKey,
+        keyPackageRef: welcome.keyPackageRef,
+        deliveryKind: 1,
+      });
+      welcomeEvents.push(createPqWelcomeGiftWrap({
+        recipientPubkey: welcome.recipient,
+        welcomeV1: pq.welcomeV1,
+      }));
+    } else {
+      const welcomeEvent = await giftWrap(
+        welcome.recipient,
+        bytesToHex(welcomeBytes),
+        KIND_WELCOME,
+        [
+          ['relays', ...welcomeRelays],
+          ['e', welcome.keyPackageEventId],
+          ['visibility', record?.visibility ?? 'open'],
+        ],
+      );
+      welcomeEvents.push(welcomeEvent);
+    }
     if (welcome.paytacaSource && record && record.visibility !== 'private') {
       welcomeEvents.push(
         await signTemplate(
@@ -1670,8 +1954,8 @@ async function publishCommit(
     updated.lastCommitAt = Math.max(updated.lastCommitAt ?? 0, commitAt);
     rememberGroup(pubkey, updated);
   }
-  if (welcomeEvents.length > 0) await publishEvents([...welcomeRelays, ...relays], welcomeEvents);
-  if (commitEvents.length > 0) await publishEvents(relays, commitEvents);
+  if (welcomeEvents.length > 0) await publishEvents([...welcomeRelays, ...relays], welcomeEvents, 'inbox');
+  if (commitEvents.length > 0) await publishEvents(relays, commitEvents, 'group');
 }
 
 export async function addMlsMembers(
@@ -1699,7 +1983,10 @@ export async function addMlsMembers(
     source: MlsWire;
     eventId: string;
     relays: string[];
+    wrapKey?: { kemId: number; publicKey: Uint8Array };
   }[] = [];
+  const hasAppDataDictionary = (state.groupContext.extensions as unknown as { extensionType?: number }[])
+    .some((extension) => extension.extensionType === APP_DATA_DICTIONARY_EXT);
   const seenInvitees = new Set<string>();
   for (const invitee of invitees) {
     const normalized = invitee.toLowerCase();
@@ -1711,6 +1998,9 @@ export async function addMlsMembers(
     }
     if (record.visibility === 'private' && found.source === 'paytaca') {
       throw new Error('Legacy Paytaca kind 30078 invites are only supported for open MLS groups');
+    }
+    if (hasAppDataDictionary && !found.keyPackage.leafNode.capabilities.extensions.includes(APP_DATA_DICTIONARY_EXT)) {
+      throw new Error('This invitee uses a legacy MLS wallet. Create a legacy-compatible group to include them.');
     }
     const holder = credentialPubkeyHex(found.keyPackage.leafNode.credential);
     if (holder && holder !== normalized) {
@@ -1739,6 +2029,10 @@ export async function addMlsMembers(
     const step = await commitAddMember(currentState, pkg.keyPackage);
     const recipient = credentialPubkeyHex(pkg.keyPackage.leafNode.credential);
     if (!recipient) throw new Error('KeyPackage credential has no pubkey');
+    const { impl } = await ensureMlsCrypto();
+    const keyPackageRef = pkg.wrapKey
+      ? await makeKeyPackageRef(pkg.keyPackage, impl.hash)
+      : undefined;
     await publishCommit(
       pubkey,
       nostrGroupIdHex,
@@ -1749,6 +2043,8 @@ export async function addMlsMembers(
         keyPackageEventId: pkg.eventId,
         relays: allowedRelays(pkg.relays),
         paytacaSource: pkg.source === 'paytaca',
+        wrapKey: pkg.wrapKey?.publicKey,
+        keyPackageRef,
       },
     );
     currentState = step.newState;
@@ -1929,6 +2225,7 @@ async function joinMlsGroupFromWelcomeDetailed(
   for (const leaf of getGroupMembers(state)) {
     try {
       verifyPeerLeafAccountIdentityProof(leaf, CIPHERSUITE_NUMBER);
+      verifyLeafMarmotV2Proofs(leaf, CIPHERSUITE_NUMBER, mlsSignatureScheme(CIPHERSUITE_NUMBER));
     } catch (e) {
       throw new Error(
         `Welcome contains an invalid peer account identity proof: ${e instanceof Error ? e.message : String(e)}`,
@@ -1958,7 +2255,9 @@ async function joinMlsGroupFromWelcomeDetailed(
     adminPubKeys: groupData?.adminPubKeys ?? [],
     memberPubKeys: coalescedMemberPubKeys(state),
     ownerPubKey: pubkey,
-    visibility: wire === 'paytaca' ? 'open' : (opts?.visibility ?? 'private'),
+    visibility: wire === 'paytaca'
+      ? 'open'
+      : (groupData?.visibility ?? opts?.visibility ?? 'private'),
     roomId: opts?.roomId || crypto.randomUUID(),
     wire,
     paytacaDual: wire === 'paytaca',
@@ -1969,7 +2268,8 @@ async function joinMlsGroupFromWelcomeDetailed(
     record.name = groupData.name || record.name;
     record.description = groupData.description;
     record.relays = allowedRelays(groupData.relays);
-    record.adminPubKeys = groupData.adminPubKeys;
+    if (groupData.adminPubKeys.length > 0) record.adminPubKeys = groupData.adminPubKeys;
+    if (groupData.visibility) record.visibility = groupData.visibility;
   }
   record.memberPubKeys = coalescedMemberPubKeys(state);
   if (hasPaytacaStyleMember(state)) record.preferNip44Exporter = true;
@@ -2148,6 +2448,33 @@ interface MlsIngestResult {
   pending?: boolean;
 }
 
+async function tryOpenPqWelcome(
+  pubkey: string,
+  welcomeV1: Uint8Array,
+): Promise<{ mlsWelcomeBytes: Uint8Array; hasRatchetTree: boolean } | null> {
+  const { impl } = await ensureMlsCrypto();
+  const current = await loadOrCreateKeyPackage(pubkey);
+  const candidates = [current, ...loadArchivedKeyPackages(pubkey)];
+  for (const bundle of candidates) {
+    if (!bundle.wrapSk || !bundle.wrapPk) continue;
+    try {
+      const keyPackageRef = await makeKeyPackageRef(bundle.publicPackage, impl.hash);
+      const opened = await decryptMarmotPqWelcomeV1({
+        welcomeV1,
+        wrapSecret: bundle.wrapSk,
+        wrapPubkey: bundle.wrapPk,
+        recipientPubkey: hexToBytes(pubkey),
+        keyPackageRef,
+        deliveryKind: 1,
+      });
+      return opened;
+    } catch {
+      /* try the next retained key package */
+    }
+  }
+  return null;
+}
+
 async function ingestGiftWrap(pubkey: string, event: Event): Promise<MlsIngestResult> {
   if (loadProcessed(pubkey).has(event.id)) return {};
   let rumor: Rumor;
@@ -2155,6 +2482,35 @@ async function ingestGiftWrap(pubkey: string, event: Event): Promise<MlsIngestRe
     rumor = await unwrapGift(event);
   } catch {
     return {};
+  }
+  if (rumor.kind === KIND_PQ_WELCOME) {
+    const signer = pqWelcomeSignerFromWindow();
+    if (!signer) return {};
+    let gift;
+    try {
+      gift = await unwrapPqWelcomeGiftWrap({ wrap: event, recipientPubkey: pubkey, signer });
+    } catch {
+      markProcessed(pubkey, event.id);
+      return {};
+    }
+    const opened = await tryOpenPqWelcome(pubkey, gift.welcomeV1);
+    if (!opened) {
+      // Addressed to a sibling device or a superseded KeyPackage: drop cleanly.
+      markProcessed(pubkey, event.id);
+      return {};
+    }
+    const { record: joined, fresh, advanced } = await joinMlsGroupFromWelcomeDetailed(
+      pubkey,
+      opened.mlsWelcomeBytes,
+      { wire: 'nip-ee', visibility: 'open' },
+    );
+    if (!advanced) {
+      markProcessed(pubkey, event.id);
+      return {};
+    }
+    if (fresh) rememberGroup(pubkey, joined);
+    markProcessed(pubkey, event.id);
+    return { joined };
   }
   if (rumor.kind === KIND_WELCOME) {
     const bytes = mlsContentBytes(rumor);
@@ -2286,9 +2642,10 @@ export async function refetchMlsInbox(
   pubkey: string,
 ): Promise<{ groups: MlsGroupRecord[]; messages: MlsChatMessage[] }> {
   const relays = allowedRelays();
-  const pool = getPool();
+  const inboxPool = getPool('inbox');
+  const groupPool = getPool('group');
   const messages: MlsChatMessage[] = [];
-  const giftWraps = await pool
+  const giftWraps = await inboxPool
     .querySync(relays, { kinds: [1059], '#p': [pubkey] }, queryAuthParams(6000))
     .catch(() => [] as Event[]);
   let pendingWraps = giftWraps;
@@ -2314,13 +2671,13 @@ export async function refetchMlsInbox(
     .filter((g) => g.visibility !== 'private' && (g.paytacaDual || g.wire === 'paytaca'))
     .map((g) => g.mlsGroupIdHex);
   const envelopeQueries: Promise<Event[]>[] = [
-    pool
+    inboxPool
       .querySync(relays, paytacaEnvelopeInboxFilter(pubkey), queryAuthParams(6000))
       .catch(() => [] as Event[]),
   ];
   if (paytacaGroupMlsIds.length > 0) {
     envelopeQueries.push(
-      pool
+      groupPool
         .querySync(
           relays,
           paytacaEnvelopeGroupFilter(paytacaGroupMlsIds),
@@ -2359,7 +2716,7 @@ export async function refetchMlsInbox(
     .filter((g) => g.visibility === 'open')
     .map((g) => g.nostrGroupIdHex);
   if (openGroupIds.length > 0) {
-    const groupEvents = await pool
+    const groupEvents = await groupPool
       .querySync(relays, { kinds: [KIND_GROUP_EVENT], '#h': openGroupIds }, queryAuthParams(6000))
       .catch(() => [] as Event[]);
     groupEvents.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
@@ -2386,7 +2743,8 @@ export function subscribeMls(pubkey: string, callbacks: MlsSessionCallbacks): ()
   const closers: { close: (reason?: string) => void }[] = [];
   const groupIds = new Set<string>();
   const paytacaGroupIds = new Set<string>();
-  const pool = getPool();
+  const pool = getPool('group');
+  const inboxPool = getPool('inbox');
   const relays = allowedRelays();
 
   const report = (error: unknown) => {
@@ -2514,7 +2872,7 @@ export function subscribeMls(pubkey: string, callbacks: MlsSessionCallbacks): ()
         }
       });
   };
-  const inbox = pool.subscribeMany(
+  const inbox = inboxPool.subscribeMany(
     relays,
     { kinds: [1059], '#p': [pubkey] },
     {
@@ -2523,7 +2881,7 @@ export function subscribeMls(pubkey: string, callbacks: MlsSessionCallbacks): ()
     },
   );
   closers.push(inbox);
-  const envelopeInbox = pool.subscribeMany(
+  const envelopeInbox = inboxPool.subscribeMany(
     relays,
     { kinds: [KIND_PAYTACA_ENVELOPE], '#p': [pubkey] },
     {

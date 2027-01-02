@@ -15,7 +15,7 @@ import { useNostrProfile } from '../../hooks/useNostrQuery';
 import { useTipWallet } from '../../hooks/useTipWallet';
 import { prefetchBCHAddress, getCachedBCHAddress } from '../../hooks/useBCHAddress';
 import { getBCHPrice } from '../../hooks/useBCHPrice';
-import { LIVE_CHAT_KIND, slog, swarn } from '../../lib/streamCredentials';
+import { CHAT_KIND, slog, swarn } from '../../lib/streamCredentials';
 import { TIP_RECEIPT_KIND } from '../../hooks/useStreamTips';
 import { formatUsd, tierColor } from './StreamOverlays';
 
@@ -121,7 +121,7 @@ export default function SuperChatModal({
         }),
         message.trim()
           ? publish({
-              kind: LIVE_CHAT_KIND,
+              kind: CHAT_KIND,
               content: `💚 ${formatUsd(activeUsd)} Super Chat: ${message.trim()}`,
               tags: [['a', aTag, '', 'root']],
               created_at: now + 1,

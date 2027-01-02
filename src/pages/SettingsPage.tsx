@@ -12,6 +12,7 @@ import {
 import { exportNcryptsec } from '../lib/nip49';
 import { fetchRelayInfo, type RelayInfo } from '../lib/nip11';
 import { buildVanishTemplate, ALL_RELAYS, getVanishRelays } from '../lib/nip62';
+import { buildPaytoListTemplate } from '../lib/nipA3';
 import { validatePin } from '../lib/keyEncryption';
 import { uploadImage } from '../lib/imageUpload';
 import { qrDataUrl } from '../lib/qr';
@@ -421,6 +422,15 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
           created_at: Math.floor(Date.now() / 1000),
         });
       }
+
+      // NIP-A3 payment targets: publish the standard kind 10133 list for
+      // other clients alongside the app's legacy address lookup.
+      const paymentTargets: Array<{ type: string; address: string }> = [];
+      if (normalizedAddr) paymentTargets.push({ type: 'bitcoincash', address: normalizedAddr });
+      if (lud16.trim()) paymentTargets.push({ type: 'lightning', address: lud16.trim() });
+      // Always publish the replaceable list so clearing both fields clears the
+      // old kind 10133 event from relays.
+      await publish(buildPaytoListTemplate(paymentTargets));
 
       // Publish community wallet as kind 30078 with JSON content (address + split)
       if (normalizedCW) {

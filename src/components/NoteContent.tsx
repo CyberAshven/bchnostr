@@ -11,6 +11,8 @@ import { isSensitiveContent } from '../lib/nip36';
 interface NoteContentProps {
   content: string;
   tags?: string[][];
+  /** Event kind, when known, helps disambiguate NIP-A0 audio from video extensions. */
+  kind?: number;
   /** When true, tall content is collapsed behind a "Show more" toggle. */
   collapsible?: boolean;
   /** Collapsed height in px (default 480). Ignored unless `collapsible`. */
@@ -20,8 +22,8 @@ interface NoteContentProps {
   fadeFromClass?: string;
 }
 
-export default function NoteContent({ content, tags = [], collapsible = false, collapseHeight = 480, fadeFromClass = 'from-background' }: NoteContentProps) {
-  const parts = parseContent(content, tags);
+export default function NoteContent({ content, tags = [], kind, collapsible = false, collapseHeight = 480, fadeFromClass = 'from-background' }: NoteContentProps) {
+  const parts = parseContent(content, tags, kind);
   const subject = getSubject(tags);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
@@ -1222,7 +1224,7 @@ function EmbeddedNote({ noteId }: { noteId: string }) {
 
 const IMAGE_EXTS = /\.(jpg|jpeg|png|gif|webp|svg|avif)(\?.*)?$/i;
 const VIDEO_EXTS = /\.(mp4|webm|mov|avi|m3u8)(\?.*)?$/i;
-const AUDIO_EXTS = /\.(mp3|ogg|wav|aac|flac|m4a|opus)(\?.*)?$/i;
+const AUDIO_EXTS = /\.(mp3|ogg|wav|aac|flac|m4a|opus|webm)(\?.*)?$/i;
 
 // ── Internal note-link detection ─────────────────────────────────
 // Recognises links that point at a note *on this app* and resolves them
@@ -1285,7 +1287,7 @@ const URL_REGEX = new RegExp(
   'gi'
 );
 
-function parseContent(content: string, tags: string[][]): ContentPart[] {
+function parseContent(content: string, tags: string[][], kind?: number): ContentPart[] {
   const parts: ContentPart[] = [];
   const urlParts = content.split(URL_REGEX);
   const customEmoji = parseCustomEmojiTags(tags);
@@ -1293,15 +1295,20 @@ function parseContent(content: string, tags: string[][]): ContentPart[] {
   // Build a map of URL -> mime type from imeta tags so we can identify
   // Blossom URLs (bare sha256 hashes) that have no file extension
   const imetaMimeMap = new Map<string, string>();
+  const imetaAudioHint = new Set<string>();
   for (const tag of tags) {
     if (tag[0] !== 'imeta') continue;
     let url = '';
     let mime = '';
+    let audioHint = false;
     for (const v of tag) {
       if (v.startsWith('url ')) url = v.slice(4);
       if (v.startsWith('m ')) mime = v.slice(2);
+      // NIP-A0 examples may omit `m`; duration/waveform still identify audio.
+      if (v.startsWith('duration ') || v.startsWith('waveform ')) audioHint = true;
     }
     if (url && mime) imetaMimeMap.set(url, mime);
+    if (url && audioHint) imetaAudioHint.add(url);
   }
 
   // split with a capture group produces alternating: [text, url, text, url, ...]
@@ -1318,13 +1325,16 @@ function parseContent(content: string, tags: string[][]): ContentPart[] {
 
       // Check imeta tags first for explicit mime type (handles Blossom URLs)
       const imetaMime = imetaMimeMap.get(segment) || imetaMimeMap.get(fullUrl);
+      const audioHint = imetaAudioHint.has(segment) || imetaAudioHint.has(fullUrl);
 
       if (imetaMime?.startsWith('video/')) {
         parts.push({ type: 'video', value: fullUrl, mime: imetaMime });
-      } else if (imetaMime?.startsWith('audio/')) {
+      } else if (imetaMime?.startsWith('audio/') || (!imetaMime && audioHint)) {
         parts.push({ type: 'audio', value: fullUrl });
       } else if (imetaMime?.startsWith('image/')) {
         parts.push({ type: 'image', value: fullUrl });
+      } else if (kind === 1222 || kind === 1244) {
+        parts.push({ type: 'audio', value: fullUrl });
       } else if (IMAGE_EXTS.test(segment)) {
         parts.push({ type: 'image', value: fullUrl });
       } else if (VIDEO_EXTS.test(segment)) {

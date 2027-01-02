@@ -306,6 +306,13 @@ export async function uploadImage(
   file: File,
   onProgress?: (pct: number) => void,
 ): Promise<string> {
+  return (await uploadImageWithMeta(file, onProgress)).url;
+}
+
+export async function uploadImageWithMeta(
+  file: File,
+  onProgress?: (pct: number) => void,
+): Promise<{ url: string; mime: string }> {
   onProgress?.(5);
 
   let processedFile = file;
@@ -346,7 +353,7 @@ export async function uploadImage(
       onProgress?.(40 + Math.round((i / suitableServices.length) * 55));
       const url = await tryUploadToService(processedFile, service);
       onProgress?.(100);
-      return url;
+      return { url, mime: processedFile.type || 'image/jpeg' };
     } catch (e) {
       if (e instanceof UploadSizeError) sizeError = e;
       const msg = e instanceof Error ? e.message : 'Unknown error';
@@ -466,17 +473,17 @@ export async function uploadMedia(
   file: File,
   onProgress?: (pct: number) => void,
   onCompressionProgress?: (p: CompressionProgress) => void,
-): Promise<{ url: string; type: 'image' | 'video' | 'audio' }> {
+): Promise<{ url: string; type: 'image' | 'video' | 'audio'; mime?: string }> {
   if (isAudioFile(file)) {
     const url = await uploadAudio(file, onProgress);
-    return { url, type: 'audio' };
+    return { url, type: 'audio', ...(file.type ? { mime: file.type } : {}) };
   }
   if (isVideoFile(file)) {
     const url = await uploadVideo(file, onProgress, onCompressionProgress);
-    return { url, type: 'video' };
+    return { url, type: 'video', ...(file.type ? { mime: file.type } : {}) };
   }
-  const url = await uploadImage(file, onProgress);
-  return { url, type: 'image' };
+  const uploaded = await uploadImageWithMeta(file, onProgress);
+  return { url: uploaded.url, type: 'image', mime: uploaded.mime };
 }
 
 // Re-export compression types for convenience

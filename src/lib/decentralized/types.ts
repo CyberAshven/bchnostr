@@ -1,6 +1,13 @@
 // Shared outcomes and helpers for decentralized naming providers.
 
-export type DecentralizedProvider = 'namecoin' | 'ens' | 'unstoppable' | 'handshake';
+export type DecentralizedProvider =
+  | 'namecoin'
+  | 'ens'
+  | 'unstoppable'
+  | 'handshake'
+  | 'opennic'
+  | 'emercoin'
+  | 'sns';
 
 export interface ProviderMeta {
   provider: DecentralizedProvider;
@@ -35,6 +42,9 @@ export const PROVIDER_LABELS: Record<DecentralizedProvider, string> = {
   ens: 'ENS',
   unstoppable: 'Unstoppable Domains',
   handshake: 'Handshake',
+  opennic: 'OpenNIC',
+  emercoin: 'Emercoin',
+  sns: 'Solana Name Service',
 };
 
 export function providerMeta(provider: DecentralizedProvider): ProviderMeta {

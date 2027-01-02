@@ -17,13 +17,13 @@ import {
 } from 'lucide-react';
 import {
   usePodcastDirectory, usePodcastFollowerCounts, usePodcastTipTotals,
-  usePodcastBoosts, usePodcastFeed,
+  usePodcastBoosts, usePodcastFeed, useNipF4EpisodesForAuthors,
 } from '../hooks/usePodcast';
 import {
   PODCAST_CATEGORIES, podcastCategoryLabel, podcastPath, episodePath,
   getCachedFeed, refreshFeed, isCacheStale,
   formatEpisodeDuration, formatEpisodeDate,
-  type PodcastShow,
+  type PodcastShow, type PodcastEpisode,
 } from '../lib/podcast';
 import { satsToUsdStr } from '../lib/boost';
 import { useBCHPrice } from '../hooks/useBCHPrice';
@@ -123,9 +123,11 @@ function ShowCard({
 // is already stored and only refreshes a genuinely stale feed, so opening
 // this page never triggers N live feed fetches.
 
-function LatestEpisodeRow({ show }: { show: PodcastShow }) {
-  const { episodes } = usePodcastFeed(show.feedUrl);
-  const episode = episodes[0];
+function LatestEpisodeRow({
+  show, standardEpisodes,
+}: { show: PodcastShow; standardEpisodes?: PodcastEpisode[] }) {
+  const { episodes: feedEpisodes } = usePodcastFeed(show.feedUrl);
+  const episode = feedEpisodes[0] ?? standardEpisodes?.[0];
   if (!episode) return null;
 
   const art = episode.image || show.image;
@@ -176,13 +178,21 @@ export default function PodcastsPage() {
   const followerCounts = usePodcastFollowerCounts(pubkeys);
   const tipTotals = usePodcastTipTotals(pubkeys);
   const { showBoosts } = usePodcastBoosts();
+  const feedlessPubkeys = useMemo(
+    () => podcasts.filter(p => !p.feedUrl).map(p => p.pubkey),
+    [podcasts],
+  );
+  const { episodesByAuthor: standardEpisodesByAuthor } = useNipF4EpisodesForAuthors(feedlessPubkeys);
+  const episodesForShow = (show: PodcastShow): PodcastEpisode[] => {
+    if (show.feedUrl) return getCachedFeed(show.feedUrl)?.episodes ?? [];
+    return standardEpisodesByAuthor.get(show.pubkey) ?? [];
+  };
 
   // Warm the episode caches for the shows on screen, one stale feed at a
-  // time. This is what makes search-by-episode-title and the Latest
-  // Episodes tab work without a fetch storm on mount.
+  // time. Feedless NIP-F4 shows already load their kind 54 episodes above.
   useEffect(() => {
     const stale = podcasts
-      .filter(p => isCacheStale(getCachedFeed(p.feedUrl)))
+      .filter(p => p.feedUrl && isCacheStale(getCachedFeed(p.feedUrl)))
       .slice(0, 12);
     let cancelled = false;
     (async () => {
@@ -207,20 +217,18 @@ export default function PodcastsPage() {
       if (show.hosts.some(h => h.toLowerCase().includes(q))) return true;
       if (podcastCategoryLabel(show.category).toLowerCase().includes(q)) return true;
       if (show.description.toLowerCase().includes(q)) return true;
-      const cached = getCachedFeed(show.feedUrl);
-      return !!cached?.episodes.some(ep => ep.title.toLowerCase().includes(q));
+      return episodesForShow(show).some(ep => ep.title.toLowerCase().includes(q));
     });
-  }, [podcasts, query]);
+  }, [podcasts, query, standardEpisodesByAuthor]);
 
-  /** Newest episode timestamp per show, from cache. */
+  /** Newest episode timestamp per show, from the feed cache or NIP-F4 kind 54. */
   const latestEpisodeAt = useMemo(() => {
     const map = new Map<string, number>();
     for (const show of podcasts) {
-      const cached = getCachedFeed(show.feedUrl);
-      map.set(show.pubkey, cached?.episodes[0]?.publishedAt || 0);
+      map.set(show.pubkey, episodesForShow(show)[0]?.publishedAt || 0);
     }
     return map;
-  }, [podcasts]);
+  }, [podcasts, standardEpisodesByAuthor]);
 
   const sorted = useMemo(() => {
     const list = [...matched];
@@ -388,7 +396,11 @@ export default function PodcastsPage() {
             The newest episode from each show, straight from their RSS feeds.
           </p>
           {sorted.slice(0, 40).map(show => (
-            <LatestEpisodeRow key={show.pubkey} show={show} />
+            <LatestEpisodeRow
+              key={show.pubkey}
+              show={show}
+              standardEpisodes={standardEpisodesByAuthor.get(show.pubkey)}
+            />
           ))}
         </>
       ) : (

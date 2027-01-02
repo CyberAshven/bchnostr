@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useAppContext } from '../hooks/useAppContext';
 import { useNostrPublish } from '../hooks/useNostrPublish';
+import { useNostrQuery } from '../hooks/useNostrQuery';
 import { useBCHPodcast } from '../hooks/usePodcast';
 import { uploadImage } from '../lib/imageUpload';
 import {
@@ -32,6 +33,10 @@ import {
   resolvePodcast, platformLabel,
   type ResolveResult, type PodcastPlatform,
 } from '../lib/podcastResolver';
+import {
+  buildAuthoredPodcastsTemplate, buildPodcastShowTemplate,
+  parseAuthoredPodcasts, PODCAST_AUTHORED_KIND,
+} from '../lib/nipF4';
 
 type FeedState = 'idle' | 'checking' | 'valid' | 'invalid';
 /** The discovery-first flow's high-level step. */
@@ -117,6 +122,11 @@ export default function PodcastSetup({ onDone }: { onDone?: () => void }) {
   const { user, setShowLoginDialog } = useAppContext();
   const { publish } = useNostrPublish();
   const { podcast: existing, refetch } = useBCHPodcast(user?.pubkey);
+  const { events: authoredEvents } = useNostrQuery({
+    filters: user?.pubkey ? [{ kinds: [PODCAST_AUTHORED_KIND], authors: [user.pubkey], limit: 1 }] : [],
+    enabled: !!user?.pubkey,
+    allRelays: true,
+  });
 
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
@@ -330,6 +340,26 @@ export default function PodcastSetup({ onDone }: { onDone?: () => void }) {
         guid: guid.trim() || undefined,
       });
       await publish({ kind: PODCAST_KIND, content, tags, created_at: now });
+
+      // NIP-F4 mirror: standard podcast show metadata and authored-podcast
+      // list so podcast clients can discover the show without BCHNostr.
+      try {
+        await publish(buildPodcastShowTemplate({
+          title: name.trim() || user.name || 'Untitled podcast',
+          description: description.trim() || undefined,
+          image: image || undefined,
+          websites: website ? [website] : undefined,
+          authors: [{ pubkey: user.pubkey, role: 'host' }],
+        }));
+        const existingAuthored = [...authoredEvents]
+          .sort((a, b) => b.created_at - a.created_at)
+          .flatMap((event) => parseAuthoredPodcasts(event.tags));
+        await publish(buildAuthoredPodcastsTemplate(
+          [...new Set([...existingAuthored, user.pubkey.toLowerCase()])],
+        ));
+      } catch (f4Error) {
+        console.warn('NIP-F4 podcast mirror skipped:', f4Error);
+      }
 
       // Warm the cache so the show page has episodes immediately.
       refreshFeed(url).catch(() => {});
