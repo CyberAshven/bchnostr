@@ -5,6 +5,12 @@ import {
   wizardConnectNip06,
   type WizardConnectNip06State,
 } from '../lib/wizardconnect/nip06';
+import {
+  CASHACCOUNT_RESOLVER_URL_KEY,
+  clearCashAccountResolverUrl,
+  getCashAccountResolverUrl,
+  setCashAccountResolverUrl,
+} from '../lib/cashaccount';
 import { qrDataUrl } from '../lib/qr';
 
 interface Props {
@@ -15,10 +21,52 @@ export default function WizardConnectLogin({ onLogin }: Props) {
   const [state, setState] = useState<WizardConnectNip06State>(() => wizardConnectNip06.getState());
   const [copied, setCopied] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [resolverInput, setResolverInput] = useState(() => {
+    try {
+      return typeof localStorage !== 'undefined'
+        ? localStorage.getItem(CASHACCOUNT_RESOLVER_URL_KEY) ?? ''
+        : '';
+    } catch {
+      return '';
+    }
+  });
+  const [resolverMessage, setResolverMessage] = useState<string | null>(null);
   const submittedRef = useRef(false);
   const statusRef = useRef(state.status);
 
   useEffect(() => wizardConnectNip06.subscribe(setState), []);
+
+  const effectiveResolver = (() => {
+    try {
+      return getCashAccountResolverUrl(typeof localStorage !== 'undefined' ? localStorage : undefined);
+    } catch {
+      return null;
+    }
+  })();
+
+  const saveResolver = () => {
+    if (!resolverInput.trim()) {
+      if (typeof localStorage !== 'undefined') clearCashAccountResolverUrl(localStorage);
+      const fallback = (() => {
+        try {
+          return getCashAccountResolverUrl(typeof localStorage !== 'undefined' ? localStorage : undefined);
+        } catch {
+          return null;
+        }
+      })();
+      setResolverInput('');
+      setResolverMessage(fallback ? `Override cleared. Using build resolver ${fallback}.` : 'Resolver override cleared.');
+      return;
+    }
+    if (typeof localStorage === 'undefined') return;
+    const saved = setCashAccountResolverUrl(localStorage, resolverInput);
+    if (!saved) {
+      setResolverMessage('Enter an HTTPS resolver URL, or loopback HTTP for local development.');
+      return;
+    }
+    setResolverInput(saved);
+    setResolverMessage(`CashAccount resolver saved: ${saved}`);
+  };
 
   useEffect(() => {
     statusRef.current = state.status;
@@ -35,7 +83,7 @@ export default function WizardConnectLogin({ onLogin }: Props) {
   }, [state.status, state.pubkey, onLogin]);
 
   useEffect(() => () => {
-    if (statusRef.current === 'pairing' || statusRef.current === 'connecting') {
+    if (statusRef.current === 'pairing' || statusRef.current === 'connecting' || statusRef.current === 'verifying') {
       void wizardConnectNip06.cancelPairing();
     }
   }, []);
@@ -55,7 +103,7 @@ export default function WizardConnectLogin({ onLogin }: Props) {
     }).catch(() => {});
   };
 
-  const busy = state.status === 'pairing' || state.status === 'connecting' || state.status === 'reconnecting';
+  const busy = state.status === 'pairing' || state.status === 'connecting' || state.status === 'reconnecting' || state.status === 'verifying';
   const npub = state.pubkey ? nip19.npubEncode(state.pubkey) : null;
   const identityLabel = state.identitySource === 'dedicated'
     ? 'dedicated wallet key'
@@ -63,7 +111,11 @@ export default function WizardConnectLogin({ onLogin }: Props) {
       ? state.accountIndex !== null && state.accountIndex !== 0
         ? `NIP-06 identity (account ${state.accountIndex})`
         : 'NIP-06 identity'
-      : 'wallet identity';
+      : state.identitySource === 'cashaccount'
+        ? state.cashAccount?.identifier
+          ? `${state.cashAccount.identifier} (CashAccount-bound identity)`
+          : 'CashAccount-bound identity'
+        : 'wallet identity';
 
   return (
     <div className="space-y-4">
@@ -73,16 +125,42 @@ export default function WizardConnectLogin({ onLogin }: Props) {
         </div>
         <p className="text-sm font-bold">Sign in with your BCH wallet</p>
         <p className="text-xs text-muted-foreground">
-          Connect through WizardConnect and your wallet signs with a dedicated wallet key or a NIP-06 key derived from its seed. The private key stays inside the wallet.
+          Connect through WizardConnect and your wallet signs with a dedicated wallet key, a NIP-06 key derived from its seed, or a CashAccount-bound key. The private key stays inside the wallet.
         </p>
       </div>
 
       <div className="rounded-xl bg-muted/50 p-3 space-y-1 text-[11px] text-muted-foreground">
-        <p>Your wallet must advertise <code className="bg-muted px-1 rounded">nostr_wallet_key</code> or <code className="bg-muted px-1 rounded">nostr_nip06</code> and send <code className="bg-muted px-1 rounded">paths: []</code>. A session with xpub paths is rejected.</p>
+        <p>Your wallet must advertise <code className="bg-muted px-1 rounded">nostr_wallet_key</code>, <code className="bg-muted px-1 rounded">nostr_nip06</code> or <code className="bg-muted px-1 rounded">nostr_cashaccount</code> and send <code className="bg-muted px-1 rounded">paths: []</code>. A session with xpub paths is rejected.</p>
         <p>No nsec or xpub is stored in the browser. The pairing credentials stay local and the relay only carries encrypted messages.</p>
-        <p>A <code className="bg-muted px-1 rounded">nostr_nip06</code> identity is tied to the wallet seed. A dedicated wallet key, a nsec key or a bunker signer is the recommended choice when you want your Nostr identity separate from your BCH wallet.</p>
+        <p>A <code className="bg-muted px-1 rounded">nostr_nip06</code> identity is tied to the wallet seed. A <code className="bg-muted px-1 rounded">nostr_cashaccount</code> identity is derived from the wallet seed and the CashAccount category, publicly committed in the CashAccount Identity NFT, and linked to that CashAccount by design. Both are recoverable seed-derived modes; a dedicated wallet key, a nsec key or a bunker signer is the recommended choice when you want your Nostr identity separate from your BCH wallet.</p>
+        <p>A CashAccount-bound sign-in checks the current binding with a trusted CashAccounts v2 resolver. A confirmed same-owner key rotation copies eligible local BCHNostr data to the new key; a transfer copies nothing.</p>
         <p>Your public profile BCH address and bChat cashaddr tags link on-chain activity to this identity. Avoid reusing an address from the same wallet seed if you want them unlinked.</p>
       </div>
+
+      <details className="rounded-xl border border-border p-3 text-xs">
+        <summary className="cursor-pointer font-medium">CashAccount resolver</summary>
+        <div className="mt-2 space-y-2">
+          <p className="text-[11px] text-muted-foreground">
+            Needed only for <code className="bg-muted px-1 rounded">nostr_cashaccount</code>. {effectiveResolver ? <>Current: <code className="break-all">{effectiveResolver}</code></> : 'No resolver configured yet.'}
+          </p>
+          <input
+            type="url"
+            value={resolverInput}
+            onChange={(event) => setResolverInput(event.target.value)}
+            placeholder="https://resolver.example"
+            aria-label="CashAccount resolver URL"
+            className="w-full bg-muted rounded-lg px-3 py-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+          />
+          <button
+            type="button"
+            onClick={saveResolver}
+            className="w-full py-2 rounded-lg border border-border text-xs font-medium hover:bg-muted"
+          >
+            Save resolver
+          </button>
+          {resolverMessage && <p className="text-[11px] text-muted-foreground break-all">{resolverMessage}</p>}
+        </div>
+      </details>
 
       {(state.status === 'idle' || state.status === 'disconnected') && (
         <button
@@ -129,10 +207,27 @@ export default function WizardConnectLogin({ onLogin }: Props) {
         </div>
       )}
 
+      {state.status === 'verifying' && state.pubkey && (
+        <div className="flex flex-col items-center gap-2 py-2 text-center">
+          <Smartphone className="w-8 h-8 text-primary/40" />
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="w-3.5 h-3.5 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
+            Verifying CashAccount binding...
+          </div>
+          {npub && <p className="text-[10px] font-mono break-all text-muted-foreground/80">{npub}</p>}
+        </div>
+      )}
+
       {state.status === 'connected' && state.pubkey && (
         <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-3 space-y-1 text-center">
           <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">Wallet connected</p>
           <p className="text-[11px] text-muted-foreground break-all font-mono">{npub}</p>
+          {state.cashAccount && (
+            <p className="text-[11px] text-muted-foreground">
+              {state.cashAccount.identifier || state.cashAccount.category}
+              {' · '}{state.cashAccount.network} · rotation {state.cashAccount.rotation}
+            </p>
+          )}
           <p className="text-[11px] text-muted-foreground">Signing in with your {identityLabel}...</p>
         </div>
       )}

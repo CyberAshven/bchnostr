@@ -1,14 +1,18 @@
-// Local WizardConnect wallet for exercising the nostr_nip06 and
-// nostr_wallet_key extensions.
+// Local WizardConnect wallet for exercising the nostr_nip06, nostr_wallet_key
+// and nostr_cashaccount extensions.
 //
 // URL query options for tests:
-//   ?mode=nip06 (default) | ?mode=dedicated
+//   ?mode=nip06 (default) | ?mode=dedicated | ?mode=cashaccount
 //   ?account=<n>         NIP-06 account index (default 0)
+//   ?category=<64 hex>   CashAccount category (default fixed test category)
+//   ?rotation=<n>        CashAccount Nostr rotation (default 0)
+//   ?network=<name>      CashAccount network (default mainnet)
+//   ?stale=1             answer signing requests with binding_changed
 //   ?xpub=1              also send an xpub path (must be rejected by the dapp)
 //
-// NIP-06 mode derives from a fixed test mnemonic. Dedicated mode generates a
-// key that is not derived from the seed. No key leaves this page; the relay
-// only carries encrypted WizardConnect messages.
+// NIP-06 and CashAccount modes derive from a fixed test mnemonic. Dedicated
+// mode generates a key that is not derived from the seed. No key leaves this
+// page; the relay only carries encrypted WizardConnect messages.
 
 import {
   chunkExtensionAdvertisement,
@@ -21,28 +25,60 @@ import { HDKey } from '@scure/bip32';
 import { mnemonicToSeedSync } from '@scure/bip39';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip04 } from 'nostr-tools';
 import { decrypt as nip44Decrypt, encrypt as nip44Encrypt, getConversationKey } from 'nostr-tools/nip44';
-import { bytesToHex } from '@noble/hashes/utils.js';
-import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256, sha512 } from '@noble/hashes/sha2.js';
 
 const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const MAX_NIP06_ACCOUNT = 0x7fffffff;
 const TEST_XPUB = 'xpub661MyMwAqRbcFkPHucMnrGNzDwb6teAX1RbKQmqtEF8kK3Z7LZ59qafCjB9eCRLiTVG3uxBxgKvRgbubRhqSKXnGGb1aoaqLrpMBDrVxga8';
+const TEST_CASHACCOUNT_CATEGORY = '5a'.repeat(32);
 
 const params = new URLSearchParams(window.location.search);
-const identityMode = params.get('mode') === 'dedicated' ? 'dedicated' : 'nip06';
+const rawMode = params.get('mode');
+const identityMode: WalletIdentity['mode'] = rawMode === 'dedicated'
+  ? 'dedicated'
+  : rawMode === 'cashaccount'
+    ? 'cashaccount'
+    : 'nip06';
 const rawAccount = Number(params.get('account') ?? '0');
 const accountIndex = Number.isInteger(rawAccount) && rawAccount >= 0 && rawAccount <= MAX_NIP06_ACCOUNT
   ? rawAccount
   : 0;
 const nip06Path = `m/44'/1237'/${accountIndex}'/0/0`;
 const advertiseXpub = params.get('xpub') === '1';
+const staleBinding = params.get('stale') === '1';
+const cashAccountNetwork = (params.get('network') || 'mainnet').toLowerCase();
+const cashAccountCategory = (params.get('category') || TEST_CASHACCOUNT_CATEGORY).toLowerCase();
+const rawRotation = Number(params.get('rotation') ?? '0');
+const cashAccountRotation = Number.isInteger(rawRotation) && rawRotation >= 0 && rawRotation <= MAX_NIP06_ACCOUNT
+  ? rawRotation
+  : 0;
 
 interface WalletIdentity {
   secretKey: Uint8Array;
   pubkey: string;
-  mode: 'nip06' | 'dedicated';
+  mode: 'nip06' | 'dedicated' | 'cashaccount';
   path: string | null;
   accountIndex: number | null;
+  cashAccount: {
+    network: string;
+    category: string;
+    rotation: number;
+  } | null;
+}
+
+function deriveCashAccountKey(category: string, rotation: number): Uint8Array {
+  const seed = mnemonicToSeedSync(TEST_MNEMONIC, '');
+  const prefix = new TextEncoder().encode('CashAccounts/Nostr');
+  const categoryBytes = hexToBytes(category);
+  const data = new Uint8Array(prefix.length + categoryBytes.length);
+  data.set(prefix, 0);
+  data.set(categoryBytes, prefix.length);
+  const scopedSeed = hmac(sha512, seed, data);
+  const child = HDKey.fromMasterSeed(scopedSeed).derive(`m/44'/1237'/${rotation}'/0/0`);
+  if (!child.privateKey) throw new Error('CashAccount Nostr derivation failed');
+  return child.privateKey;
 }
 
 function deriveIdentity(): WalletIdentity {
@@ -55,6 +91,22 @@ function deriveIdentity(): WalletIdentity {
       mode: 'dedicated',
       path: null,
       accountIndex: null,
+      cashAccount: null,
+    };
+  }
+  if (identityMode === 'cashaccount') {
+    const secretKey = deriveCashAccountKey(cashAccountCategory, cashAccountRotation);
+    return {
+      secretKey,
+      pubkey: getPublicKey(secretKey),
+      mode: 'cashaccount',
+      path: null,
+      accountIndex: null,
+      cashAccount: {
+        network: cashAccountNetwork,
+        category: cashAccountCategory,
+        rotation: cashAccountRotation,
+      },
     };
   }
   const seed = mnemonicToSeedSync(TEST_MNEMONIC, '');
@@ -68,6 +120,7 @@ function deriveIdentity(): WalletIdentity {
     mode: 'nip06',
     path: nip06Path,
     accountIndex,
+    cashAccount: null,
   };
 }
 
@@ -76,10 +129,14 @@ document.getElementById('npub')!.textContent = nip19.npubEncode(identity.pubkey)
 document.getElementById('pubkey')!.textContent = identity.pubkey;
 document.getElementById('mode')!.textContent = identity.mode === 'dedicated'
   ? 'Dedicated wallet key (not derived from the BCH seed)'
-  : `NIP-06 ${identity.path}`;
+  : identity.mode === 'cashaccount'
+    ? `CashAccount-bound ${identity.cashAccount!.network}:${identity.cashAccount!.category.slice(0, 12)}… rotation ${identity.cashAccount!.rotation}`
+    : `NIP-06 ${identity.path}`;
 document.getElementById('title')!.textContent = identity.mode === 'dedicated'
   ? 'WizardConnect Dedicated Wallet Key'
-  : 'WizardConnect NIP-06 Wallet';
+  : identity.mode === 'cashaccount'
+    ? 'WizardConnect CashAccount-bound Wallet'
+    : 'WizardConnect NIP-06 Wallet';
 
 const logEl = document.getElementById('log')!;
 const statusEl = document.getElementById('status')!;
@@ -111,13 +168,24 @@ function walletReadyMessage(): ProtocolMessage & Record<string, unknown> {
   if (!relayResult) throw new Error('not connected');
   const extension = identity.mode === 'dedicated'
     ? { nostr_wallet_key: { pubkey: identity.pubkey } }
-    : { nostr_nip06: { pubkey: identity.pubkey, path: identity.path } };
+    : identity.mode === 'cashaccount'
+      ? {
+          nostr_cashaccount: {
+            network: identity.cashAccount!.network,
+            category: identity.cashAccount!.category,
+            rotation: identity.cashAccount!.rotation,
+            pubkey: identity.pubkey,
+          },
+        }
+      : { nostr_nip06: { pubkey: identity.pubkey, path: identity.path } };
   return {
     action: 'wallet_ready',
     supported_protocols: ['hdwalletv1'],
     wallet_name: identity.mode === 'dedicated'
       ? 'WizardConnect Dedicated Key Wallet'
-      : `WizardConnect NIP-06 Wallet (account ${identity.accountIndex})`,
+      : identity.mode === 'cashaccount'
+        ? `WizardConnect CashAccount Wallet (rotation ${identity.cashAccount!.rotation})`
+        : `WizardConnect NIP-06 Wallet (account ${identity.accountIndex})`,
     wallet_icon: '',
     dapp_discovered: false,
     session: {
@@ -180,6 +248,12 @@ async function handleRequest(message: ProtocolMessage & Record<string, unknown>)
   };
   try {
     if (action === 'nostr_sign_event_request') {
+      if (staleBinding) {
+        reply.error = 'The CashAccount binding changed.';
+        reply.errorCode = 'binding_changed';
+        await client.relay(reply);
+        return;
+      }
       const event = message.event as {
         pubkey?: string;
         kind?: number;
@@ -288,6 +362,7 @@ document.getElementById('connect')!.addEventListener('click', () => {
     mode: WalletIdentity['mode'];
     path: string | null;
     accountIndex: number | null;
+    cashAccount: WalletIdentity['cashAccount'];
     connected: () => boolean;
     readySent: () => boolean;
   };
@@ -297,6 +372,7 @@ document.getElementById('connect')!.addEventListener('click', () => {
   mode: identity.mode,
   path: identity.path,
   accountIndex: identity.accountIndex,
+  cashAccount: identity.cashAccount,
   connected: () => !!relayResult && messageListenerAttached,
   readySent: () => readySent,
 };

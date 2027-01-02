@@ -53,7 +53,7 @@ const FAQ_SECTIONS: { title: string; icon: React.ReactNode; items: FAQItem[] }[]
       },
       {
         question: 'What is WizardConnect?',
-        answer: 'WizardConnect pairs an external BCH wallet or signer with BCHNostr through an encrypted QR pairing. The wallet can sign with a dedicated wallet key (not derived from the BCH seed) or a NIP-06 key derived from the wallet seed. NIP-06 is a convenience login tied to the seed: keep it separate from your main identity if you want your posts unlinked from your on-chain wallet activity. xpub paths in a Nostr login session are rejected.',
+        answer: 'WizardConnect pairs an external BCH wallet or signer with BCHNostr through an encrypted QR pairing. The wallet can sign with a dedicated wallet key (not derived from the BCH seed), a NIP-06 key derived from the wallet seed, or a CashAccount-bound key. NIP-06 is a convenience login tied to the seed, and a CashAccount-bound key is also publicly committed in the CashAccount Identity NFT. Keep a dedicated wallet key, nsec or bunker signer for an identity unlinked from your wallet. xpub paths in a Nostr login session are rejected.',
       },
     ],
   },

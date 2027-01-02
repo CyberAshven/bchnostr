@@ -8,6 +8,7 @@
 
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { createServer as createNetServer } from 'node:net';
 import os from 'node:os';
@@ -17,6 +18,8 @@ import { WebSocketServer } from 'ws';
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools';
 import { HDKey } from '@scure/bip32';
 import { mnemonicToSeedSync } from '@scure/bip39';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha512 } from '@noble/hashes/sha2.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_MESSAGE = 'Hello World from NIP-06 on BCHNostr using WizardConnect';
@@ -34,6 +37,42 @@ function deriveTestWallet(nip06Path = TEST_NIP06_PATH) {
 
 const TEST_WALLET = deriveTestWallet();
 const TEST_WALLET_ACCOUNT_1 = deriveTestWallet("m/44'/1237'/1'/0/0");
+const TEST_CASHACCOUNT_CATEGORY = '5a'.repeat(32);
+const TEST_CASHACCOUNT_SPEND = '02' + 'a'.repeat(64);
+
+function deriveTestCashAccountWallet(category, rotation) {
+  const seed = mnemonicToSeedSync(TEST_MNEMONIC, '');
+  const prefix = Buffer.from('CashAccounts/Nostr', 'ascii');
+  const categoryBytes = Buffer.from(category, 'hex');
+  const data = Buffer.concat([prefix, categoryBytes]);
+  const scopedSeed = hmac(sha512, seed, data);
+  const child = HDKey.fromMasterSeed(scopedSeed).derive(`m/44'/1237'/${rotation}'/0/0`);
+  if (!child.privateKey) throw new Error('CashAccount Nostr derivation failed');
+  return { secretKey: child.privateKey, pubkey: getPublicKey(child.privateKey) };
+}
+
+const TEST_CASHACCOUNT = deriveTestCashAccountWallet(TEST_CASHACCOUNT_CATEGORY, 0);
+
+function cashAccountResolverAccount({
+  pubkey = TEST_CASHACCOUNT.pubkey,
+  rotation = 0,
+  category = TEST_CASHACCOUNT_CATEGORY,
+  spend = TEST_CASHACCOUNT_SPEND,
+  status = 'active',
+} = {}) {
+  return {
+    network: 'mainnet',
+    category,
+    status,
+    txid: 'd'.repeat(64),
+    rotation,
+    nostr: pubkey,
+    identifier: 'alice#1234.00',
+    name: 'alice',
+    spend,
+    history: [{ txid: 'd'.repeat(64), height: 1, status, nostr: pubkey, rotation, spend }],
+  };
+}
 
 function log(...args) {
   console.log('[wizardconnect-e2e]', ...args);
@@ -313,7 +352,55 @@ async function startRelay() {
   };
 }
 
-async function startVite(relayUrl) {
+async function startCashAccountResolver() {
+  const state = { accounts: [], pending: [] };
+  const server = createHttpServer((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      typeof req.headers['access-control-request-headers'] === 'string'
+        ? req.headers['access-control-request-headers']
+        : 'Accept, Content-Type, Cache-Control, Pragma',
+    );
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/resolve') {
+      const id = (url.searchParams.get('id') || '').toLowerCase();
+      const accounts = id
+        ? state.accounts.filter((account) => account.category.toLowerCase() === id)
+        : state.accounts;
+      const pending = id
+        ? state.pending.filter((account) => account.category.toLowerCase() === id)
+        : state.pending;
+      res.writeHead(200);
+      res.end(JSON.stringify({ accounts, pending }));
+      return;
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ error: 'not found' }));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    state,
+    async close() {
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function startVite(relayUrl, cashAccountResolverUrl) {
   const port = await freePort();
   const viteBin = path.join(ROOT, 'node_modules', '.bin', 'vite');
   const output = [];
@@ -322,6 +409,7 @@ async function startVite(relayUrl) {
     env: {
       ...process.env,
       VITE_WIZARDCONNECT_RELAY_URLS: relayUrl,
+      ...(cashAccountResolverUrl ? { VITE_CASHACCOUNT_RESOLVER_URL: cashAccountResolverUrl } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -747,6 +835,17 @@ async function runIsolatedWalletScenario(cdp, vite, relay, options) {
     ) {
       throw new Error(`${options.name}: unexpected stored session ${JSON.stringify(stored)}`);
     }
+    if (options.mode === 'cashaccount') {
+      if (
+        !stored.cashAccount
+        || stored.cashAccount.network !== 'mainnet'
+        || stored.cashAccount.category !== TEST_CASHACCOUNT_CATEGORY
+        || stored.cashAccount.rotation !== (options.cashAccountRotation ?? 0)
+        || stored.cashAccount.identifier !== 'alice#1234.00'
+      ) {
+        throw new Error(`${options.name}: unexpected CashAccount metadata ${JSON.stringify(stored.cashAccount)}`);
+      }
+    }
     if (Object.prototype.hasOwnProperty.call(stored, 'paths') || JSON.stringify(stored).includes('xpub')) {
       throw new Error(`${options.name}: session storage contains xpub data`);
     }
@@ -827,6 +926,8 @@ async function runIsolatedWalletScenario(cdp, vite, relay, options) {
 
 async function run() {
   const relay = await startRelay();
+  const resolver = await startCashAccountResolver();
+  resolver.state.accounts = [cashAccountResolverAccount()];
   let vite;
   let chrome;
   let cdp;
@@ -834,7 +935,7 @@ async function run() {
   currentAppLogs = appLogs;
   const walletLogs = [];
   try {
-    vite = await startVite(relay.url);
+    vite = await startVite(relay.url, resolver.url);
     chrome = await launchChrome();
     cdp = await CDP.connect(chrome.version.webSocketDebuggerUrl || undefined);
     // launchChrome returns the /json/version payload after creating the child.
@@ -844,6 +945,7 @@ async function run() {
     }
   } catch (error) {
     if (relay) await relay.close();
+    if (resolver) await resolver.close();
     if (vite) await vite.close();
     if (chrome) await chrome.close();
     throw error;
@@ -1329,6 +1431,15 @@ async function run() {
       expectedPubkey: TEST_WALLET_ACCOUNT_1.pubkey,
       message: 'Hello from NIP-06 account 1 on BCHNostr',
     });
+    await runIsolatedWalletScenario(cdp, vite, relay, {
+      name: 'cashaccount',
+      query: `?mode=cashaccount&category=${TEST_CASHACCOUNT_CATEGORY}&rotation=0&network=mainnet`,
+      mode: 'cashaccount',
+      expectedPath: null,
+      expectedPubkey: TEST_CASHACCOUNT.pubkey,
+      cashAccountRotation: 0,
+      message: 'Hello from a CashAccount-bound key on BCHNostr',
+    });
 
     log('PASS ALL');
   } catch (error) {
@@ -1349,6 +1460,7 @@ async function run() {
     if (cdp) cdp.close();
     if (chrome) await chrome.close();
     if (vite) await vite.close();
+    if (resolver) await resolver.close();
     if (relay) await relay.close();
   }
 }

@@ -5,13 +5,24 @@ import {
   NIP06_IDENTITY_PATH,
   WizardConnectNip06Session,
   WIZARD_XPUB_PATHS_ERROR,
+  type CashAccountBinding,
+  type CashAccountExtension,
   type StoredWizardConnectSession,
   type WizardConnectSessionDeps,
 } from './nip06';
+import { CashAccountVerificationError } from '../cashaccount';
 
 const PUBKEY_A = 'a'.repeat(64);
+const CATEGORY = 'b'.repeat(64);
+const SPEND = '02' + 'c'.repeat(64);
 const WALLET_PUBKEY = '1'.repeat(64);
 const STORAGE_KEY = 'bchnostr:wizardconnect-nip06';
+const CASHACCOUNT: CashAccountExtension = {
+  network: 'mainnet',
+  category: CATEGORY,
+  rotation: 0,
+  pubkey: PUBKEY_A,
+};
 
 type Handler = (...args: unknown[]) => void;
 
@@ -64,6 +75,8 @@ function memoryStorage() {
   const values = new Map<string, string>();
   return {
     values,
+    get length() { return values.size; },
+    key: (index: number) => [...values.keys()][index] ?? null,
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value); },
     removeItem: (key: string) => { values.delete(key); },
@@ -102,15 +115,18 @@ interface Harness {
   initiateRelay: ReturnType<typeof vi.fn>;
 }
 
-function setupHarness(overrides: Partial<{ sendDisconnectImpl: () => Promise<void> }> = {}): Harness {
+function setupHarness(
+  overrides: Partial<WizardConnectSessionDeps> & { sendDisconnectImpl?: () => Promise<void> } = {},
+): Harness {
+  const { sendDisconnectImpl, ...sessionOverrides } = overrides;
   const storage = memoryStorage();
   const managers: FakeManager[] = [];
   const relays: FakeRelay[] = [];
   const initiated: Array<{ manager: FakeManager; relay: FakeRelay; existing?: unknown }> = [];
   const createManager = vi.fn(() => {
     const manager = new FakeManager();
-    if (overrides.sendDisconnectImpl) {
-      manager.sendDisconnect = vi.fn(overrides.sendDisconnectImpl);
+    if (sendDisconnectImpl) {
+      manager.sendDisconnect = vi.fn(sendDisconnectImpl);
     }
     managers.push(manager);
     return manager as unknown as DappConnectionManager;
@@ -125,12 +141,21 @@ function setupHarness(overrides: Partial<{ sendDisconnectImpl: () => Promise<voi
     void callback;
     return relay as unknown as DappRelayResult;
   });
+  const defaultResolver = vi.fn(async (binding: CashAccountExtension): Promise<CashAccountBinding> => ({
+    ...binding,
+    identifier: 'alice#1234',
+    txid: 'd'.repeat(64),
+    spend: SPEND,
+    retiredBindings: [],
+  }));
   const deps: Partial<WizardConnectSessionDeps> = {
     createManager,
     initiateRelay: initiateRelay as unknown as WizardConnectSessionDeps['initiateRelay'],
     storage,
     iconUrl: () => '',
     now: () => 1_700_000_000_000,
+    cashAccountResolver: defaultResolver,
+    ...sessionOverrides,
   };
   return {
     session: new WizardConnectNip06Session(deps),
@@ -275,6 +300,224 @@ describe('WizardConnect identity capability separation', () => {
       identitySource: 'nip06',
       identityPath: path,
     });
+  });
+
+  it('verifies and stores a CashAccount-bound identity', async () => {
+    const resolver = vi.fn(async (binding: CashAccountExtension): Promise<CashAccountBinding> => ({
+      ...binding,
+      identifier: 'alice#1234.00',
+      txid: 'd'.repeat(64),
+      spend: SPEND,
+      retiredBindings: [],
+    }));
+    const h = setupHarness({ cashAccountResolver: resolver });
+    await h.session.pair();
+    h.managers[0].emit('walletready', walletReadyMessage(PUBKEY_A, {
+      extensions: { nostr_cashaccount: CASHACCOUNT },
+    }));
+    expect(h.session.getState().status).toBe('verifying');
+    await vi.waitFor(() => expect(h.session.getState().status).toBe('connected'));
+
+    expect(resolver).toHaveBeenCalledWith(CASHACCOUNT);
+    expect(h.session.getState()).toMatchObject({
+      status: 'connected',
+      pubkey: PUBKEY_A,
+      identitySource: 'cashaccount',
+      identityPath: null,
+      accountIndex: null,
+      cashAccount: {
+        ...CASHACCOUNT,
+        identifier: 'alice#1234.00',
+        spend: SPEND,
+      },
+    });
+    const stored = JSON.parse(h.storage.getItem(STORAGE_KEY)!) as StoredWizardConnectSession;
+    expect(stored).toMatchObject({
+      pubkey: PUBKEY_A,
+      identitySource: 'cashaccount',
+      cashAccount: {
+        ...CASHACCOUNT,
+        identifier: 'alice#1234.00',
+        spend: SPEND,
+      },
+    });
+    expect(JSON.stringify(stored)).not.toContain('xpub');
+  });
+
+  it('rejects a stale CashAccount binding before storing or connecting', async () => {
+    const resolver = vi.fn(async (): Promise<CashAccountBinding> => {
+      throw new CashAccountVerificationError(
+        'This CashAccount now resolves to a different Nostr key or rotation.',
+        'binding_changed',
+      );
+    });
+    const h = setupHarness({ cashAccountResolver: resolver });
+    await h.session.pair();
+    h.managers[0].emit('walletready', walletReadyMessage(PUBKEY_A, {
+      extensions: { nostr_cashaccount: CASHACCOUNT },
+    }));
+    await vi.waitFor(() => expect(h.session.getState().status).toBe('error'));
+    expect(h.session.getState().error).toMatch(/different Nostr key/);
+    expect(h.session.getIdentityPubkey()).toBeNull();
+    expect(h.storage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it('rejects a CashAccount wallet_ready that also carries xpub paths', async () => {
+    const h = setupHarness();
+    await h.session.pair();
+    h.managers[0].emit('walletready', walletReadyMessage(PUBKEY_A, {
+      paths: [{ name: 'receive', xpub: 'xpub-test-placeholder' }],
+      extensions: { nostr_cashaccount: CASHACCOUNT },
+    }));
+    expect(h.session.getState().status).toBe('error');
+    expect(h.session.getState().error).toBe(WIZARD_XPUB_PATHS_ERROR);
+    expect(h.storage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it('migrates local data on a same-owner rotation and copies nothing on transfer', async () => {
+    const resolver = vi.fn(async (binding: CashAccountExtension): Promise<CashAccountBinding> => ({
+      ...binding,
+      identifier: 'alice#1234',
+      txid: 'd'.repeat(64),
+      spend: SPEND,
+      retiredBindings: [],
+    }));
+    const h = setupHarness({ cashAccountResolver: resolver });
+    const oldPubkey = 'e'.repeat(64);
+    const newPubkey = PUBKEY_A;
+    h.storage.setItem(`bchnostr:profile:${oldPubkey}`, '{"name":"alice"}');
+    h.storage.setItem(`bchnostr:follows:${oldPubkey}`, '["f"]');
+    h.storage.setItem(`bchnostr:mls:state:${oldPubkey}:group`, 'secret-state');
+    h.storage.setItem('bchnostr:cashaccount-accounts', JSON.stringify({
+      [`mainnet:${CATEGORY}`]: {
+        network: 'mainnet',
+        category: CATEGORY,
+        rotation: 0,
+        pubkey: oldPubkey,
+        identifier: 'alice#1234',
+        txid: 'd'.repeat(64),
+        spend: SPEND,
+        retiredBindings: [],
+        updatedAt: 1,
+        migrations: [],
+      },
+    }));
+
+    await h.session.pair();
+    h.managers[0].emit('walletready', walletReadyMessage(newPubkey, {
+      extensions: { nostr_cashaccount: { ...CASHACCOUNT, pubkey: newPubkey, rotation: 1 } },
+    }));
+    await vi.waitFor(() => expect(h.session.getState().status).toBe('connected'));
+    expect(h.storage.getItem(`bchnostr:profile:${newPubkey}`)).toBe('{"name":"alice"}');
+    expect(h.storage.getItem(`bchnostr:follows:${newPubkey}`)).toBe('["f"]');
+    expect(h.storage.getItem(`bchnostr:mls:state:${newPubkey}:group`)).toBeNull();
+    expect(h.storage.getItem(`bchnostr:mls:state:${oldPubkey}:group`)).toBe('secret-state');
+
+    // A transfer changes the spend key and must not copy any local data.
+    const transferredPubkey = 'f'.repeat(64);
+    h.storage.setItem(`bchnostr:profile:${oldPubkey}`, '{"name":"old-owner"}');
+    resolver.mockImplementation(async (binding: CashAccountExtension): Promise<CashAccountBinding> => ({
+      ...binding,
+      identifier: 'alice#1234',
+      txid: 'e'.repeat(64),
+      spend: '03' + 'a'.repeat(64),
+      retiredBindings: [],
+    }));
+    await h.session.disconnect();
+    await h.session.pair();
+    h.managers[1].emit('walletready', walletReadyMessage(transferredPubkey, {
+      extensions: { nostr_cashaccount: { ...CASHACCOUNT, pubkey: transferredPubkey, rotation: 2 } },
+    }));
+    await vi.waitFor(() => expect(h.session.getState().status).toBe('connected'));
+    expect(h.storage.getItem(`bchnostr:profile:${transferredPubkey}`)).toBeNull();
+    expect(h.storage.getItem(`bchnostr:profile:${oldPubkey}`)).toBe('{"name":"old-owner"}');
+  });
+
+  it('stops a CashAccount session when the wallet reports binding_changed', async () => {
+    const h = setupHarness();
+    await h.session.pair();
+    h.managers[0].emit('walletready', walletReadyMessage(PUBKEY_A, {
+      extensions: { nostr_cashaccount: CASHACCOUNT },
+    }));
+    await vi.waitFor(() => expect(h.session.getState().status).toBe('connected'));
+    const manager = h.managers[0];
+    const signed = h.session.signEvent({
+      pubkey: PUBKEY_A,
+      kind: 1,
+      created_at: 1,
+      tags: [],
+      content: 'hello',
+    });
+    await Promise.resolve();
+    manager.emit('messagereceived', {
+      action: 'nostr_sign_event_response',
+      sequence: 1,
+      time: 1,
+      error: 'The CashAccount binding changed.',
+      errorCode: 'binding_changed',
+    });
+    await expect(signed).rejects.toMatchObject({ code: 'binding_changed' });
+    expect(h.session.getState().status).toBe('error');
+    expect(h.storage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it('verifies a stored CashAccount binding on restore', async () => {
+    const h = setupHarness();
+    const stored: StoredWizardConnectSession = {
+      privateKey: 'stored-pairing-key',
+      secret: 'stored-secret',
+      walletPublicKey: WALLET_PUBKEY,
+      walletName: 'CashAccount Wallet',
+      pubkey: PUBKEY_A,
+      identitySource: 'cashaccount',
+      identityPath: null,
+      cashAccount: {
+        ...CASHACCOUNT,
+        identifier: 'alice#1234',
+        txid: 'd'.repeat(64),
+        spend: SPEND,
+        retiredBindings: [],
+      },
+      createdAt: 1,
+    };
+    h.storage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    const restored = await h.session.restore();
+    expect(restored).toEqual({ pubkey: PUBKEY_A, walletName: 'CashAccount Wallet' });
+    expect(h.session.getState()).toMatchObject({
+      status: 'connecting',
+      pubkey: PUBKEY_A,
+      identitySource: 'cashaccount',
+      cashAccount: { category: CATEGORY, rotation: 0, pubkey: PUBKEY_A },
+    });
+  });
+
+  it('refuses to restore a CashAccount session whose binding is stale', async () => {
+    const resolver = vi.fn(async (): Promise<CashAccountBinding> => {
+      throw new CashAccountVerificationError('CashAccount binding changed.', 'binding_changed');
+    });
+    const h = setupHarness({ cashAccountResolver: resolver });
+    const stored: StoredWizardConnectSession = {
+      privateKey: 'stored-pairing-key',
+      secret: 'stored-secret',
+      walletPublicKey: WALLET_PUBKEY,
+      walletName: 'CashAccount Wallet',
+      pubkey: PUBKEY_A,
+      identitySource: 'cashaccount',
+      identityPath: null,
+      cashAccount: {
+        ...CASHACCOUNT,
+        identifier: 'alice#1234',
+        txid: 'd'.repeat(64),
+        spend: SPEND,
+        retiredBindings: [],
+      },
+      createdAt: 1,
+    };
+    h.storage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    await expect(h.session.restore()).resolves.toBeNull();
+    expect(h.session.getState().status).toBe('error');
+    expect(h.session.getState().error).toMatch(/binding changed/);
+    expect(h.storage.getItem(STORAGE_KEY)).toBeNull();
   });
 
   it('restores a stored dedicated wallet key session', async () => {

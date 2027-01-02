@@ -178,7 +178,7 @@ export default function LoginDialog() {
 
         <div className="p-5">
 
-          {/* ══ BCH Wallet / WizardConnect NIP-06 Tab ══ */}
+          {/* ══ BCH Wallet / WizardConnect Nostr sign-in Tab ══ */}
           {tab === 'wizard' && (
             <WizardConnectLogin onLogin={loginWithWizardConnect} />
           )}

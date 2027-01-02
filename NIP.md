@@ -53,6 +53,10 @@ standard kind.
 | 34550 | NIP-72 | Community definitions |
 | 39701 | NIP-B0 | Web bookmarks |
 
+## CashAccount v2 Nostr identities
+
+WizardConnect wallets may advertise `nostr_cashaccount` alongside `nostr_wallet_key` and `nostr_nip06`. The extension carries the CashAccounts v2 `network`, `category`, `rotation` and `pubkey`. Before login or restore, BCHNostr verifies the current active binding through a trusted CashAccounts v2 resolver (`VITE_CASHACCOUNT_RESOLVER_URL`, the login panel resolver field, or `bchnostr:cashaccount-resolver-url`). The CashAccount identity is anchored by its Identity NFT category; the Nostr key can rotate. A same-owner rotation (same CashCode spend key) copies eligible local BCHNostr data to the new pubkey while excluding MLS/Marmot state, NIP-4E keys, business nsecs and DM state. A transfer copies nothing. Old Nostr events, followers, tips and DMs remain under the old key. See [docs/wizardconnect-nip06.md](docs/wizardconnect-nip06.md).
+
 ## The `client` tag and the community feed
 
 Every content event a user authors from BCHNostr carries a NIP-89 `client` tag:
