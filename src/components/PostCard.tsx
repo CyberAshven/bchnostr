@@ -36,6 +36,9 @@ import { pictureGalleryContent } from '../lib/nip68';
 import { NIP22_ROOT_KINDS, isNip22ReplyTargetEvent, buildReplyToEventTemplate } from '../lib/nip22';
 import { isBotProfile } from '../lib/nip24';
 import { BCHAT_TAG, addBchatProfileTags, isBchatTagged } from '../lib/bchat';
+import { isUnknownEventKind } from '../lib/nip31';
+import TorrentCard from './TorrentCard';
+import UnknownEventCard from './UnknownEventCard';
 import { useEventDeleted, markEventDeleted } from '../lib/eventDeletions';
 import UserStatusPill from './UserStatusPill';
 import BridgedBadge from './BridgedBadge';
@@ -360,7 +363,7 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
   const replyLimit = _postCardDataSaver ? 50 : 500;
   const { events: replyEvents } = useNostrQuery({
     filters: [
-      { kinds: [1, 1111], '#e': [event.id], limit: replyLimit },
+      { kinds: [1, 1111, 2004], '#e': [event.id], limit: replyLimit },
       ...(NIP22_ROOT_KINDS.has(event.kind) ? [{ kinds: [1111], '#E': [event.id], limit: replyLimit }] : []),
     ],
     enabled: true,
@@ -1089,7 +1092,11 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
           ) : (
             <ContentWarningGate tags={event.tags}>
             <>
-              {event.kind === 64 ? (
+              {isUnknownEventKind(event.kind) ? (
+                <UnknownEventCard event={event} />
+              ) : event.kind === 2003 ? (
+                <TorrentCard event={event} />
+              ) : event.kind === 64 ? (
                 <ChessPgnCard pgn={displayContent} />
               ) : event.kind === 1337 ? (
                 <CodeSnippetCard content={displayContent} tags={event.tags} />
