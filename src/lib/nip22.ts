@@ -11,6 +11,8 @@ export const FORUM_MAX_CONTENT = 64 * 1024;
 
 export const COMMENT_MAX_CONTENT = 64 * 1024;
 const MAX_TAGS = 64;
+const PARSE_MAX_TAGS = 256;
+const MAX_EXTERNAL_ID = 500;
 
 export interface ForumThreadInput {
   title: string;
@@ -83,6 +85,7 @@ export function parseForumThread(event: {
   pubkey?: string;
   id?: string;
 }): ParsedForumThread | null {
+  if (!event || typeof event !== 'object') return null;
   if (event.kind !== FORUM_THREAD_KIND || !Array.isArray(event.tags)) return null;
   if (typeof event.content !== 'string' || !event.content.trim() || event.content.length > FORUM_MAX_CONTENT) return null;
   const title = getForumTitle(event.tags);
@@ -92,23 +95,29 @@ export function parseForumThread(event: {
     title,
     content: event.content,
     createdAt: typeof event.created_at === 'number' ? event.created_at : 0,
-    ...(event.pubkey && /^[0-9a-f]{64}$/i.test(event.pubkey) ? { pubkey: event.pubkey.toLowerCase() } : {}),
-    ...(event.id && /^[0-9a-f]{64}$/i.test(event.id) ? { id: event.id.toLowerCase() } : {}),
+    ...(typeof event.pubkey === 'string' && /^[0-9a-f]{64}$/i.test(event.pubkey) ? { pubkey: event.pubkey.toLowerCase() } : {}),
+    ...(typeof event.id === 'string' && /^[0-9a-f]{64}$/i.test(event.id) ? { id: event.id.toLowerCase() } : {}),
   };
 }
 
 const HEX64 = /^[0-9a-f]{64}$/i;
 const ADDRESS_RE = /^(\d+):([0-9a-f]{64}):([^\s]+)$/i;
 const RELAY_RE = /^wss?:\/\/[^\s]+$/i;
+const EXTERNAL_KIND_RE = /^[A-Za-z0-9._:+-]{1,128}$/;
+
+export type CommentKind = number | string;
 
 export interface CommentScope {
-  kind: number;
-  /** Root/parent author pubkey (hex). */
-  author: string;
+  /** Numeric event kind, or an external-id type string (e.g. podcast:item:guid). */
+  kind: CommentKind;
+  /** Author pubkey (hex). Optional only for external-id scopes. */
+  author?: string;
   /** Event id for E/e tags. */
   eventId?: string;
   /** Addressable coordinate "kind:pubkey:identifier" for A/a tags. */
   address?: string;
+  /** External id (NIP-73 style) for I/i tags. */
+  externalId?: string;
   /** Optional relay hint. */
   relay?: string;
 }
@@ -140,10 +149,11 @@ export interface CommentTemplate {
 }
 
 export interface Nip22RootInfo {
-  kind: number;
+  kind: CommentKind;
   eventId?: string;
   address?: string;
-  author: string;
+  externalId?: string;
+  author?: string;
 }
 
 function validKind(kind: unknown): kind is number {
@@ -162,6 +172,33 @@ function validRelay(value: unknown): value is string {
   return typeof value === 'string' && RELAY_RE.test(value.trim());
 }
 
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function normalizeCommentKind(value: unknown): CommentKind | null {
+  if (typeof value === 'number') return validKind(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 128 || hasControlChars(trimmed)) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const kind = Number(trimmed);
+    return Number.isSafeInteger(kind) && kind >= 0 ? kind : null;
+  }
+  return EXTERNAL_KIND_RE.test(trimmed) ? trimmed : null;
+}
+
+function normalizeExternalId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_EXTERNAL_ID || hasControlChars(trimmed)) return null;
+  return trimmed;
+}
+
 function normalizeAddress(value: string): string | null {
   const match = ADDRESS_RE.exec(value.trim());
   if (!match) return null;
@@ -170,10 +207,29 @@ function normalizeAddress(value: string): string | null {
   return `${kind}:${match[2].toLowerCase()}:${match[3]}`;
 }
 
+function sanitizeTags(tags: unknown): string[][] {
+  if (!Array.isArray(tags)) return [];
+  const out: string[][] = [];
+  for (const tag of tags) {
+    if (out.length >= PARSE_MAX_TAGS) break;
+    if (!Array.isArray(tag) || tag.length === 0) continue;
+    if (!tag.every((v) => typeof v === 'string')) continue;
+    out.push(tag as string[]);
+  }
+  return out;
+}
+
 function cleanScope(scope: CommentScope, label: string): CommentScope {
   if (!scope || typeof scope !== 'object') throw new Error(`${label} scope is required`);
-  if (!validKind(scope.kind)) throw new Error(`${label} kind must be a non-negative integer`);
-  if (!validPubkey(scope.author)) throw new Error(`${label} author must be 64 hex characters`);
+  const kind = normalizeCommentKind(scope.kind);
+  if (kind === null) throw new Error(`${label} kind must be a non-negative integer or external-id type`);
+
+  let author: string | undefined;
+  if (scope.author !== undefined) {
+    if (!validPubkey(scope.author)) throw new Error(`${label} author must be 64 hex characters`);
+    author = scope.author.toLowerCase();
+  }
+
   const eventId = scope.eventId !== undefined ? scope.eventId.trim().toLowerCase() : undefined;
   if (eventId !== undefined && !validEventId(eventId)) {
     throw new Error(`${label} event id must be 64 hex characters`);
@@ -182,21 +238,36 @@ function cleanScope(scope: CommentScope, label: string): CommentScope {
   if (scope.address !== undefined && !address) {
     throw new Error(`${label} address must be kind:pubkey:identifier`);
   }
-  if (!eventId && !address) throw new Error(`${label} needs an event id or address`);
+  let externalId: string | undefined;
+  if (scope.externalId !== undefined) {
+    const normalized = normalizeExternalId(scope.externalId);
+    if (!normalized) throw new Error(`${label} external id is invalid`);
+    externalId = normalized;
+  }
+  if (!eventId && !address && !externalId) {
+    throw new Error(`${label} needs an event id, address or external id`);
+  }
+  if (!author && !externalId) {
+    throw new Error(`${label} author is required for event/address scopes`);
+  }
+  if (typeof kind === 'string' && !externalId) {
+    throw new Error(`${label} external kind requires an external id`);
+  }
   const relay = scope.relay?.trim();
   if (relay && !validRelay(relay)) throw new Error(`${label} relay must be a ws(s) URL`);
   return {
-    kind: scope.kind,
-    author: scope.author.toLowerCase(),
+    kind,
+    ...(author ? { author } : {}),
     ...(eventId ? { eventId } : {}),
     ...(address ? { address } : {}),
+    ...(externalId ? { externalId } : {}),
     ...(relay ? { relay } : {}),
   };
 }
 
 /**
  * Build the tag list for a NIP-22 kind 1111 comment.
- * Uppercase K/A/E/P describe the root; lowercase k/a/e/p describe the parent.
+ * Uppercase K/A/E/I/P describe the root; lowercase k/a/e/i/p describe the parent.
  */
 export function buildCommentTags(input: Omit<CommentInput, 'content' | 'createdAt'>): string[][] {
   const root = cleanScope(input.root, 'Root');
@@ -207,19 +278,21 @@ export function buildCommentTags(input: Omit<CommentInput, 'content' | 'createdA
   const tags: string[][] = [];
   tags.push(['K', String(root.kind)]);
   if (root.address) tags.push(['A', root.address, ...(root.relay ? [root.relay] : [])]);
-  if (root.eventId) tags.push(['E', root.eventId, rootRelay, root.author]);
-  tags.push(['P', root.author]);
+  if (root.eventId) tags.push(['E', root.eventId, rootRelay, root.author || '']);
+  if (root.externalId) tags.push(['I', root.externalId]);
+  if (root.author) tags.push(['P', root.author]);
 
   tags.push(['k', String(parent.kind)]);
   if (parent.address) tags.push(['a', parent.address, ...(parent.relay ? [parent.relay] : [])]);
-  if (parent.eventId) tags.push(['e', parent.eventId, parentRelay, parent.author]);
-  tags.push(['p', parent.author]);
+  if (parent.eventId) tags.push(['e', parent.eventId, parentRelay, parent.author || '']);
+  if (parent.externalId) tags.push(['i', parent.externalId]);
+  if (parent.author) tags.push(['p', parent.author]);
 
   if (input.extraTags) {
     if (!Array.isArray(input.extraTags)) throw new Error('extraTags must be an array');
     for (const tag of input.extraTags) {
       if (!Array.isArray(tag) || tag.length === 0 || !tag.every((v) => typeof v === 'string')) continue;
-      if (['K', 'A', 'E', 'P', 'k', 'a', 'e'].includes(tag[0])) continue;
+      if (['K', 'A', 'E', 'I', 'P', 'k', 'a', 'e', 'i'].includes(tag[0])) continue;
       tags.push(tag.slice(0, 16));
     }
   }
@@ -228,6 +301,7 @@ export function buildCommentTags(input: Omit<CommentInput, 'content' | 'createdA
 }
 
 export function buildCommentTemplate(input: CommentInput): CommentTemplate {
+  if (!input || typeof input !== 'object') throw new Error('Comment input is required');
   if (typeof input.content !== 'string' || !input.content.trim()) {
     throw new Error('Comment content is required');
   }
@@ -242,10 +316,8 @@ export function buildCommentTemplate(input: CommentInput): CommentTemplate {
   };
 }
 
-function parseKind(value: string | undefined): number | null {
-  if (!value || !/^\d+$/.test(value)) return null;
-  const kind = Number(value);
-  return Number.isInteger(kind) && kind >= 0 ? kind : null;
+function parseKind(value: string | undefined): CommentKind | null {
+  return normalizeCommentKind(value);
 }
 
 function parseAddrTag(tag: string[]): { address: string; relay?: string } | null {
@@ -263,6 +335,11 @@ function parseEventTag(tag: string[], expectedAuthor?: string): { eventId: strin
   return { eventId: tag[1].toLowerCase(), ...(author ? { author } : {}), ...(relay ? { relay } : {}) };
 }
 
+function parseExternalTag(tag: string[] | undefined): string | undefined {
+  if (!tag || typeof tag[1] !== 'string') return undefined;
+  return normalizeExternalId(tag[1]) || undefined;
+}
+
 export function parseComment(event: {
   kind?: number;
   content?: string;
@@ -271,43 +348,52 @@ export function parseComment(event: {
   pubkey?: string;
   id?: string;
 }): ParsedComment | null {
+  if (!event || typeof event !== 'object') return null;
   if (event.kind !== COMMENT_KIND) return null;
   if (typeof event.content !== 'string' || event.content.length > COMMENT_MAX_CONTENT) return null;
   if (!Array.isArray(event.tags)) return null;
 
-  const tags = event.tags.filter((t): t is string[] => Array.isArray(t) && t.every((v) => typeof v === 'string'));
+  const tags = sanitizeTags(event.tags);
   const find = (name: string) => tags.find((t) => t[0] === name);
 
   const rootKind = parseKind(find('K')?.[1]);
+  if (rootKind === null) return null;
   const rootAuthorTag = find('P')?.[1];
-  const rootAuthor = rootAuthorTag && validPubkey(rootAuthorTag) ? rootAuthorTag.toLowerCase() : null;
-  if (rootKind === null || !rootAuthor) return null;
+  const rootAuthor = rootAuthorTag && validPubkey(rootAuthorTag) ? rootAuthorTag.toLowerCase() : undefined;
   const rootEvent = find('E') ? parseEventTag(find('E')!, rootAuthor) : null;
   const rootAddr = find('A') ? parseAddrTag(find('A')!) : null;
-  if (!rootEvent && !rootAddr) return null;
+  const rootExternalId = parseExternalTag(find('I'));
+  if (!rootEvent && !rootAddr && !rootExternalId) return null;
+  if (!rootExternalId && !rootAuthor) return null;
+  if (typeof rootKind === 'string' && !rootExternalId) return null;
   const root: CommentScope = {
     kind: rootKind,
-    author: rootAuthor,
+    ...(rootAuthor ? { author: rootAuthor } : {}),
     ...(rootEvent?.eventId ? { eventId: rootEvent.eventId } : {}),
     ...(rootEvent?.relay ? { relay: rootEvent.relay } : {}),
     ...(rootAddr?.address ? { address: rootAddr.address } : {}),
     ...(rootAddr?.relay && !rootEvent?.relay ? { relay: rootAddr.relay } : {}),
+    ...(rootExternalId ? { externalId: rootExternalId } : {}),
   };
 
   const parentKind = parseKind(find('k')?.[1]);
+  if (parentKind === null) return null;
   const parentAuthorTag = find('p')?.[1];
-  const parentAuthor = parentAuthorTag && validPubkey(parentAuthorTag) ? parentAuthorTag.toLowerCase() : null;
-  if (parentKind === null || !parentAuthor) return null;
+  const parentAuthor = parentAuthorTag && validPubkey(parentAuthorTag) ? parentAuthorTag.toLowerCase() : undefined;
   const parentEvent = find('e') ? parseEventTag(find('e')!, parentAuthor) : null;
   const parentAddr = find('a') ? parseAddrTag(find('a')!) : null;
-  if (!parentEvent && !parentAddr) return null;
+  const parentExternalId = parseExternalTag(find('i'));
+  if (!parentEvent && !parentAddr && !parentExternalId) return null;
+  if (!parentExternalId && !parentAuthor) return null;
+  if (typeof parentKind === 'string' && !parentExternalId) return null;
   const parent: CommentScope = {
     kind: parentKind,
-    author: parentAuthor,
+    ...(parentAuthor ? { author: parentAuthor } : {}),
     ...(parentEvent?.eventId ? { eventId: parentEvent.eventId } : {}),
     ...(parentEvent?.relay ? { relay: parentEvent.relay } : {}),
     ...(parentAddr?.address ? { address: parentAddr.address } : {}),
     ...(parentAddr?.relay && !parentEvent?.relay ? { relay: parentAddr.relay } : {}),
+    ...(parentExternalId ? { externalId: parentExternalId } : {}),
   };
 
   return {
@@ -326,23 +412,28 @@ export function getNip22RootAndParent(event: {
   kind?: number;
   tags?: string[][];
   pubkey?: string;
-}): { root: Nip22RootInfo; parent: { kind: number; eventId?: string; address?: string; author: string } } | null {
-  if (event.kind !== COMMENT_KIND || !Array.isArray(event.tags)) return null;
+}): {
+  root: Nip22RootInfo;
+  parent: { kind: CommentKind; eventId?: string; address?: string; externalId?: string; author?: string };
+} | null {
+  if (!event || event.kind !== COMMENT_KIND || !Array.isArray(event.tags)) return null;
   const parsed = parseComment({ kind: event.kind, content: ' ', tags: event.tags, pubkey: event.pubkey });
   if (!parsed) return null;
   const root: Nip22RootInfo = {
     kind: parsed.root.kind,
-    author: parsed.root.author,
+    ...(parsed.root.author ? { author: parsed.root.author } : {}),
     ...(parsed.root.eventId ? { eventId: parsed.root.eventId } : {}),
     ...(parsed.root.address ? { address: parsed.root.address } : {}),
+    ...(parsed.root.externalId ? { externalId: parsed.root.externalId } : {}),
   };
   return {
     root,
     parent: {
       kind: parsed.parent.kind,
-      author: parsed.parent.author,
+      ...(parsed.parent.author ? { author: parsed.parent.author } : {}),
       ...(parsed.parent.eventId ? { eventId: parsed.parent.eventId } : {}),
       ...(parsed.parent.address ? { address: parsed.parent.address } : {}),
+      ...(parsed.parent.externalId ? { externalId: parsed.parent.externalId } : {}),
     },
   };
 }
@@ -359,25 +450,26 @@ export function getCommentParentIds(event: { kind?: number; tags?: string[][] })
   rootKind?: number;
   rootAuthor?: string;
 } | null {
-  if (event.kind !== COMMENT_KIND || !Array.isArray(event.tags)) return null;
-  const tags = event.tags;
-  const find = (name: string) => tags.find((t) => Array.isArray(t) && t[0] === name);
+  if (!event || event.kind !== COMMENT_KIND || !Array.isArray(event.tags)) return null;
+  const tags = sanitizeTags(event.tags);
+  const find = (name: string) => tags.find((t) => t[0] === name);
   const e = find('e');
   const k = find('k')?.[1];
   const p = find('p')?.[1];
   if (!e || !validEventId(e[1])) return null;
   const parentKind = parseKind(k);
-  if (parentKind === null) return null;
+  if (typeof parentKind !== 'number') return null;
   const parentAuthor = p && validPubkey(p) ? p.toLowerCase() : (e[3] && validPubkey(e[3]) ? e[3].toLowerCase() : undefined);
   const E = find('E');
   const K = find('K')?.[1];
   const P = find('P')?.[1];
+  const rootKind = parseKind(K);
   return {
     parentEventId: e[1].toLowerCase(),
     parentKind,
     ...(parentAuthor ? { parentAuthor } : {}),
     ...(E && validEventId(E[1]) ? { rootEventId: E[1].toLowerCase() } : {}),
-    ...(parseKind(K) !== null ? { rootKind: parseKind(K)! } : {}),
+    ...(typeof rootKind === 'number' ? { rootKind } : {}),
     ...(P && validPubkey(P) ? { rootAuthor: P.toLowerCase() } : {}),
   };
 }
@@ -396,8 +488,32 @@ export function isNip22ReplyTarget(kind: number | undefined): boolean {
 }
 
 /**
+ * Whether an event can be replied to with a valid NIP-22 kind 1111 template.
+ * Kind 1111 targets must parse as valid NIP-22 comments; callers fall back to
+ * NIP-10 when this returns false.
+ */
+export function isNip22ReplyTargetEvent(target: {
+  id?: string;
+  kind?: number;
+  pubkey?: string;
+  tags?: string[][];
+}): boolean {
+  if (!target || typeof target.id !== 'string' || !validEventId(target.id)) return false;
+  if (typeof target.pubkey !== 'string' || !validPubkey(target.pubkey)) return false;
+  if (target.kind === COMMENT_KIND) {
+    return parseComment({
+      kind: target.kind,
+      content: ' ',
+      tags: target.tags,
+      pubkey: target.pubkey,
+    }) !== null;
+  }
+  return typeof target.kind === 'number' && NIP22_ROOT_KINDS.has(target.kind);
+}
+
+/**
  * Build a kind 1111 reply to an existing event.
- *  - kind 1111 target: keep its root, parent is the target comment.
+ *  - kind 1111 target: keep its root (event, address or external id), parent is the target comment.
  *  - kind 11 / git root: flat reply to the root (NIP-7D).
  */
 export function buildReplyToEventTemplate(
@@ -405,6 +521,7 @@ export function buildReplyToEventTemplate(
   content: string,
   options?: { extraTags?: string[][]; createdAt?: number },
 ): CommentTemplate {
+  if (!target || typeof target !== 'object') throw new Error('Target event is required');
   if (!validEventId(target.id)) throw new Error('Target event id must be 64 hex characters');
   if (!validKind(target.kind)) throw new Error('Target kind must be a non-negative integer');
   if (!validPubkey(target.pubkey)) throw new Error('Target pubkey must be 64 hex characters');
@@ -420,9 +537,10 @@ export function buildReplyToEventTemplate(
     if (!info) throw new Error('Parent is not a valid NIP-22 comment');
     const root: CommentScope = {
       kind: info.root.kind,
-      author: info.root.author,
+      ...(info.root.author ? { author: info.root.author } : {}),
       ...(info.root.eventId ? { eventId: info.root.eventId } : {}),
       ...(info.root.address ? { address: info.root.address } : {}),
+      ...(info.root.externalId ? { externalId: info.root.externalId } : {}),
     };
     return buildCommentTemplate({
       content,

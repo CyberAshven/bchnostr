@@ -33,7 +33,7 @@ import { isProtectedEvent } from '../lib/nip70';
 import { buildReplySubjectTag } from '../lib/nip14';
 import { buildHighlightTemplate } from '../lib/nip84';
 import { pictureGalleryContent } from '../lib/nip68';
-import { NIP22_ROOT_KINDS, isNip22ReplyTarget, buildReplyToEventTemplate } from '../lib/nip22';
+import { NIP22_ROOT_KINDS, isNip22ReplyTargetEvent, buildReplyToEventTemplate } from '../lib/nip22';
 
 // Profile loading is now handled by the batched profile system in useNostrQuery
 // No more IntersectionObserver needed — profiles are fetched in bulk
@@ -584,7 +584,7 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
 
       // NIP-22: forum threads (kind 11), git roots (NIP-34) and NIP-22 comment
       // threads publish kind 1111 replies. Kind 1 / community behavior stays NIP-10.
-      if (!asCommunityComment && isNip22ReplyTarget(event.kind)) {
+      if (!asCommunityComment && isNip22ReplyTargetEvent(event)) {
         const template = buildReplyToEventTemplate(event, fullContent, {
           extraTags: imetaTags,
           createdAt: Math.floor(Date.now() / 1000),

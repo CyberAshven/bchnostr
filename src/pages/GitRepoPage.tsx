@@ -6,7 +6,7 @@ import {
 import { nip19, type Event } from 'nostr-tools';
 import { useAppContext } from '../hooks/useAppContext';
 import { useNostrQuery, useNostrProfile } from '../hooks/useNostrQuery';
-import { useNostrPublish } from '../hooks/useNostrPublish';
+import { useNostrPublish, getRelays } from '../hooks/useNostrPublish';
 import { timeAgo } from '../lib/utils';
 import {
   REPO_ANNOUNCEMENT_KIND,
@@ -30,6 +30,7 @@ import {
   buildStatusTemplate,
   byteLength,
   isValidRepoDTag,
+  mergeRepoRelays,
   parseIssue,
   parsePatch,
   parsePullRequest,
@@ -307,7 +308,7 @@ export default function GitRepoPage() {
         repoEuc: repo.euc,
         content: '',
       });
-      await publish(template);
+      await publish(template, { relays: mergeRepoRelays(repo.relays, getRelays()) });
       setStatusOverrides((prev) => ({ ...prev, [rootEvent.id]: kind }));
       setTimeout(() => { void refetchStatuses(); }, 500);
     } catch (err) {
@@ -370,7 +371,7 @@ export default function GitRepoPage() {
         content: issueContent,
         repoEuc: repo.euc,
       });
-      await publish(template);
+      await publish(template, { relays: mergeRepoRelays(repo.relays, getRelays()) });
       setIssueSubject('');
       setIssueLabels('');
       setIssueContent('');
@@ -395,7 +396,7 @@ export default function GitRepoPage() {
         root: patchRoot,
         content: patchContent,
       });
-      await publish(template);
+      await publish(template, { relays: mergeRepoRelays(repo.relays, getRelays()) });
       setPatchContent('');
       setFormOpen(false);
       setTimeout(() => { void refetchPatches(); }, 500);
@@ -422,7 +423,7 @@ export default function GitRepoPage() {
         branchName: prBranch.trim() || undefined,
         content: prContent,
       });
-      await publish(template);
+      await publish(template, { relays: mergeRepoRelays(repo.relays, getRelays()) });
       setPrSubject('');
       setPrContent('');
       setPrCommit('');
@@ -494,9 +495,12 @@ export default function GitRepoPage() {
           </div>
           {repo.topics.length > 0 && (
             <div className="flex flex-wrap gap-1">
-              {repo.topics.map((topic) => (
+              {repo.topics.slice(0, 20).map((topic) => (
                 <span key={topic} className="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground">#{topic}</span>
               ))}
+              {repo.topics.length > 20 && (
+                <span className="text-[10px] text-muted-foreground">+{repo.topics.length - 20} more</span>
+              )}
             </div>
           )}
 
@@ -504,7 +508,7 @@ export default function GitRepoPage() {
             <div>
               <h3 className="font-semibold mb-1">Clone</h3>
               <div className="space-y-1">
-                {[...repo.clone, ...nostrCloneUrls].map((url) => (
+                {[...repo.clone.slice(0, 20), ...nostrCloneUrls].map((url) => (
                   <div key={url} className="flex items-start gap-1.5 rounded-lg bg-muted/40 px-2 py-1">
                     <code className="font-mono break-all flex-1 text-[11px]">{url}</code>
                     <button
@@ -527,7 +531,7 @@ export default function GitRepoPage() {
                 <div>
                   <h3 className="font-semibold mb-1">Web</h3>
                   <div className="space-y-1">
-                    {repo.web.map((url) => (
+                    {repo.web.slice(0, 10).map((url) => (
                       <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-primary hover:underline break-all">
                         <ExternalLink className="w-3 h-3 shrink-0" /> {url}
                       </a>
@@ -539,7 +543,7 @@ export default function GitRepoPage() {
                 <div>
                   <h3 className="font-semibold mb-1">Relays</h3>
                   <div className="flex flex-wrap gap-1">
-                    {repo.relays.map((relay) => (
+                    {repo.relays.slice(0, 20).map((relay) => (
                       <code key={relay} className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground break-all">{relay}</code>
                     ))}
                   </div>
@@ -555,7 +559,10 @@ export default function GitRepoPage() {
                 <div>
                   <h3 className="font-semibold mb-1">Maintainers</h3>
                   <div className="flex flex-wrap gap-2">
-                    {repo.maintainers.map((pk) => <AuthorName key={pk} pubkey={pk} />)}
+                    {repo.maintainers.slice(0, 30).map((pk) => <AuthorName key={pk} pubkey={pk} />)}
+                    {repo.maintainers.length > 30 && (
+                      <span className="text-[10px] text-muted-foreground">+{repo.maintainers.length - 30} more</span>
+                    )}
                   </div>
                 </div>
               )}

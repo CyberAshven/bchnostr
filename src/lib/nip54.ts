@@ -9,6 +9,7 @@ export const WIKI_MAX_D = 200;
 export const WIKI_MAX_TITLE = 200;
 export const WIKI_MAX_SUMMARY = 500;
 export const WIKI_MAX_MERGE_CONTENT = 16 * 1024;
+export const WIKI_MAX_REFERENCES = 20;
 
 const HEX64 = /^[0-9a-f]{64}$/i;
 const RELAY_RE = /^wss?:\/\/[^\s]+$/i;
@@ -128,6 +129,7 @@ function cleanReference(ref: WikiReference): WikiReference {
 function referenceTags(refs: WikiReference[] | undefined, marker: 'fork' | 'defer'): string[][] {
   if (!refs) return [];
   if (!Array.isArray(refs)) throw new Error('Wiki references must be an array');
+  if (refs.length > WIKI_MAX_REFERENCES) throw new Error('Too many wiki references');
   const tags: string[][] = [];
   for (const raw of refs) {
     const ref = cleanReference(raw);
@@ -161,6 +163,8 @@ export function buildWikiArticleTemplate(input: WikiArticleInput): WikiTemplate 
 function parseReferenceTags(tags: string[][], marker: 'fork' | 'defer'): WikiReference[] {
   const out: WikiReference[] = [];
   for (const tag of tags) {
+    if (out.length >= WIKI_MAX_REFERENCES) break;
+    if (!Array.isArray(tag) || tag.length < 2) continue;
     if (tag[0] !== 'a' && tag[0] !== 'e') continue;
     if (!tag.slice(2).includes(marker)) continue;
     const relay = tag[2] && RELAY_RE.test(tag[2]) ? tag[2] : undefined;
@@ -312,7 +316,7 @@ export function resolveWikiRedirect(
     const key = `${redirect.pubkey.toLowerCase()}:${redirect.d}`;
     const existing = newest.get(key);
     if (!existing || redirect.createdAt > existing.createdAt ||
-      (redirect.createdAt === existing.createdAt && (redirect.id ?? '') > (existing.id ?? ''))) {
+      (redirect.createdAt === existing.createdAt && (redirect.id || '\uffff') < (existing.id || '\uffff'))) {
       newest.set(key, redirect);
     }
   }
@@ -336,6 +340,61 @@ export function resolveWikiRedirect(
     hops += 1;
   }
   return { target: current, path, looped: false, hops };
+}
+
+export interface WikiPageRedirectPlan {
+  /** Specific article coordinate to display, or null to fall back to generic d selection. */
+  target: WikiCoordinate | null;
+  path: WikiCoordinate[];
+  looped: boolean;
+  followed: boolean;
+}
+
+/**
+ * Select and validate a wiki redirect for a page render:
+ * - future-dated redirects are ignored;
+ * - newest active redirect for the d tag wins (lowest id tie-break);
+ * - a redirect chain is only followed when it resolves to an existing article;
+ * - missing targets and loops fall back to normal selection for requestedD.
+ */
+export function resolveWikiRedirectForPage(params: {
+  requestedD: string;
+  routePubkey?: string;
+  redirects: readonly WikiRedirectEntry[];
+  nowSec: number;
+  hasArticle: (coord: WikiCoordinate) => boolean;
+}): WikiPageRedirectPlan {
+  const requestedD = normalizeWikiDTag(params.requestedD || '');
+  if (!requestedD) return { target: null, path: [], looped: false, followed: false };
+  const active = params.redirects.filter((redirect) =>
+    typeof redirect.createdAt === 'number'
+    && Number.isFinite(redirect.createdAt)
+    && redirect.createdAt <= params.nowSec
+    && HEX64.test(redirect.pubkey));
+
+  if (params.routePubkey) {
+    const pubkey = params.routePubkey.toLowerCase();
+    if (!HEX64.test(pubkey)) return { target: null, path: [], looped: false, followed: false };
+    const start: WikiCoordinate = { pubkey, d: requestedD };
+    const result = resolveWikiRedirect(start, active);
+    if (!result.looped && result.target && result.path.length > 1 && params.hasArticle(result.target)) {
+      return { target: result.target, path: result.path, looped: false, followed: true };
+    }
+    return { target: start, path: [start], looped: result.looped, followed: false };
+  }
+
+  const candidates = active.filter((redirect) => redirect.d === requestedD);
+  if (candidates.length === 0) return { target: null, path: [], looped: false, followed: false };
+  const newest = [...candidates].sort((a, b) => {
+    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+    return (a.id || '\uffff').localeCompare(b.id || '\uffff');
+  })[0];
+  const start: WikiCoordinate = { pubkey: newest.pubkey.toLowerCase(), d: requestedD };
+  const result = resolveWikiRedirect(start, active);
+  if (!result.looped && result.target && result.path.length > 1 && params.hasArticle(result.target)) {
+    return { target: result.target, path: result.path, looped: false, followed: true };
+  }
+  return { target: null, path: [], looped: result.looped, followed: false };
 }
 
 // ── Merge requests (kind 818) ────────────────────────────────────────
@@ -488,7 +547,8 @@ export function resolveMergeRequestStatus(
     const status = marker === '+' ? 'accepted' : 'rejected';
     const createdAt = typeof event.created_at === 'number' ? event.created_at : 0;
     const eventId = typeof (event as { id?: string }).id === 'string' ? (event as { id?: string }).id! : '';
-    if (!best || createdAt > best.createdAt || (createdAt === best.createdAt && eventId > best.id)) {
+    if (!best || createdAt > best.createdAt ||
+      (createdAt === best.createdAt && (eventId || '\uffff') < (best.id || '\uffff'))) {
       best = { createdAt, status, id: eventId };
     }
   }

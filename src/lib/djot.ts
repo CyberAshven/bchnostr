@@ -12,6 +12,7 @@ export const DJOT_MAX_BLOCKS = 2000;
 const MAX_INLINE_DEPTH = 8;
 const MAX_BLOCK_DEPTH = 4;
 const MAX_INLINE_NODES = 4000;
+const MAX_INLINE_SCAN = 500_000;
 
 export type DjotInline =
   | { type: 'text'; value: string }
@@ -105,7 +106,12 @@ export function resolveDjotHref(rawTarget: string): { href: string; kind: 'inter
 interface InlineContext {
   refs: Record<string, string>;
   depth: number;
-  budget: { count: number };
+  budget: { count: number; scan: number };
+}
+
+interface DelimiterMaps {
+  brackets: Map<number, number>;
+  parens: Map<number, number>;
 }
 
 function pushText(out: DjotInline[], value: string): void {
@@ -115,30 +121,30 @@ function pushText(out: DjotInline[], value: string): void {
   else out.push({ type: 'text', value });
 }
 
-function findClosingBracket(text: string, start: number): number {
-  let depth = 0;
-  for (let i = start; i < text.length; i++) {
-    if (text[i] === '\\') { i++; continue; }
-    if (text[i] === '[') depth++;
-    else if (text[i] === ']') {
-      if (depth === 0) return i;
-      depth--;
+/**
+ * Precompute matching `]`/`)` positions in one linear pass (honoring escapes).
+ * This keeps adversarial repeated `[` / `[a](` inputs from going quadratic.
+ */
+function buildDelimiterMaps(text: string): DelimiterMaps | null {
+  if (!text.includes('[') && !text.includes('(')) return null;
+  const brackets = new Map<number, number>();
+  const parens = new Map<number, number>();
+  const bracketStack: number[] = [];
+  const parenStack: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '[') bracketStack.push(i);
+    else if (ch === ']') {
+      const open = bracketStack.pop();
+      if (open !== undefined) brackets.set(open, i);
+    } else if (ch === '(') parenStack.push(i);
+    else if (ch === ')') {
+      const open = parenStack.pop();
+      if (open !== undefined) parens.set(open, i);
     }
   }
-  return -1;
-}
-
-function findClosingParen(text: string, start: number): number {
-  let depth = 0;
-  for (let i = start; i < text.length; i++) {
-    if (text[i] === '\\') { i++; continue; }
-    if (text[i] === '(') depth++;
-    else if (text[i] === ')') {
-      if (depth === 0) return i;
-      depth--;
-    }
-  }
-  return -1;
+  return { brackets, parens };
 }
 
 function makeLink(
@@ -171,6 +177,7 @@ function makeLink(
 
 function parseInline(text: string, ctx: InlineContext): DjotInline[] {
   if (ctx.depth > MAX_INLINE_DEPTH) return [{ type: 'text', value: text }];
+  const maps = buildDelimiterMaps(text);
   const out: DjotInline[] = [];
   let i = 0;
   let buffer = '';
@@ -246,12 +253,13 @@ function parseInline(text: string, ctx: InlineContext): DjotInline[] {
       // Find a closing delimiter with matching length.
       let close = -1;
       for (let j = contentStart; j < text.length; j++) {
+        if (ctx.budget.scan >= MAX_INLINE_SCAN) break;
+        ctx.budget.scan += 1;
         if (text[j] === '\\') { j++; continue; }
         if (text.startsWith(delim, j)) {
           if (double) {
             if (j > contentStart) { close = j; break; }
           } else {
-            if (double) continue;
             // Single delimiter must not be part of a double run.
             if (text[j - 1] === ch || text[j + 1] === ch) continue;
             if (j > contentStart) { close = j; break; }
@@ -271,19 +279,19 @@ function parseInline(text: string, ctx: InlineContext): DjotInline[] {
 
     // Links / references / wikilinks
     if (ch === '[') {
-      const closeBracket = findClosingBracket(text, i + 1);
+      const closeBracket = maps?.brackets.get(i) ?? -1;
       if (closeBracket !== -1) {
         const label = text.slice(i + 1, closeBracket);
         const next = text[closeBracket + 1];
         if (next === '(') {
-          const closeParen = findClosingParen(text, closeBracket + 2);
+          const closeParen = maps?.parens.get(closeBracket + 1) ?? -1;
           if (closeParen !== -1) {
             const target = text.slice(closeBracket + 2, closeParen);
             const node = makeLink(label, target, null, ctx);
             if (node) { emit(node); i = closeParen + 1; continue; }
           }
         } else if (next === '[') {
-          const closeRef = findClosingBracket(text, closeBracket + 2);
+          const closeRef = maps?.brackets.get(closeBracket + 1) ?? -1;
           if (closeRef !== -1) {
             const refLabel = text.slice(closeBracket + 2, closeRef);
             const node = makeLink(label, null, refLabel, ctx);
@@ -375,7 +383,7 @@ function parseBlocks(lines: string[], refs: Record<string, string>, depth: numbe
     const heading = HEADING_RE.exec(line);
     if (heading) {
       const level = heading[1].length;
-      const children = parseInline(heading[2].trim(), { refs, depth: 0, budget: { count: 0 } });
+      const children = parseInline(heading[2].trim(), { refs, depth: 0, budget: { count: 0, scan: 0 } });
       pushBlock({ type: 'heading', level, children });
       i++;
       continue;
@@ -391,7 +399,7 @@ function parseBlocks(lines: string[], refs: Record<string, string>, depth: numbe
       if (depth < MAX_BLOCK_DEPTH) {
         pushBlock({ type: 'blockquote', children: parseBlocks(quoteLines, refs, depth + 1, budget) });
       } else {
-        pushBlock({ type: 'paragraph', children: parseInline(quoteLines.join('\n'), { refs, depth: 0, budget: { count: 0 } }) });
+        pushBlock({ type: 'paragraph', children: parseInline(quoteLines.join('\n'), { refs, depth: 0, budget: { count: 0, scan: 0 } }) });
       }
       continue;
     }
@@ -414,7 +422,7 @@ function parseBlocks(lines: string[], refs: Record<string, string>, depth: numbe
           itemText += '\n' + lines[i].trim();
           i++;
         }
-        items.push(parseInline(itemText, { refs, depth: 0, budget: { count: 0 } }));
+        items.push(parseInline(itemText, { refs, depth: 0, budget: { count: 0, scan: 0 } }));
         if (items.length >= 500) break;
         markerRe = ordered ? OL_RE : UL_RE;
       }
@@ -431,7 +439,7 @@ function parseBlocks(lines: string[], refs: Record<string, string>, depth: numbe
     }
     pushBlock({
       type: 'paragraph',
-      children: parseInline(paraLines.join('\n'), { refs, depth: 0, budget: { count: 0 } }),
+      children: parseInline(paraLines.join('\n'), { refs, depth: 0, budget: { count: 0, scan: 0 } }),
     });
   }
   return blocks;

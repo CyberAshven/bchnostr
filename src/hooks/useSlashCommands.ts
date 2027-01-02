@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore, useCallback } from 'react';
 import { SimplePool, type Event } from 'nostr-tools';
 import { getReadRelays, getLocalEvents } from './useNostrPublish';
-import { getCachedMatching } from '../lib/eventCache';
+import { getCachedMatching, recordEvents } from '../lib/eventCache';
 import {
   SLASH_COMMAND_KIND,
   INSTALLED_COMMANDS_KIND,
@@ -81,7 +81,8 @@ function definitionsFromEvents(events: Event[]): SlashCommandDef[] {
     const key = `${def.pubkey}:${def.d}`;
     const existing = newest.get(key);
     if (!existing || def.createdAt > existing.createdAt ||
-      (def.createdAt === existing.createdAt && (def.eventId || '') > (existing.eventId || ''))) {
+      (def.createdAt === existing.createdAt
+        && (def.eventId || '\uffff') < (existing.eventId || '\uffff'))) {
       newest.set(key, def);
     }
   }
@@ -96,7 +97,7 @@ function installedFromEvents(events: Event[]): InstalledCommandRef[] {
   for (const event of events) {
     if (event.kind !== INSTALLED_COMMANDS_KIND) continue;
     if (!latest || event.created_at > latest.created_at ||
-      (event.created_at === latest.created_at && event.id > latest.id)) {
+      (event.created_at === latest.created_at && event.id < latest.id)) {
       latest = event;
     }
   }
@@ -133,6 +134,11 @@ async function loadSlashCommands(pubkey: string | undefined, force = false): Pro
       }
     } catch {
       // Offline / relay failure: fall back to local cache.
+    }
+    if (fetched.length > 0) {
+      // Persist fetched 31992/10992 into the shared event cache so the next
+      // offline load has slash command definitions and installed lists.
+      recordEvents(fetched);
     }
     const events = [...fetched, ...collectLocalEvents(targetPubkey || undefined)];
     emit({

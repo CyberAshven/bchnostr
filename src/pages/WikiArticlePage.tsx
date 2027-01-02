@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, BookOpen, GitFork, Pencil, Send, Loader2, Check, X, ArrowRightLeft, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, BookOpen, GitFork, Pencil, Send, Loader2, Check, X, ArrowRightLeft } from 'lucide-react';
 import { nip19, type Event } from 'nostr-tools';
 import { useAppContext } from '../hooks/useAppContext';
 import { useNostrQuery, useNostrProfile } from '../hooks/useNostrQuery';
@@ -21,7 +21,7 @@ import {
   parseWikiMergeRequest,
   parseWikiAddress,
   wikiAddress,
-  resolveWikiRedirect,
+  resolveWikiRedirectForPage,
   resolveMergeRequestStatus,
   buildWikiArticleTemplate,
   buildWikiMergeRequestTemplate,
@@ -56,6 +56,9 @@ function safeDecodeD(value: string | undefined): string {
   if (!value) return '';
   try { return decodeURIComponent(value); } catch { return value; }
 }
+
+const MAX_WIKI_MARKER_RENDER = 12;
+const MAX_MERGE_REQUESTS_RENDER = 30;
 
 function shortPubkey(pubkey: string): string {
   return pubkey.slice(0, 10) + '…';
@@ -170,6 +173,7 @@ export default function WikiArticlePage() {
   const routePubkey = useMemo(() => (pubkeyParam ? decodePubkeyParam(pubkeyParam) : null), [pubkeyParam]);
   const invalidPubkey = !!pubkeyParam && !routePubkey;
   const requestedD = useMemo(() => normalizeWikiDTag(safeDecodeD(dTag)), [dTag]);
+  const [nowSec] = useState(() => Math.floor(Date.now() / 1000));
 
   const { events: articleEvents, loading, refetch } = useNostrQuery({
     filters: [{ kinds: [WIKI_ARTICLE_KIND], limit: 500 }],
@@ -218,62 +222,55 @@ export default function WikiArticlePage() {
     return map;
   }, [articleReactions]);
 
-  const resolution = useMemo<{
-    target: WikiCoordinate | null;
-    path: WikiCoordinate[];
-    looped: boolean;
-    hadRedirect: boolean;
-  }>(() => {
+  const resolution = useMemo(() => {
     if (invalidPubkey || !requestedD) {
-      return { target: null, path: [], looped: false, hadRedirect: false };
+      return { target: null as WikiCoordinate | null, path: [] as WikiCoordinate[], looped: false, followed: false };
     }
-    if (routePubkey) {
-      const result = resolveWikiRedirect({ pubkey: routePubkey, d: requestedD }, redirects);
-      return {
-        target: result.target,
-        path: result.path,
-        looped: result.looped,
-        hadRedirect: result.path.length > 1 || result.looped,
-      };
-    }
-    const candidates = redirects.filter((r) => r.d === requestedD);
-    if (candidates.length > 0) {
-      const newest = [...candidates].sort((a, b) =>
-        b.createdAt - a.createdAt || (b.id || '').localeCompare(a.id || ''))[0];
-      const result = resolveWikiRedirect({ pubkey: newest.pubkey, d: requestedD }, redirects);
-      return {
-        target: result.target,
-        path: result.path,
-        looped: result.looped,
-        hadRedirect: result.path.length > 1 || result.looped,
-      };
-    }
-    return { target: null, path: [], looped: false, hadRedirect: false };
-  }, [invalidPubkey, requestedD, routePubkey, redirects]);
+    const existingCoords = new Set(articleRows.map((row) => `${row.event.pubkey.toLowerCase()}:${row.parsed.d}`));
+    return resolveWikiRedirectForPage({
+      requestedD,
+      routePubkey: routePubkey || undefined,
+      redirects,
+      nowSec,
+      hasArticle: (coord) => existingCoords.has(`${coord.pubkey.toLowerCase()}:${coord.d}`),
+    });
+  }, [invalidPubkey, requestedD, routePubkey, redirects, articleRows, nowSec]);
 
   const targetD = resolution.target?.d || requestedD;
   const articlesForD = useMemo(
     () => articleRows
       .filter((row) => row.parsed.d === targetD)
-      .sort((a, b) => b.event.created_at - a.event.created_at),
+      .sort((a, b) => {
+        if (b.event.created_at !== a.event.created_at) return b.event.created_at - a.event.created_at;
+        return a.event.id.localeCompare(b.event.id);
+      }),
     [articleRows, targetD],
   );
 
   const article = useMemo<ArticleRow | null>(() => {
-    if (invalidPubkey || !requestedD || resolution.looped) return null;
+    if (invalidPubkey || !requestedD) return null;
     if (resolution.target) {
       const matches = articleRows.filter((row) =>
         row.parsed.d === resolution.target!.d && row.event.pubkey === resolution.target!.pubkey);
-      if (matches.length === 0) return null;
-      return [...matches].sort((a, b) => b.event.created_at - a.event.created_at)[0];
+      if (matches.length > 0) {
+        return [...matches].sort((a, b) => {
+          if (b.event.created_at !== a.event.created_at) return b.event.created_at - a.event.created_at;
+          return a.event.id.localeCompare(b.event.id);
+        })[0];
+      }
+      if (routePubkey) return null;
     }
-    // Generic /wiki/:dTag with no redirect: pick highest-reacted/newest article.
-    if (routePubkey || articlesForD.length === 0) return null;
-    return [...articlesForD].sort((a, b) => {
+    if (routePubkey) return null;
+    // Generic /wiki/:dTag fallback: pick highest-reacted/newest article for this d.
+    const fallbackRows = articleRows.filter((row) => row.parsed.d === requestedD);
+    if (fallbackRows.length === 0) return null;
+    return [...fallbackRows].sort((a, b) => {
       const scoreDiff = (articleScores.get(b.event.id) || 0) - (articleScores.get(a.event.id) || 0);
-      return scoreDiff !== 0 ? scoreDiff : b.event.created_at - a.event.created_at;
+      if (scoreDiff !== 0) return scoreDiff;
+      if (b.event.created_at !== a.event.created_at) return b.event.created_at - a.event.created_at;
+      return a.event.id.localeCompare(b.event.id);
     })[0];
-  }, [invalidPubkey, requestedD, resolution, articleRows, routePubkey, articlesForD, articleScores]);
+  }, [invalidPubkey, requestedD, resolution, articleRows, routePubkey, articleScores]);
 
   const articleAddress = article ? wikiAddress(article.event.pubkey, article.parsed.d) : '';
   const sourceArticle = useMemo<ArticleRow | null>(() => {
@@ -452,16 +449,6 @@ export default function WikiArticlePage() {
         <div className="flex items-center justify-center py-20">
           <Loader2 className="w-6 h-6 animate-spin text-primary" />
         </div>
-      ) : resolution.looped ? (
-        <div className="m-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-          <div className="text-sm">
-            <p className="font-semibold text-amber-700 dark:text-amber-400">Redirect loop detected</p>
-            <p className="text-muted-foreground text-xs mt-1">
-              This wiki redirect chain points back to itself, so it was not followed.
-            </p>
-          </div>
-        </div>
       ) : !article ? (
         <div className="text-center py-16 px-4">
           <BookOpen className="w-10 h-10 mx-auto text-muted-foreground/30 mb-3" />
@@ -470,7 +457,7 @@ export default function WikiArticlePage() {
         </div>
       ) : (
         <div className="p-4 space-y-4">
-          {resolution.hadRedirect && resolution.target && (
+          {resolution.followed && resolution.target && (
             <div className="rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-xs flex items-center gap-2">
               <ArrowRightLeft className="w-3.5 h-3.5 text-primary shrink-0" />
               <span>
@@ -511,12 +498,18 @@ export default function WikiArticlePage() {
 
             {(article.parsed.forks.length > 0 || article.parsed.defers.length > 0) && (
               <div className="mt-3 flex flex-wrap gap-1.5">
-                {article.parsed.forks.map((ref, i) => (
+                {article.parsed.forks.slice(0, MAX_WIKI_MARKER_RENDER).map((ref, i) => (
                   <ReferenceBadge key={`fork-${i}`} label="Forked from" reference={ref} />
                 ))}
-                {article.parsed.defers.map((ref, i) => (
+                {article.parsed.defers.slice(0, MAX_WIKI_MARKER_RENDER).map((ref, i) => (
                   <ReferenceBadge key={`defer-${i}`} label="Defers to" reference={ref} />
                 ))}
+                {(article.parsed.forks.length > MAX_WIKI_MARKER_RENDER || article.parsed.defers.length > MAX_WIKI_MARKER_RENDER) && (
+                  <span className="text-[10px] text-muted-foreground px-2 py-0.5">
+                    +{Math.max(0, article.parsed.forks.length - MAX_WIKI_MARKER_RENDER)
+                      + Math.max(0, article.parsed.defers.length - MAX_WIKI_MARKER_RENDER)} more markers
+                  </span>
+                )}
               </div>
             )}
 
@@ -640,28 +633,35 @@ export default function WikiArticlePage() {
             {mergeRequests.length === 0 ? (
               <p className="text-xs text-muted-foreground">No merge requests for this article yet.</p>
             ) : (
-              mergeRequests.map((mr, i) => {
-                const sourceRow = articleRows.find((row) => row.event.id === mr.sourceEventId);
-                const sourceLink = sourceRow
-                  ? {
-                    to: `/wiki/u/${sourceRow.event.pubkey}/${encodeURIComponent(sourceRow.parsed.d)}`,
-                    label: `${sourceRow.parsed.title} (${shortPubkey(sourceRow.event.pubkey)})`,
-                  }
-                  : { to: `/note/${mr.sourceEventId}`, label: `${mr.sourceEventId.slice(0, 10)}…` };
-                const mrKey = mr.id || `mr-${i}`;
-                return (
-                  <MergeRequestCard
-                    key={mrKey}
-                    request={mr}
-                    status={statusFor(mr)}
-                    destinationAddress={articleAddress}
-                    canDecide={!!user && user.pubkey === article.event.pubkey}
-                    deciding={!!mr.id && decidingId === mr.id}
-                    onDecide={(request, accept) => { void handleDecide(request, accept); }}
-                    sourceLink={sourceLink}
-                  />
-                );
-              })
+              <>
+                {mergeRequests.slice(0, MAX_MERGE_REQUESTS_RENDER).map((mr, i) => {
+                  const sourceRow = articleRows.find((row) => row.event.id === mr.sourceEventId);
+                  const sourceLink = sourceRow
+                    ? {
+                      to: `/wiki/u/${sourceRow.event.pubkey}/${encodeURIComponent(sourceRow.parsed.d)}`,
+                      label: `${sourceRow.parsed.title} (${shortPubkey(sourceRow.event.pubkey)})`,
+                    }
+                    : { to: `/note/${mr.sourceEventId}`, label: `${mr.sourceEventId.slice(0, 10)}…` };
+                  const mrKey = mr.id || `mr-${i}`;
+                  return (
+                    <MergeRequestCard
+                      key={mrKey}
+                      request={mr}
+                      status={statusFor(mr)}
+                      destinationAddress={articleAddress}
+                      canDecide={!!user && user.pubkey === article.event.pubkey}
+                      deciding={!!mr.id && decidingId === mr.id}
+                      onDecide={(request, accept) => { void handleDecide(request, accept); }}
+                      sourceLink={sourceLink}
+                    />
+                  );
+                })}
+                {mergeRequests.length > MAX_MERGE_REQUESTS_RENDER && (
+                  <p className="text-xs text-muted-foreground">
+                    Showing {MAX_MERGE_REQUESTS_RENDER} of {mergeRequests.length} merge requests.
+                  </p>
+                )}
+              </>
             )}
           </section>
         </div>
