@@ -53,7 +53,7 @@ const FAQ_SECTIONS: { title: string; icon: React.ReactNode; items: FAQItem[] }[]
       },
       {
         question: 'What is WizardConnect?',
-        answer: 'WizardConnect lets you pair an external BCH wallet (like Electron Cash) with BCHNostr via QR code scanning. Once paired, you can sign transactions directly from your external wallet. Find it in Settings > Wallet.',
+        answer: 'WizardConnect pairs an external BCH wallet or signer with BCHNostr through an encrypted QR pairing. The wallet can sign with a dedicated wallet key (not derived from the BCH seed) or a NIP-06 key derived from the wallet seed. NIP-06 is a convenience login tied to the seed: keep it separate from your main identity if you want your posts unlinked from your on-chain wallet activity. xpub paths in a Nostr login session are rejected.',
       },
     ],
   },

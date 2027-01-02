@@ -1,17 +1,23 @@
-// WizardConnect NIP-06 sign-in.
+// WizardConnect Nostr sign-in.
 //
-// A BCH wallet that advertises the `nostr_nip06` extension derives a Nostr
-// identity from its own seed at m/44'/1237'/0'/0/0 and signs requests inside
-// the wallet. The browser only receives the public identity and signatures.
+// A BCH wallet advertises either:
+//   nostr_wallet_key: { pubkey: "<64 hex>" }
+//     A dedicated wallet-held key that is not derived from the BCH seed. This
+//     is the privacy-preferred mode because signing stays in the wallet without
+//     linking the Nostr identity to the wallet's on-chain seed.
+//   nostr_nip06: { pubkey: "<64 hex>", path: "m/44'/1237'/<account>'/0/0" }
+//     A NIP-06 identity derived from the wallet seed. Account 0 is the default;
+//     non-zero accounts let a wallet offer separate personas, but all remain
+//     tied to the seed.
+//
+// Requests are signed and encrypted inside the wallet. The browser only
+// receives the public identity and signatures.
 //
 // The standard hdwalletv1 handshake may include named xpubs in the wallet's
-// session paths. They may therefore reach page memory inside the library, but
-// this module never stores them, logs them or sends them on. A wallet that only
-// wants to offer Nostr login should send `paths: []`. The library session cache
-// is disabled because it would persist xpub paths in localStorage.
-//
-// Extension handshake (hdwalletv1 session extensions):
-//   nostr_nip06: { pubkey: "<64 hex>", path: "m/44'/1237'/0'/0/0" }
+// session paths. Such xpub-bearing sessions are rejected before signing so
+// xpubs never share a Nostr login session. Wallets must send `paths: []`. The
+// library session cache is disabled because it would persist xpub paths in
+// localStorage.
 //
 // Request / response actions (ProtocolMessage with sequence + time):
 //   nostr_sign_event_request  { event: UnsignedEvent }
@@ -39,7 +45,11 @@ import { DappConnectionManager } from '@wizardconnect/dapp';
 import { verifyEvent, type Event, type UnsignedEvent } from 'nostr-tools';
 
 export const NOSTR_NIP06_EXTENSION = 'nostr_nip06';
+export const NOSTR_WALLET_KEY_EXTENSION = 'nostr_wallet_key';
 export const NIP06_IDENTITY_PATH = "m/44'/1237'/0'/0/0";
+export const NIP06_MAX_ACCOUNT = 0x7fffffff;
+export const WIZARD_XPUB_PATHS_ERROR = 'This wallet sent xpub paths with the Nostr login. For privacy, the wallet must send an empty paths list for Nostr sign-in, or use a separate wallet/key.';
+export const WIZARD_NO_NOSTR_EXTENSION_ERROR = 'This wallet does not advertise a supported Nostr signer extension (nostr_wallet_key or nostr_nip06). Update the wallet or use another sign-in method.';
 
 const STORAGE_KEY = 'bchnostr:wizardconnect-nip06';
 const LEGACY_SESSION_KEY = 'wizardconnect-session';
@@ -57,6 +67,8 @@ export type WizardConnectStatus =
   | 'disconnected'
   | 'error';
 
+export type WalletNostrIdentitySource = 'nip06' | 'dedicated';
+
 export interface WizardConnectNip06State {
   status: WizardConnectStatus;
   uri: string | null;
@@ -64,6 +76,9 @@ export interface WizardConnectNip06State {
   walletName: string | null;
   walletIcon: string | null;
   pubkey: string | null;
+  identitySource: WalletNostrIdentitySource | null;
+  identityPath: string | null;
+  accountIndex: number | null;
   error: string | null;
 }
 
@@ -75,12 +90,25 @@ export interface StoredWizardConnectSession {
   walletName?: string;
   walletIcon?: string;
   pubkey: string;
+  identitySource?: WalletNostrIdentitySource;
+  identityPath?: string | null;
   createdAt: number;
 }
 
 export interface NostrNip06Extension {
   pubkey: string;
   path: string;
+}
+
+export interface NostrWalletKeyExtension {
+  pubkey: string;
+}
+
+export interface WalletNostrIdentity {
+  pubkey: string;
+  source: WalletNostrIdentitySource;
+  path: string | null;
+  accountIndex: number | null;
 }
 
 export type WizardConnectRequestErrorCode =
@@ -104,23 +132,105 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Read and validate the wallet's NIP-06 extension advertisement. */
-export function parseNostrNip06Extension(
+function readExtensionValue(
   msg: Pick<WalletReadyMessage, 'session' | 'extensions'>,
-): NostrNip06Extension | null {
+  name: string,
+): unknown {
   const session = msg.session?.['hdwalletv1'];
   const sessionExtensions = isRecord(session)
     ? (session as Partial<Hdwalletv1Session>).extensions
     : undefined;
-  const extension =
-    (isRecord(sessionExtensions) ? sessionExtensions[NOSTR_NIP06_EXTENSION] : undefined) ??
-    (isRecord(msg.extensions) ? msg.extensions[NOSTR_NIP06_EXTENSION] : undefined);
-  if (!isRecord(extension) || typeof extension.pubkey !== 'string') return null;
-  const pubkey = extension.pubkey.toLowerCase();
+  return (isRecord(sessionExtensions) ? sessionExtensions[name] : undefined)
+    ?? (isRecord(msg.extensions) ? msg.extensions[name] : undefined);
+}
+
+function validPubkey(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const pubkey = value.toLowerCase();
   if (!HEX64.test(pubkey) || /^0+$/.test(pubkey)) return null;
-  const path = typeof extension.path === 'string' ? extension.path : NIP06_IDENTITY_PATH;
-  if (path !== NIP06_IDENTITY_PATH) return null;
-  return { pubkey, path };
+  return pubkey;
+}
+
+/**
+ * Parse standard NIP-06 account paths: m/44'/1237'/<account>'/0/0.
+ * The account is a non-negative BIP-32 hardened index.
+ */
+export function parseNip06Path(path: unknown): { path: string; accountIndex: number } | null {
+  if (typeof path !== 'string') return null;
+  const match = /^m\/44'\/1237'\/(0|[1-9][0-9]*)'\/0\/0$/.exec(path);
+  if (!match) return null;
+  const accountIndex = Number(match[1]);
+  if (!Number.isSafeInteger(accountIndex) || accountIndex < 0 || accountIndex > NIP06_MAX_ACCOUNT) {
+    return null;
+  }
+  return { path, accountIndex };
+}
+
+/**
+ * True when the wallet advertises any hdwalletv1 xpub paths. The Nostr login
+ * rejects such sessions before accepting or storing the login identity.
+ */
+export function walletReadyHasXpubPaths(
+  msg: Pick<WalletReadyMessage, 'session'>,
+): boolean {
+  const session = msg.session?.['hdwalletv1'];
+  if (!isRecord(session)) return false;
+  const paths = session.paths;
+  if (paths === undefined || paths === null) return false;
+  if (!Array.isArray(paths)) return true;
+  return paths.length > 0;
+}
+
+/** Read and validate the wallet's NIP-06 extension advertisement. */
+export function parseNostrNip06Extension(
+  msg: Pick<WalletReadyMessage, 'session' | 'extensions'>,
+): NostrNip06Extension | null {
+  const extension = readExtensionValue(msg, NOSTR_NIP06_EXTENSION);
+  if (!isRecord(extension)) return null;
+  const pubkey = validPubkey(extension.pubkey);
+  if (!pubkey) return null;
+  const rawPath = extension.path === undefined ? NIP06_IDENTITY_PATH : extension.path;
+  const parsed = parseNip06Path(rawPath);
+  if (!parsed) return null;
+  return { pubkey, path: parsed.path };
+}
+
+/** Read and validate a dedicated wallet-held key advertisement. */
+export function parseNostrWalletKeyExtension(
+  msg: Pick<WalletReadyMessage, 'session' | 'extensions'>,
+): NostrWalletKeyExtension | null {
+  const extension = readExtensionValue(msg, NOSTR_WALLET_KEY_EXTENSION);
+  if (!isRecord(extension)) return null;
+  const pubkey = validPubkey(extension.pubkey);
+  if (!pubkey) return null;
+  // A dedicated key has no seed derivation path. Reject a path-bearing
+  // advertisement so a seed-derived key cannot masquerade as dedicated.
+  if (typeof extension.path === 'string' && extension.path.length > 0) return null;
+  return { pubkey };
+}
+
+/**
+ * Resolve the wallet's Nostr identity. A dedicated wallet key wins when both
+ * extensions are advertised because it is not tied to the BCH seed.
+ */
+export function resolveWalletNostrIdentity(
+  msg: Pick<WalletReadyMessage, 'session' | 'extensions'>,
+): WalletNostrIdentity | null {
+  const dedicated = parseNostrWalletKeyExtension(msg);
+  if (dedicated) {
+    return { pubkey: dedicated.pubkey, source: 'dedicated', path: null, accountIndex: null };
+  }
+  const nip06 = parseNostrNip06Extension(msg);
+  if (nip06) {
+    const parsed = parseNip06Path(nip06.path);
+    return {
+      pubkey: nip06.pubkey,
+      source: 'nip06',
+      path: nip06.path,
+      accountIndex: parsed?.accountIndex ?? null,
+    };
+  }
+  return null;
 }
 
 /** Verify the wallet signed exactly the event the dapp asked for. */
@@ -258,6 +368,9 @@ const INITIAL_STATE: WizardConnectNip06State = {
   walletName: null,
   walletIcon: null,
   pubkey: null,
+  identitySource: null,
+  identityPath: null,
+  accountIndex: null,
   error: null,
 };
 
@@ -272,6 +385,9 @@ export class WizardConnectNip06Session {
   private listeners = new Set<Listener>();
   private state: WizardConnectNip06State = { ...INITIAL_STATE };
   private identityPubkey: string | null = null;
+  private identitySource: WalletNostrIdentitySource | null = null;
+  private identityPath: string | null = null;
+  private identityAccountIndex: number | null = null;
   private expectedPubkey: string | null = null;
   private currentPairingKey: string | null = null;
   private walletReadySeen = false;
@@ -323,6 +439,23 @@ export class WizardConnectNip06Session {
       ) {
         return null;
       }
+      let identitySource: WalletNostrIdentitySource;
+      let identityPath: string | null;
+      if (parsed.identitySource === 'dedicated') {
+        identitySource = 'dedicated';
+        identityPath = null;
+      } else if (parsed.identitySource === 'nip06' || parsed.identitySource === undefined) {
+        identitySource = 'nip06';
+        if (parsed.identityPath === undefined || parsed.identityPath === null) {
+          identityPath = NIP06_IDENTITY_PATH;
+        } else {
+          const parsedPath = parseNip06Path(parsed.identityPath);
+          if (!parsedPath) return null;
+          identityPath = parsedPath.path;
+        }
+      } else {
+        return null;
+      }
       return {
         privateKey: parsed.privateKey,
         secret: parsed.secret,
@@ -330,6 +463,8 @@ export class WizardConnectNip06Session {
         walletName: typeof parsed.walletName === 'string' ? parsed.walletName : undefined,
         walletIcon: typeof parsed.walletIcon === 'string' ? parsed.walletIcon : undefined,
         pubkey: parsed.pubkey.toLowerCase(),
+        identitySource,
+        identityPath,
         createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : this.deps.now(),
       };
     } catch {
@@ -415,6 +550,9 @@ export class WizardConnectNip06Session {
     clearLegacyWizardConnectSession();
     this.expectedPubkey = null;
     this.identityPubkey = null;
+    this.identitySource = null;
+    this.identityPath = null;
+    this.identityAccountIndex = null;
     this.currentPairingKey = null;
     this.isRestoredSession = false;
     try {
@@ -426,6 +564,9 @@ export class WizardConnectNip06Session {
         walletName: null,
         walletIcon: null,
         pubkey: null,
+        identitySource: null,
+        identityPath: null,
+        accountIndex: null,
         error: null,
       });
     } catch (e) {
@@ -482,7 +623,17 @@ export class WizardConnectNip06Session {
     if (gen !== this.generation) return null;
     this.expectedPubkey = stored.pubkey;
     this.identityPubkey = stored.pubkey;
+    this.identitySource = stored.identitySource ?? 'nip06';
+    this.identityPath = stored.identityPath === undefined ? NIP06_IDENTITY_PATH : stored.identityPath;
+    this.identityAccountIndex = this.identityPath
+      ? parseNip06Path(this.identityPath)?.accountIndex ?? null
+      : null;
     this.currentPairingKey = null;
+    const identityState = {
+      identitySource: this.identitySource,
+      identityPath: this.identityPath,
+      accountIndex: this.identityAccountIndex,
+    };
     try {
       this.startRelay({
         privateKey: stored.privateKey,
@@ -496,6 +647,7 @@ export class WizardConnectNip06Session {
         walletName: stored.walletName ?? null,
         walletIcon: stored.walletIcon ?? null,
         pubkey: stored.pubkey,
+        ...identityState,
         error: null,
       });
       return { pubkey: stored.pubkey, walletName: stored.walletName };
@@ -508,6 +660,7 @@ export class WizardConnectNip06Session {
         walletName: stored.walletName ?? null,
         walletIcon: stored.walletIcon ?? null,
         pubkey: stored.pubkey,
+        ...identityState,
         error: e instanceof Error ? e.message : 'Could not restore WizardConnect.',
       });
       return { pubkey: stored.pubkey, walletName: stored.walletName };
@@ -516,16 +669,23 @@ export class WizardConnectNip06Session {
 
   private handleWalletReady(msg: WalletReadyMessage, relay: DappRelayResult): void {
     if (this.manager === null || this.relay !== relay) return;
-    const extension = parseNostrNip06Extension(msg);
-    if (!extension) {
-      this.fail('This wallet does not advertise the nostr_nip06 extension. Update the wallet or use another sign-in method.');
+    const identity = resolveWalletNostrIdentity(msg);
+    if (!identity) {
+      this.fail(WIZARD_NO_NOSTR_EXTENSION_ERROR);
       return;
     }
-    if (this.expectedPubkey && extension.pubkey !== this.expectedPubkey) {
-      this.fail('The wallet returned a different NIP-06 identity than the saved login.');
+    if (walletReadyHasXpubPaths(msg)) {
+      this.fail(WIZARD_XPUB_PATHS_ERROR);
       return;
     }
-    this.identityPubkey = extension.pubkey;
+    if (this.expectedPubkey && identity.pubkey !== this.expectedPubkey) {
+      this.fail('The wallet returned a different Nostr identity than the saved login.');
+      return;
+    }
+    this.identityPubkey = identity.pubkey;
+    this.identitySource = identity.source;
+    this.identityPath = identity.path;
+    this.identityAccountIndex = identity.accountIndex;
     const walletPublicKey = typeof msg.public_key === 'string'
       ? msg.public_key.toLowerCase()
       : '';
@@ -541,7 +701,9 @@ export class WizardConnectNip06Session {
         walletPublicKey,
         walletName: msg.wallet_name || this.manager?.walletName || undefined,
         walletIcon: msg.wallet_icon || this.manager?.walletIcon || undefined,
-        pubkey: extension.pubkey,
+        pubkey: identity.pubkey,
+        identitySource: identity.source,
+        identityPath: identity.path,
         createdAt: this.deps.now(),
       });
     }
@@ -551,7 +713,10 @@ export class WizardConnectNip06Session {
       qrUri: null,
       walletName: msg.wallet_name || this.manager?.walletName || 'BCH Wallet',
       walletIcon: msg.wallet_icon || this.manager?.walletIcon || null,
-      pubkey: extension.pubkey,
+      pubkey: identity.pubkey,
+      identitySource: identity.source,
+      identityPath: identity.path,
+      accountIndex: identity.accountIndex,
       error: null,
     });
   }
@@ -560,6 +725,9 @@ export class WizardConnectNip06Session {
     const walletName = this.state.walletName;
     const walletIcon = this.state.walletIcon;
     const pubkey = this.identityPubkey;
+    const identitySource = this.identitySource;
+    const identityPath = this.identityPath;
+    const accountIndex = this.identityAccountIndex;
     this.rejectAll(new WizardConnectRequestError(message, 'wallet_error'));
     this.teardown();
     this.setState({
@@ -568,6 +736,9 @@ export class WizardConnectNip06Session {
       walletName,
       walletIcon,
       pubkey,
+      identitySource,
+      identityPath,
+      accountIndex,
       error: message,
     });
   }
@@ -576,6 +747,9 @@ export class WizardConnectNip06Session {
     const identity = this.identityPubkey;
     const walletName = this.state.walletName;
     const walletIcon = this.state.walletIcon;
+    const identitySource = this.identitySource;
+    const identityPath = this.identityPath;
+    const accountIndex = this.identityAccountIndex;
     this.rejectAll(new WizardConnectRequestError(message, 'session_closed'));
     this.teardown();
     if (identity) {
@@ -585,6 +759,9 @@ export class WizardConnectNip06Session {
         walletName,
         walletIcon,
         pubkey: identity,
+        identitySource,
+        identityPath,
+        accountIndex,
         error: message,
       });
     } else {
@@ -650,6 +827,9 @@ export class WizardConnectNip06Session {
     this.client = null;
     this.walletReadySeen = false;
     this.identityPubkey = null;
+    this.identitySource = null;
+    this.identityPath = null;
+    this.identityAccountIndex = null;
     this.expectedPubkey = null;
     this.currentPairingKey = null;
     this.isRestoredSession = false;
@@ -685,6 +865,9 @@ export class WizardConnectNip06Session {
     this.generation++;
     this.teardown();
     this.identityPubkey = null;
+    this.identitySource = null;
+    this.identityPath = null;
+    this.identityAccountIndex = null;
     this.expectedPubkey = null;
     this.isRestoredSession = false;
     this.restorePromise = null;
@@ -773,7 +956,7 @@ export class WizardConnectNip06Session {
     const pubkey = this.identityPubkey;
     if (!pubkey) {
       throw new WizardConnectRequestError(
-        'No NIP-06 identity is connected. Sign in with a BCH wallet first.',
+        'No wallet Nostr identity is connected. Sign in with a BCH wallet first.',
         'not_connected',
       );
     }
@@ -784,10 +967,13 @@ export class WizardConnectNip06Session {
       tags: event.tags ?? [],
       content: event.content,
     };
+    const userPrompt = this.identitySource === 'dedicated'
+      ? 'Sign Nostr event with your wallet identity'
+      : 'Sign Nostr event with your NIP-06 identity';
     return this.request<Event>(
       'nostr_sign_event_request',
       'nostr_sign_event_response',
-      { event: unsigned, userPrompt: 'Sign Nostr event with your NIP-06 identity' },
+      { event: unsigned, userPrompt },
       (msg) => validateSignedEvent(unsigned, msg),
     );
   }
@@ -858,7 +1044,7 @@ export function createWizardConnectNip06Signer(session: WizardConnectNip06Sessio
   return {
     getPublicKey: async (): Promise<string> => {
       const pubkey = session.getIdentityPubkey();
-      if (!pubkey) throw new Error('No NIP-06 identity is connected.');
+      if (!pubkey) throw new Error('No wallet Nostr identity is connected.');
       return pubkey;
     },
     signEvent: async (event: UnsignedEvent): Promise<Event> => {

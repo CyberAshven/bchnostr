@@ -2,7 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { DappConnectionManager } from '@wizardconnect/dapp';
 import type { DappRelayResult, RelayClient } from '@wizardconnect/core';
 import {
+  NIP06_IDENTITY_PATH,
   WizardConnectNip06Session,
+  WIZARD_XPUB_PATHS_ERROR,
   type StoredWizardConnectSession,
   type WizardConnectSessionDeps,
 } from './nip06';
@@ -68,7 +70,10 @@ function memoryStorage() {
   };
 }
 
-function walletReadyMessage(pubkey: string) {
+function walletReadyMessage(
+  pubkey: string,
+  options: { paths?: unknown; extensions?: Record<string, unknown> } = {},
+) {
   return {
     action: 'wallet_ready',
     time: Math.floor(Date.now() / 1000),
@@ -78,8 +83,8 @@ function walletReadyMessage(pubkey: string) {
     supported_protocols: ['hdwalletv1'],
     session: {
       hdwalletv1: {
-        paths: [],
-        extensions: { nostr_nip06: { pubkey } },
+        paths: options.paths ?? [],
+        extensions: options.extensions ?? { nostr_nip06: { pubkey } },
       },
     },
     public_key: WALLET_PUBKEY,
@@ -163,6 +168,10 @@ describe('WizardConnect NIP-06 session restore', () => {
     expect(h.relays[0].cleanup).not.toHaveBeenCalled();
     expect(h.initiateRelay).toHaveBeenCalledTimes(1);
     expect(h.session.getState().status).toBe('connecting');
+    // Stored sessions from before the privacy change restore as NIP-06 account 0.
+    expect(h.session.getState().identitySource).toBe('nip06');
+    expect(h.session.getState().identityPath).toBe(NIP06_IDENTITY_PATH);
+    expect(h.session.getState().accountIndex).toBe(0);
   });
 
   it('reuses a running session for the same stored pairing', async () => {
@@ -205,6 +214,107 @@ describe('WizardConnect NIP-06 old session isolation', () => {
     expect(h.session.getState().status).toBe('pairing');
     expect(h.session.getIdentityPubkey()).toBeNull();
     expect(h.storage.getItem(STORAGE_KEY)).toBeNull();
+  });
+});
+
+describe('WizardConnect identity capability separation', () => {
+  it('rejects a nostr_nip06 wallet_ready that also carries xpub paths', async () => {
+    const h = setupHarness();
+    await h.session.pair();
+    h.managers[0].emit('walletready', walletReadyMessage(PUBKEY_A, {
+      paths: [{ name: 'receive', xpub: 'xpub-test-placeholder' }],
+    }));
+
+    expect(h.session.getState().status).toBe('error');
+    expect(h.session.getState().error).toBe(WIZARD_XPUB_PATHS_ERROR);
+    expect(h.session.getIdentityPubkey()).toBeNull();
+    expect(h.session.getState().identitySource).toBeNull();
+    expect(h.storage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it('accepts a dedicated wallet key and stores its source without a path', async () => {
+    const h = setupHarness();
+    await h.session.pair();
+    h.managers[0].emit('walletready', walletReadyMessage(PUBKEY_A, {
+      extensions: { nostr_wallet_key: { pubkey: PUBKEY_A } },
+    }));
+
+    expect(h.session.getState()).toMatchObject({
+      status: 'connected',
+      pubkey: PUBKEY_A,
+      identitySource: 'dedicated',
+      identityPath: null,
+      accountIndex: null,
+    });
+    const stored = JSON.parse(h.storage.getItem(STORAGE_KEY)!) as StoredWizardConnectSession;
+    expect(stored).toMatchObject({
+      pubkey: PUBKEY_A,
+      identitySource: 'dedicated',
+      identityPath: null,
+    });
+  });
+
+  it('accepts and stores a non-zero NIP-06 account index', async () => {
+    const h = setupHarness();
+    const path = "m/44'/1237'/2'/0/0";
+    await h.session.pair();
+    h.managers[0].emit('walletready', walletReadyMessage(PUBKEY_A, {
+      extensions: { nostr_nip06: { pubkey: PUBKEY_A, path } },
+    }));
+
+    expect(h.session.getState()).toMatchObject({
+      status: 'connected',
+      pubkey: PUBKEY_A,
+      identitySource: 'nip06',
+      identityPath: path,
+      accountIndex: 2,
+    });
+    const stored = JSON.parse(h.storage.getItem(STORAGE_KEY)!) as StoredWizardConnectSession;
+    expect(stored).toMatchObject({
+      pubkey: PUBKEY_A,
+      identitySource: 'nip06',
+      identityPath: path,
+    });
+  });
+
+  it('restores a stored dedicated wallet key session', async () => {
+    const h = setupHarness();
+    const path = "m/44'/1237'/1'/0/0";
+    const stored: StoredWizardConnectSession = {
+      privateKey: 'stored-pairing-key',
+      secret: 'stored-secret',
+      walletPublicKey: WALLET_PUBKEY,
+      walletName: 'Dedicated Wallet',
+      pubkey: PUBKEY_A,
+      identitySource: 'dedicated',
+      identityPath: null,
+      createdAt: 1,
+    };
+    h.storage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    await h.session.restore();
+    expect(h.session.getState()).toMatchObject({
+      status: 'connecting',
+      pubkey: PUBKEY_A,
+      identitySource: 'dedicated',
+      identityPath: null,
+      accountIndex: null,
+    });
+
+    // A stored NIP-06 account keeps its path across restore.
+    const nip06: StoredWizardConnectSession = {
+      ...stored,
+      identitySource: 'nip06',
+      identityPath: path,
+    };
+    h.storage.setItem(STORAGE_KEY, JSON.stringify(nip06));
+    await h.session.disconnect();
+    h.storage.setItem(STORAGE_KEY, JSON.stringify(nip06));
+    await h.session.restore();
+    expect(h.session.getState()).toMatchObject({
+      identitySource: 'nip06',
+      identityPath: path,
+      accountIndex: 1,
+    });
   });
 });
 

@@ -9,13 +9,22 @@ import {
 import {
   NIP06_IDENTITY_PATH,
   NOSTR_NIP06_EXTENSION,
+  NOSTR_WALLET_KEY_EXTENSION,
+  parseNip06Path,
   parseNostrNip06Extension,
+  parseNostrWalletKeyExtension,
+  resolveWalletNostrIdentity,
   validateSignedEvent,
+  walletReadyHasXpubPaths,
 } from './nip06';
 
 const PUBKEY = '43185edecb675892824b1a37a57f3e407fbde2eda7201a3829b8cf4ba7c5b4f0';
 
-function walletReady(extension: unknown, where: 'session' | 'top' = 'session') {
+function walletReady(
+  extension: unknown,
+  where: 'session' | 'top' = 'session',
+  extensions?: Record<string, unknown>,
+) {
   const base = {
     action: 'wallet_ready',
     time: Math.floor(Date.now() / 1000),
@@ -26,18 +35,37 @@ function walletReady(extension: unknown, where: 'session' | 'top' = 'session') {
     session: {
       hdwalletv1: {
         paths: [],
-        ...(where === 'session'
-          ? { extensions: { [NOSTR_NIP06_EXTENSION]: extension } }
+        extensions: extensions ?? (where === 'session'
+          ? { [NOSTR_NIP06_EXTENSION]: extension }
           : {}),
       },
     },
     public_key: '11'.repeat(32),
     secret: '22'.repeat(8),
-    ...(where === 'top'
+    ...(where === 'top' && !extensions
       ? { extensions: { [NOSTR_NIP06_EXTENSION]: extension } }
       : {}),
   };
   return base;
+}
+
+function walletReadyWithPaths(paths: unknown) {
+  return {
+    action: 'wallet_ready',
+    time: Math.floor(Date.now() / 1000),
+    wallet_name: 'Test Wallet',
+    wallet_icon: '',
+    dapp_discovered: false,
+    supported_protocols: ['hdwalletv1'],
+    session: {
+      hdwalletv1: {
+        paths,
+        extensions: { [NOSTR_NIP06_EXTENSION]: { pubkey: PUBKEY } },
+      },
+    },
+    public_key: '11'.repeat(32),
+    secret: '22'.repeat(8),
+  };
 }
 
 describe('WizardConnect nostr_nip06 extension parsing', () => {
@@ -67,6 +95,105 @@ describe('WizardConnect nostr_nip06 extension parsing', () => {
       pubkey: PUBKEY,
       path: "m/44'/145'/0'/0/0",
     }))).toBeNull();
+  });
+
+  it('accepts standard NIP-06 account paths for separate personas', () => {
+    expect(parseNip06Path("m/44'/1237'/0'/0/0")).toEqual({
+      path: "m/44'/1237'/0'/0/0",
+      accountIndex: 0,
+    });
+    expect(parseNip06Path("m/44'/1237'/1'/0/0")).toEqual({
+      path: "m/44'/1237'/1'/0/0",
+      accountIndex: 1,
+    });
+    expect(parseNip06Path("m/44'/1237'/2147483647'/0/0")).toEqual({
+      path: "m/44'/1237'/2147483647'/0/0",
+      accountIndex: 2147483647,
+    });
+    expect(parseNostrNip06Extension(walletReady({
+      pubkey: PUBKEY,
+      path: "m/44'/1237'/1'/0/0",
+    }))).toEqual({ pubkey: PUBKEY, path: "m/44'/1237'/1'/0/0" });
+
+    for (const bad of [
+      "m/44'/1237'/-1'/0/0",
+      "m/44'/1237'/01'/0/0",
+      "m/44'/1237'/2147483648'/0/0",
+      "m/44'/1237'/1'/0/1",
+      "m/44'/1237'/1/0/0",
+      "m/44'/1237'/1h/0/0",
+      "44'/1237'/1'/0/0",
+      "m/44'/1237'/1'/0/0/0",
+    ]) {
+      expect(parseNip06Path(bad)).toBeNull();
+    }
+    expect(parseNostrNip06Extension(walletReady({
+      pubkey: PUBKEY,
+      path: "m/44'/1237'/2147483648'/0/0",
+    }))).toBeNull();
+  });
+
+  it('parses a dedicated wallet key extension and prefers it over NIP-06', () => {
+    const dedicated = walletReady(
+      { pubkey: PUBKEY },
+      'session',
+      { [NOSTR_WALLET_KEY_EXTENSION]: { pubkey: PUBKEY } },
+    );
+    expect(parseNostrWalletKeyExtension(dedicated)).toEqual({ pubkey: PUBKEY });
+    expect(resolveWalletNostrIdentity(dedicated)).toEqual({
+      pubkey: PUBKEY,
+      source: 'dedicated',
+      path: null,
+      accountIndex: null,
+    });
+
+    const both = walletReady(
+      { pubkey: PUBKEY },
+      'session',
+      {
+        [NOSTR_NIP06_EXTENSION]: { pubkey: PUBKEY, path: "m/44'/1237'/3'/0/0" },
+        [NOSTR_WALLET_KEY_EXTENSION]: { pubkey: PUBKEY },
+      },
+    );
+    expect(resolveWalletNostrIdentity(both)).toEqual({
+      pubkey: PUBKEY,
+      source: 'dedicated',
+      path: null,
+      accountIndex: null,
+    });
+
+    const nip06 = resolveWalletNostrIdentity(walletReady({
+      pubkey: PUBKEY,
+      path: "m/44'/1237'/3'/0/0",
+    }));
+    expect(nip06).toEqual({
+      pubkey: PUBKEY,
+      source: 'nip06',
+      path: "m/44'/1237'/3'/0/0",
+      accountIndex: 3,
+    });
+
+    // A dedicated key must not carry a seed derivation path.
+    expect(parseNostrWalletKeyExtension(walletReady(
+      { pubkey: PUBKEY },
+      'session',
+      { [NOSTR_WALLET_KEY_EXTENSION]: { pubkey: PUBKEY, path: NIP06_IDENTITY_PATH } },
+    ))).toBeNull();
+    expect(parseNostrWalletKeyExtension(walletReady(
+      { pubkey: PUBKEY },
+      'session',
+      { [NOSTR_WALLET_KEY_EXTENSION]: { pubkey: '0'.repeat(64) } },
+    ))).toBeNull();
+  });
+
+  it('detects xpub paths in a wallet_ready session', () => {
+    expect(walletReadyHasXpubPaths(walletReady({ pubkey: PUBKEY }))).toBe(false);
+    expect(walletReadyHasXpubPaths(walletReadyWithPaths([]))).toBe(false);
+    expect(walletReadyHasXpubPaths(walletReadyWithPaths(undefined))).toBe(false);
+    expect(walletReadyHasXpubPaths(walletReadyWithPaths([
+      { name: 'receive', xpub: 'xpub-test' },
+    ]))).toBe(true);
+    expect(walletReadyHasXpubPaths(walletReadyWithPaths('not-an-array'))).toBe(true);
   });
 });
 

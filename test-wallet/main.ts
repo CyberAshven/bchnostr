@@ -1,6 +1,14 @@
-// Local WizardConnect wallet for exercising the nostr_nip06 extension.
-// Key derivation follows NIP-06 from a fixed test mnemonic. No key leaves
-// this page; the relay only carries encrypted WizardConnect messages.
+// Local WizardConnect wallet for exercising the nostr_nip06 and
+// nostr_wallet_key extensions.
+//
+// URL query options for tests:
+//   ?mode=nip06 (default) | ?mode=dedicated
+//   ?account=<n>         NIP-06 account index (default 0)
+//   ?xpub=1              also send an xpub path (must be rejected by the dapp)
+//
+// NIP-06 mode derives from a fixed test mnemonic. Dedicated mode generates a
+// key that is not derived from the seed. No key leaves this page; the relay
+// only carries encrypted WizardConnect messages.
 
 import {
   chunkExtensionAdvertisement,
@@ -11,31 +19,67 @@ import {
 } from '@wizardconnect/core';
 import { HDKey } from '@scure/bip32';
 import { mnemonicToSeedSync } from '@scure/bip39';
-import { finalizeEvent, getPublicKey, nip19, nip04 } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip04 } from 'nostr-tools';
 import { decrypt as nip44Decrypt, encrypt as nip44Encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
-const NIP06_PATH = "m/44'/1237'/0'/0/0";
+const MAX_NIP06_ACCOUNT = 0x7fffffff;
+const TEST_XPUB = 'xpub661MyMwAqRbcFkPHucMnrGNzDwb6teAX1RbKQmqtEF8kK3Z7LZ59qafCjB9eCRLiTVG3uxBxgKvRgbubRhqSKXnGGb1aoaqLrpMBDrVxga8';
 
-interface Nip06Identity {
+const params = new URLSearchParams(window.location.search);
+const identityMode = params.get('mode') === 'dedicated' ? 'dedicated' : 'nip06';
+const rawAccount = Number(params.get('account') ?? '0');
+const accountIndex = Number.isInteger(rawAccount) && rawAccount >= 0 && rawAccount <= MAX_NIP06_ACCOUNT
+  ? rawAccount
+  : 0;
+const nip06Path = `m/44'/1237'/${accountIndex}'/0/0`;
+const advertiseXpub = params.get('xpub') === '1';
+
+interface WalletIdentity {
   secretKey: Uint8Array;
   pubkey: string;
+  mode: 'nip06' | 'dedicated';
+  path: string | null;
+  accountIndex: number | null;
 }
 
-function deriveIdentity(): Nip06Identity {
+function deriveIdentity(): WalletIdentity {
+  if (identityMode === 'dedicated') {
+    // Random per page load, deliberately not derived from the BCH seed.
+    const secretKey = generateSecretKey();
+    return {
+      secretKey,
+      pubkey: getPublicKey(secretKey),
+      mode: 'dedicated',
+      path: null,
+      accountIndex: null,
+    };
+  }
   const seed = mnemonicToSeedSync(TEST_MNEMONIC, '');
   const root = HDKey.fromMasterSeed(seed);
-  const child = root.derive(NIP06_PATH);
+  const child = root.derive(nip06Path);
   if (!child.privateKey) throw new Error('NIP-06 derivation failed');
   const secretKey = child.privateKey;
-  return { secretKey, pubkey: getPublicKey(secretKey) };
+  return {
+    secretKey,
+    pubkey: getPublicKey(secretKey),
+    mode: 'nip06',
+    path: nip06Path,
+    accountIndex,
+  };
 }
 
 const identity = deriveIdentity();
 document.getElementById('npub')!.textContent = nip19.npubEncode(identity.pubkey);
 document.getElementById('pubkey')!.textContent = identity.pubkey;
+document.getElementById('mode')!.textContent = identity.mode === 'dedicated'
+  ? 'Dedicated wallet key (not derived from the BCH seed)'
+  : `NIP-06 ${identity.path}`;
+document.getElementById('title')!.textContent = identity.mode === 'dedicated'
+  ? 'WizardConnect Dedicated Wallet Key'
+  : 'WizardConnect NIP-06 Wallet';
 
 const logEl = document.getElementById('log')!;
 const statusEl = document.getElementById('status')!;
@@ -65,21 +109,21 @@ function relayWalletKey(uri: string): Uint8Array {
 
 function walletReadyMessage(): ProtocolMessage & Record<string, unknown> {
   if (!relayResult) throw new Error('not connected');
+  const extension = identity.mode === 'dedicated'
+    ? { nostr_wallet_key: { pubkey: identity.pubkey } }
+    : { nostr_nip06: { pubkey: identity.pubkey, path: identity.path } };
   return {
     action: 'wallet_ready',
     supported_protocols: ['hdwalletv1'],
-    wallet_name: 'WizardConnect NIP-06 Wallet',
+    wallet_name: identity.mode === 'dedicated'
+      ? 'WizardConnect Dedicated Key Wallet'
+      : `WizardConnect NIP-06 Wallet (account ${identity.accountIndex})`,
     wallet_icon: '',
     dapp_discovered: false,
     session: {
       hdwalletv1: {
-        paths: [],
-        extensions: {
-          nostr_nip06: {
-            pubkey: identity.pubkey,
-            path: NIP06_PATH,
-          },
-        },
+        paths: advertiseXpub ? [{ name: 'receive', xpub: TEST_XPUB }] : [],
+        extensions: extension,
       },
     },
     public_key: bytesToHex(relayResult.walletPublicKey),
@@ -144,7 +188,7 @@ async function handleRequest(message: ProtocolMessage & Record<string, unknown>)
         content?: string;
       };
       if (!event || typeof event !== 'object') throw new Error('missing event');
-      if (publicKeyOfEvent(event) !== identity.pubkey) throw new Error('pubkey does not match NIP-06 identity');
+      if (publicKeyOfEvent(event) !== identity.pubkey) throw new Error('pubkey does not match wallet identity');
       if (
         typeof event.kind !== 'number'
         || typeof event.created_at !== 'number'
@@ -221,7 +265,7 @@ async function connect(uri: string): Promise<void> {
       readySent = false;
     }
   }, { uri, walletPrivateKey });
-  log('connecting with NIP-06 identity', lines);
+  log(`connecting with ${identity.mode} identity`, lines);
 }
 
 const uriInput = document.getElementById('uri') as HTMLTextAreaElement;
@@ -241,12 +285,18 @@ document.getElementById('connect')!.addEventListener('click', () => {
   __nip06Wallet?: {
     pubkey: string;
     npub: string;
+    mode: WalletIdentity['mode'];
+    path: string | null;
+    accountIndex: number | null;
     connected: () => boolean;
     readySent: () => boolean;
   };
 }).__nip06Wallet = {
   pubkey: identity.pubkey,
   npub: nip19.npubEncode(identity.pubkey),
+  mode: identity.mode,
+  path: identity.path,
+  accountIndex: identity.accountIndex,
   connected: () => !!relayResult && messageListenerAttached,
   readySent: () => readySent,
 };

@@ -22,6 +22,13 @@ export function WizardConnectPanel() {
   const npub = state.pubkey ? nip19.npubEncode(state.pubkey) : null;
   const connected = state.status === 'connected' || state.status === 'connecting' || state.status === 'reconnecting';
   const needsReconnect = user?.loginMethod === 'wizardconnect' && !connected;
+  const identityLabel = state.identitySource === 'dedicated'
+    ? 'Dedicated wallet key (not derived from the BCH seed)'
+    : state.identitySource === 'nip06'
+      ? state.accountIndex !== null && state.accountIndex !== 0
+        ? `NIP-06 identity (account ${state.accountIndex})`
+        : 'NIP-06 identity (wallet seed account 0)'
+      : 'Nostr identity';
 
   const handleDisconnect = async () => {
     if (user?.loginMethod === 'wizardconnect') {
@@ -52,13 +59,23 @@ export function WizardConnectPanel() {
           </div>
           {npub && (
             <div className="bg-muted rounded-lg p-2.5">
-              <p className="text-[10px] text-muted-foreground mb-1">NIP-06 Nostr identity</p>
+              <p className="text-[10px] text-muted-foreground mb-1">{identityLabel}</p>
               <code className="text-[10px] font-mono break-all">{npub}</code>
             </div>
           )}
           <p className="text-[11px] text-muted-foreground">
-            Signing happens inside your BCH wallet. The private key never enters this browser. Xpubs are not stored or passed on.
+            Signing happens inside your BCH wallet. The private key never enters this browser. Sessions that send xpub paths are rejected, and no xpub is stored.
           </p>
+          {state.identitySource === 'nip06' && (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400">
+              NIP-06 is a convenience login tied to your BCH wallet seed. For a separate identity, use a dedicated wallet key, a nsec key or a bunker signer, and avoid publishing an address from the same wallet seed.
+            </p>
+          )}
+          {state.identitySource === 'dedicated' && (
+            <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+              Dedicated wallet key: signing stays in the wallet without a NIP-06 seed derivation. Keep the profile BCH address separate from this identity if you want unlinkable activity.
+            </p>
+          )}
           {state.error && (
             <p className="text-[11px] text-amber-500 break-all">{state.error}</p>
           )}
@@ -98,7 +115,7 @@ export function WizardConnectPanel() {
       ) : (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            Sign in with your BCH wallet from the login screen. WizardConnect creates your Nostr identity from the wallet seed at the NIP-06 path, and the wallet signs events without exporting the key.
+            Sign in with your BCH wallet from the login screen. WizardConnect signs with a dedicated wallet key or a NIP-06 key from the wallet seed, without exporting the key. Dedicated wallet keys and separate nsec or bunker identities stay unlinked from the BCH seed.
           </p>
           {state.error && (
             <p className="text-[11px] text-red-500 break-all">{state.error}</p>
