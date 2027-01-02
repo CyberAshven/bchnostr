@@ -329,7 +329,7 @@ export default function PodcastSetup({ onDone }: { onDone?: () => void }) {
       if (existing?.feedUrl && existing.feedUrl !== url) clearFeedCache(existing.feedUrl);
 
       const { tags, content } = buildPodcastEvent({
-        name: name.trim() || user.name || 'Untitled podcast',
+        name: name.trim() || user.display_name || user.name || 'Untitled podcast',
         description,
         image,
         feedUrl: url,
@@ -345,7 +345,7 @@ export default function PodcastSetup({ onDone }: { onDone?: () => void }) {
       // list so podcast clients can discover the show without BCHNostr.
       try {
         await publish(buildPodcastShowTemplate({
-          title: name.trim() || user.name || 'Untitled podcast',
+          title: name.trim() || user.display_name || user.name || 'Untitled podcast',
           description: description.trim() || undefined,
           image: image || undefined,
           websites: website ? [website] : undefined,
@@ -588,7 +588,7 @@ export default function PodcastSetup({ onDone }: { onDone?: () => void }) {
             <input
               value={name}
               onChange={e => { mark('name'); setName(e.target.value); }}
-              placeholder={user.name || 'My Bitcoin Cash Show'}
+              placeholder={user.display_name || user.name || 'My Bitcoin Cash Show'}
               maxLength={200}
               className="w-full bg-background rounded-lg px-3 py-2 text-sm mt-1 focus:outline-none focus:ring-1 focus:ring-primary"
             />

@@ -2148,17 +2148,21 @@ client implements in this repository.
 | NIP-21 | Yes | `nostr:` URI references in note content. |
 | NIP-22 | Yes | Kind 1111 comments on communities, videos, podcasts and external ids. |
 | NIP-23 | Yes | Kind 30023 long-form articles and drafts. |
+| NIP-24 | Yes | Extra kind 0 metadata (`display_name`, `website`, `banner`, `bot`, `birthday`) parsed, built and validated with deprecated `displayName`/`username` stripped; Settings edits the fields while preserving unknown fields, and profiles show the bot badge, safe website link and birthday (`nip24.ts`). |
 | NIP-25 | Yes | Kind 7 reactions. |
 | NIP-27 | Yes | `nostr:` mentions and event references in notes. |
 | NIP-30 | Yes | `emoji` tags parsed and `:shortcode:` replaced with custom emoji images in note content (`nip30.ts`). |
 | NIP-32 | Yes | Kind 1985 labels and NIP-32 content origin labels. |
 | NIP-36 | Yes | Content warning tag in post options, click-to-reveal gate on notes and sensitive preview markers (`nip36.ts`). |
 | NIP-37 | Yes | Kind 31234 draft wraps, kind 1234 checkpoints and kind 10013 private relay lists; composer can save an encrypted draft to relays (`nip37.ts`). |
+| NIP-38 | Yes | User statuses (kind 30315) with `d` types general/music/other, `r` links, expiration and NIP-30 emoji passthrough; status editor and clear in Settings, and batched cached status pills on profiles, feed cards and thread replies (`nip38.ts`, `ProfileStatusEditor.tsx`). |
+| NIP-39 | Yes | Kind 10011 linked accounts (`i` tags, extra cells and unknown tags preserved) for GitHub, Twitter, Mastodon, Telegram, Bluesky and Discord; proof URLs and verification text, bounded cached GitHub gist checks plus best-effort Bluesky/Mastodon checks, others shown unverified/unsupported; editor in Settings and display card on profiles (`nip39.ts`). |
 | NIP-40 | Yes | `expiration` tags for expiring ad/boost events. |
 | NIP-42 | Yes | Relay AUTH challenges (kind 22242) are signed and answered; auth-required publish and REQ flows resend after AUTH completes (`relayAuth.ts`, relay pool, publish sockets and MLS pool). |
 | NIP-44 | Yes | Versioned encrypted payloads through the active signer. |
 | NIP-45 | Yes | `COUNT` transport with approximate counts and HyperLogLog parsing, merging and offset helpers; follower totals use relay COUNT when available (`nip45.ts`, `nip45Client.ts`, `useNostrCount.ts`). |
 | NIP-46 | Yes | Bunker remote signer login and session signer. |
+| NIP-48 | Yes | `proxy` tag parser maps ActivityPub, web, AT Protocol (Bluesky post link) and RSS bridged sources to safe external links; compact bridged badge on post headers (`nip48.ts`). |
 | NIP-49 | Yes | `ncryptsec` export in Your Keys with NFKC password normalization and selectable scrypt cost 16–18 (`nip49.ts`). |
 | NIP-50 | Yes | Full-text profile and post search over NIP-50 relays. |
 | NIP-51 | Yes | Kind 10000 mute list, 10003 bookmarks, 30005 playlists. |
