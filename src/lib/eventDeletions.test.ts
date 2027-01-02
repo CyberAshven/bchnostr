@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { finalizeEvent, getPublicKey } from 'nostr-tools';
 import { hexToBytes } from '@noble/hashes/utils.js';
-import { processDeletionEvents } from './eventDeletions';
+import { buildDeletionEventTags, processDeletionEvents } from './eventDeletions';
 
 const aliceSk = hexToBytes('11'.repeat(32));
 const bobSk = hexToBytes('22'.repeat(32));
@@ -52,5 +52,41 @@ describe('processDeletionEvents', () => {
       content: '',
     }, aliceSk);
     expect(processDeletionEvents([ev], pending)).toEqual(['a'.repeat(64)]);
+  });
+});
+
+describe('buildDeletionEventTags', () => {
+  it('builds e + k tags for regular events', () => {
+    const id = 'e'.repeat(64);
+    expect(buildDeletionEventTags({
+      id,
+      kind: 1,
+      pubkey: alicePk,
+      tags: [],
+    })).toEqual([['e', id], ['k', '1']]);
+  });
+
+  it('adds the a coordinate for addressable events and normalizes the pubkey', () => {
+    const id = 'f'.repeat(64);
+    expect(buildDeletionEventTags({
+      id,
+      kind: 30023,
+      pubkey: alicePk.toUpperCase(),
+      tags: [['d', 'my-article']],
+    })).toEqual([
+      ['e', id],
+      ['k', '30023'],
+      ['a', `30023:${alicePk}:my-article`],
+    ]);
+  });
+
+  it('uses an empty d value when an addressable event has no d tag', () => {
+    const id = '1'.repeat(64);
+    expect(buildDeletionEventTags({
+      id,
+      kind: 30402,
+      pubkey: alicePk,
+      tags: [],
+    })[2]).toEqual(['a', `30402:${alicePk}:`]);
   });
 });

@@ -771,11 +771,53 @@ async function runIsolatedWalletScenario(cdp, vite, relay, options) {
       10000,
     );
     await app.evaluate(clickButtonExpression('Post'));
-    await waitForRelayEvent(relay, (event) =>
+    const published = await waitForRelayEvent(relay, (event) =>
       event.kind === 1
       && event.pubkey === identity.pubkey
       && event.content === options.message, `${options.name} published note`);
     log(`${options.name} login and signing verified as ${identity.pubkey.slice(0, 16)}…`);
+
+    if (options.editMessage) {
+      await waitForBodyText(app, options.message, `${options.name} published note rendered`);
+      await app.evaluate(`(() => {
+        const card = [...document.querySelectorAll('article')]
+          .find((article) => (article.innerText || '').includes(${JSON.stringify(options.message)}));
+        if (!card) throw new Error('published note card not found');
+        const menu = [...card.querySelectorAll('button')]
+          .find((button) => button.querySelector('svg.lucide-ellipsis'));
+        if (!menu) throw new Error('note menu button not found');
+        menu.click();
+        return true;
+      })()`);
+      await app.evaluate(clickButtonExpression('Edit post'));
+      await waitFor(
+        () => app.evaluate(`!![...document.querySelectorAll('article textarea')]
+          .find((element) => (element.value || '').includes(${JSON.stringify(options.message)}))`),
+        `${options.name} edit textarea`,
+        10000,
+      );
+      await app.evaluate(`(() => {
+        const textarea = [...document.querySelectorAll('article textarea')]
+          .find((element) => (element.value || '').includes(${JSON.stringify(options.message)}));
+        if (!textarea) throw new Error('edit textarea not found');
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+        setter.call(textarea, ${JSON.stringify(options.editMessage)});
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        return textarea.value;
+      })()`);
+      await app.evaluate(clickButtonExpression('Save'));
+      const editEvent = await waitForRelayEvent(relay, (event) =>
+        event.kind === 1010
+        && event.pubkey === identity.pubkey
+        && event.content === options.editMessage
+        && event.tags.some((tag) => tag[0] === 'e' && tag[1] === published.id), `${options.name} NIP-41 kind 1010 edit`);
+      if (relay.events.some((event) =>
+        event.kind === 1 && event.pubkey === identity.pubkey && event.content === options.editMessage)) {
+        throw new Error(`${options.name}: edit published a duplicate kind 1 note`);
+      }
+      await waitForBodyText(app, options.editMessage, `${options.name} edited note rendered`);
+      log(`${options.name} edit verified with kind 1010 event ${editEvent.id.slice(0, 16)}…`);
+    }
   } finally {
     try {
       await cdp.send('Target.disposeBrowserContext', { browserContextId });
@@ -1276,6 +1318,7 @@ async function run() {
       mode: 'dedicated',
       expectedPath: null,
       message: 'Hello from a dedicated wallet key on BCHNostr',
+      editMessage: 'Edited hello from a dedicated wallet key on BCHNostr',
     });
     await runIsolatedWalletScenario(cdp, vite, relay, {
       name: 'nip06-account-1',
@@ -1291,7 +1334,9 @@ async function run() {
   } catch (error) {
     log('FAILED:', error instanceof Error ? error.message : String(error));
     if (appLogs.length > 0) {
-      log('app logs tail:\n' + appLogs.slice(-30).join('\n'));
+      const appErrors = appLogs.filter((line) => /error|exception|failed/i.test(line));
+      if (appErrors.length > 0) log('app error logs:\n' + appErrors.slice(-30).join('\n'));
+      log('app logs tail:\n' + appLogs.slice(-50).join('\n'));
     }
     if (walletLogs.length > 0) {
       log('wallet logs tail:\n' + walletLogs.slice(-20).join('\n'));

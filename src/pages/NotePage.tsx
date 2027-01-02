@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Heart, MessageCircle, Send, MoreHorizontal, Smile, Film, Image, X, Loader2, Languages, CornerDownRight, AlertCircle, Repeat2 } from 'lucide-react';
+import { ArrowLeft, Heart, MessageCircle, Send, MoreHorizontal, Smile, Film, Image, X, Loader2, Languages, CornerDownRight, AlertCircle, Repeat2, Pencil, Trash2 } from 'lucide-react';
 import { useNostrEvent, useNostrQuery, useNostrProfile, useUserStatus } from '../hooks/useNostrQuery';
 import { useDisplayName } from '../hooks/useNip05Verified';
 import { useNostrPublish } from '../hooks/useNostrPublish';
@@ -36,7 +36,8 @@ import { useFollows } from '../hooks/useFollows';
 import { isOperatorPubkey } from '../lib/platform';
 import FlagButton from '../components/FlagButton';
 import { FLAG_KIND } from '../lib/communityFlag';
-import { useDeletedEventIds } from '../lib/eventDeletions';
+import { useDeletedEventIds, markEventDeleted, buildDeletionEventTags } from '../lib/eventDeletions';
+import { appendEditDeletionTags, useNoteEdit, markNoteEdit, buildNoteEditTemplate } from '../lib/noteEdits';
 
 // ── Helper: extract the direct parent event ID from an event's tags ───────────
 
@@ -736,12 +737,26 @@ function ReplyThread({
   const [replyText, setReplyText] = useState('');
   const [posting, setPosting] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editText, setEditText] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [localContent, setLocalContent] = useState(event.content);
+  const [localEdited, setLocalEdited] = useState(false);
+  const [deletedLocally, setDeletedLocally] = useState(false);
+  const noteEdit = useNoteEdit(event.id, event.pubkey, event.kind);
+  const displayedContent = noteEdit?.content ?? localContent;
+  const isEdited = !!noteEdit || localEdited || (
+    event.tags?.some((t: string[]) =>
+      (t[0] === 'e' && t[3] === 'edit') || t[0] === '-edit-of') ?? false
+  );
+  const isOwn = !!user && user.pubkey === event.pubkey;
 
   // Translation state
   const [translation, setTranslation] = useState<TranslationResult | null>(null);
   const [translating, setTranslating] = useState(false);
   const [translateError, setTranslateError] = useState(false);
-  const showTranslateButton = useMemo(() => mightNeedTranslation(event.content), [event.content]);
+  const showTranslateButton = useMemo(() => mightNeedTranslation(displayedContent), [displayedContent]);
 
   // GIF + emoji state for inline reply
   const [attachments, setAttachments] = useState<{ url: string; type: 'image' | 'video' }[]>([]);
@@ -848,6 +863,54 @@ function ReplyThread({
     });
   };
 
+  const handleDeleteReply = async () => {
+    if (!isOwn) return;
+    if (!window.confirm('Delete this reply? This publishes a deletion request to relays.')) return;
+    try {
+      const deletionTags = buildDeletionEventTags(event);
+      appendEditDeletionTags(deletionTags, event.id);
+      await publish({
+        kind: 5,
+        content: 'Deleted by author',
+        tags: deletionTags,
+        created_at: Math.floor(Date.now() / 1000),
+      });
+      markEventDeleted(event.id);
+      setDeletedLocally(true);
+      setShowMenu(false);
+    } catch (e) {
+      console.error('Delete failed:', e);
+    }
+  };
+
+  const handleSaveEditReply = async () => {
+    if (!isOwn || !editText.trim() || editSaving) return;
+    const trimmed = editText.trim();
+    if (trimmed === displayedContent.trim()) {
+      setEditing(false);
+      return;
+    }
+    if (event.kind !== 1) {
+      setEditError('Editing is only supported for kind 1 replies.');
+      return;
+    }
+    setEditSaving(true);
+    setEditError(null);
+    try {
+      const editEvent = await publish(buildNoteEditTemplate(event, trimmed));
+      markNoteEdit(event.id, editEvent);
+      setLocalContent(trimmed);
+      setLocalEdited(true);
+      setEditing(false);
+      setShowMenu(false);
+    } catch (e) {
+      console.error('Edit failed:', e);
+      setEditError(e instanceof Error ? e.message : 'Edit failed. Please try again.');
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
   const handleReply = async () => {
     if (!user || (!replyText.trim() && attachments.length === 0)) return;
     setPosting(true);
@@ -928,6 +991,8 @@ function ReplyThread({
     setPosting(false);
   };
 
+  if (deletedLocally) return null;
+
   return (
     <div className={isNested ? 'ml-10 pl-0' : ''}>
       <div className="flex gap-3 px-4 pt-3 pb-1 hover:bg-muted/20 transition-colors group relative">
@@ -981,24 +1046,81 @@ function ReplyThread({
                 >
                   Open in thread view
                 </Link>
+                {isOwn && (
+                  <>
+                    <div className="my-1 border-t border-border" />
+                    {event.kind === 1 && (
+                      <button
+                        onClick={() => { setEditText(displayedContent); setEditError(null); setEditing(true); setShowMenu(false); }}
+                        className="w-full text-left px-3 py-2 text-xs hover:bg-muted flex items-center gap-2"
+                      >
+                        <Pencil className="w-3.5 h-3.5" /> Edit reply
+                      </button>
+                    )}
+                    <button
+                      onClick={handleDeleteReply}
+                      className="w-full text-left px-3 py-2 text-xs hover:bg-muted flex items-center gap-2 text-red-500"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete reply
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
 
-          {/* Post text */}
-          <ContentWarningGate tags={event.tags}>
-            {event.kind === 64 ? (
-              <ChessPgnCard pgn={event.content} />
-            ) : event.kind === 1337 ? (
-              <CodeSnippetCard content={event.content} tags={event.tags} />
-            ) : event.kind === 9802 ? (
-              <HighlightCard content={event.content} tags={event.tags} />
-            ) : event.kind === 20 ? (
-              <NoteContent content={pictureGalleryContent(event) ?? event.content} tags={event.tags} kind={event.kind} authorPubkey={event.pubkey} collapsible collapseHeight={560} />
-            ) : (
-              <NoteContent content={event.content} tags={event.tags} kind={event.kind} authorPubkey={event.pubkey} collapsible collapseHeight={560} />
-            )}
-          </ContentWarningGate>
+          {/* Post text / Edit mode */}
+          {editing ? (
+            <div className="space-y-2 mt-1">
+              <textarea
+                value={editText}
+                onChange={e => setEditText(e.target.value)}
+                rows={3}
+                className="w-full bg-muted rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 resize-none"
+                autoFocus
+                onKeyDown={e => {
+                  if (e.key === 'Escape') { setEditing(false); setEditText(displayedContent); setEditError(null); }
+                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void handleSaveEditReply(); }
+                }}
+              />
+              {editError && <p className="text-[11px] text-red-500">{editError}</p>}
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => { void handleSaveEditReply(); }}
+                  disabled={editSaving || !editText.trim() || editText.trim() === displayedContent.trim()}
+                  className="px-3 py-1 rounded-lg bg-primary text-primary-foreground text-xs font-medium disabled:opacity-40"
+                >
+                  {editSaving ? 'Saving...' : 'Save'}
+                </button>
+                <button
+                  onClick={() => { setEditing(false); setEditText(displayedContent); setEditError(null); }}
+                  className="px-3 py-1 rounded-lg border border-border text-xs text-muted-foreground"
+                >
+                  Cancel
+                </button>
+                <span className="text-[10px] text-muted-foreground ml-auto">Ctrl+Enter to save · Esc to cancel</span>
+              </div>
+            </div>
+          ) : (
+            <ContentWarningGate tags={event.tags}>
+              {event.kind === 64 ? (
+                <ChessPgnCard pgn={displayedContent} />
+              ) : event.kind === 1337 ? (
+                <CodeSnippetCard content={displayedContent} tags={event.tags} />
+              ) : event.kind === 9802 ? (
+                <HighlightCard content={displayedContent} tags={event.tags} />
+              ) : event.kind === 20 ? (
+                <NoteContent content={pictureGalleryContent(event) ?? displayedContent} tags={event.tags} kind={event.kind} authorPubkey={event.pubkey} collapsible collapseHeight={560} />
+              ) : (
+                <NoteContent content={displayedContent} tags={event.tags} kind={event.kind} authorPubkey={event.pubkey} collapsible collapseHeight={560} />
+              )}
+            </ContentWarningGate>
+          )}
+          {isEdited && !editing && (
+            <span className="text-[10px] text-muted-foreground/60 italic mt-0.5 inline-block">
+              (edited)
+            </span>
+          )}
 
           {/* Translation */}
           {translation && (
@@ -1027,7 +1149,7 @@ function ReplyThread({
                 setTranslating(true);
                 setTranslateError(false);
                 try {
-                  const result = await translateText(event.content);
+                  const result = await translateText(displayedContent);
                   if (result.detectedLang !== result.targetLang) {
                     setTranslation(result);
                   }
