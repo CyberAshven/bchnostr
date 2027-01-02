@@ -356,7 +356,13 @@ async function startCashAccountResolver() {
   const state = { accounts: [], pending: [] };
   const server = createHttpServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Accept, Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      typeof req.headers['access-control-request-headers'] === 'string'
+        ? req.headers['access-control-request-headers']
+        : 'Accept, Content-Type, Cache-Control, Pragma',
+    );
     res.setHeader('Content-Type', 'application/json');
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
