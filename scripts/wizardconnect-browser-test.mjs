@@ -817,6 +817,113 @@ async function runIsolatedWalletScenario(cdp, vite, relay, options) {
       }
       await waitForBodyText(app, options.editMessage, `${options.name} edited note rendered`);
       log(`${options.name} edit verified with kind 1010 event ${editEvent.id.slice(0, 16)}…`);
+
+      // Edited marker opens revision history with original + revision content.
+      await app.evaluate(`(() => {
+        const button = [...document.querySelectorAll('button')]
+          .find((item) => /^\\(edited/.test((item.textContent || '').trim()));
+        if (!button) throw new Error('edited marker button not found');
+        button.click();
+        return true;
+      })()`);
+      await waitForBodyText(app, 'Edit history', `${options.name} edit history panel`);
+      await waitFor(
+        () => app.evaluate(`(() => {
+          const text = document.body.innerText;
+          return text.includes('Edit history')
+            && text.includes(${JSON.stringify(options.message)})
+            && text.includes(${JSON.stringify(options.editMessage)});
+        })()`),
+        `${options.name} edit history original and revision`,
+        10000,
+      );
+      log(`${options.name} edit history verified`);
+
+      // Reply edit + delete in the thread ReplyThread UI.
+      const replyText = `${options.name} reply from wallet`;
+      const editedReplyText = `${options.name} reply edited`;
+      const readyBefore = appLogs
+        .filter((line) => line.includes('Received message wallet_ready from relay')).length;
+      await app.navigate(`${vite.baseUrl}/note/${published.id}`);
+      await waitForBodyText(app, options.editMessage, `${options.name} note page`);
+      await waitFor(
+        () => appLogs.filter((line) => line.includes('Received message wallet_ready from relay')).length > readyBefore,
+        `${options.name} note page wallet reconnect`,
+        15000,
+        150,
+      );
+      await waitFor(
+        () => app.evaluate(`!![...document.querySelectorAll('textarea')]
+          .find((el) => el.placeholder === 'Post your reply…')`),
+        `${options.name} note reply composer`,
+        15000,
+      );
+      await app.evaluate(setFieldByPlaceholderExpression('Post your reply…', replyText));
+      await app.evaluate(clickButtonExpression('Reply'));
+      const replyEvent = await waitForRelayEvent(relay, (event) =>
+        event.kind === 1
+        && event.pubkey === identity.pubkey
+        && event.content === replyText
+        && event.tags.some((tag) => tag[0] === 'e' && tag[1] === published.id), `${options.name} reply event`);
+      await waitForBodyText(app, replyText, `${options.name} reply rendered`);
+
+      const openReplyMenu = async () => {
+        await app.evaluate(`(() => {
+          const containers = [...document.querySelectorAll('.group.relative')]
+            .filter((el) => (el.innerText || '').includes(${JSON.stringify(replyText)})
+              || (el.innerText || '').includes(${JSON.stringify(editedReplyText)}));
+          const container = containers[containers.length - 1];
+          if (!container) throw new Error('reply container not found');
+          const menu = [...container.querySelectorAll('button')]
+            .find((button) => button.querySelector('svg.lucide-ellipsis'));
+          if (!menu) throw new Error('reply menu button not found');
+          menu.click();
+          return true;
+        })()`);
+      };
+      await openReplyMenu();
+      await app.evaluate(clickButtonExpression('Edit reply'));
+      await waitFor(
+        () => app.evaluate(`!![...document.querySelectorAll('textarea')]
+          .find((el) => (el.value || '').includes(${JSON.stringify(replyText)}))`),
+        `${options.name} reply edit textarea`,
+        10000,
+      );
+      await app.evaluate(`(() => {
+        const textarea = [...document.querySelectorAll('textarea')]
+          .find((el) => (el.value || '').includes(${JSON.stringify(replyText)}));
+        if (!textarea) throw new Error('reply edit textarea not found');
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+        setter.call(textarea, ${JSON.stringify(editedReplyText)});
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        return textarea.value;
+      })()`);
+      await app.evaluate(clickButtonExpression('Save'));
+      const replyEditEvent = await waitForRelayEvent(relay, (event) =>
+        event.kind === 1010
+        && event.pubkey === identity.pubkey
+        && event.content === editedReplyText
+        && event.tags.some((tag) => tag[0] === 'e' && tag[1] === replyEvent.id), `${options.name} reply kind 1010 edit`);
+      await waitForBodyText(app, editedReplyText, `${options.name} edited reply rendered`);
+      log(`${options.name} reply edit verified with kind 1010 event ${replyEditEvent.id.slice(0, 16)}…`);
+
+      await app.evaluate(`window.confirm = () => true; true`);
+      await openReplyMenu();
+      await app.evaluate(clickButtonExpression('Delete reply'));
+      const replyDeletion = await waitForRelayEvent(relay, (event) =>
+        event.kind === 5
+        && event.pubkey === identity.pubkey
+        && event.tags.some((tag) => tag[0] === 'e' && tag[1] === replyEvent.id), `${options.name} reply deletion event`);
+      if (!replyDeletion.tags.some((tag) => tag[0] === 'e' && tag[1] === replyEditEvent.id)
+        || !replyDeletion.tags.some((tag) => tag[0] === 'k' && tag[1] === '1010')) {
+        throw new Error(`${options.name}: reply deletion did not include the kind 1010 edit chain`);
+      }
+      await waitFor(
+        () => app.evaluate(`!document.body.innerText.includes(${JSON.stringify(editedReplyText)})`),
+        `${options.name} deleted reply hidden`,
+        10000,
+      );
+      log(`${options.name} reply delete verified with edit chain cleanup`);
     }
   } finally {
     try {
