@@ -15,6 +15,95 @@ This repository is a fork of BCHNostr from `bchreplyguy@bchnostr.com` (repositor
 - No address of `proxy.shakespeare.diy` remains in the client. Wallet, stamp, campaign and payment lookups go directly to public explorers, and price lookups go directly to CoinGecko, Coinbase and Kraken. Those services see the user's IP address, and address or txid lookups also see the queried address or txid. Exchange rate and public directory lookups go directly to their hosts.
 - Decentralized name search resolves directly from the browser: Namecoin `.bit` / `d/` / `id/` over ElectrumX WebSocket, ENS `.eth` via public Ethereum JSON-RPC (`nostr` text record and ENSIP-9 coin type 1237), Unstoppable Domains `.crypto`, `.nft`, `.x`, `.wallet`, `.blockchain`, `.bitcoin`, `.dao` and `.888` via the Polygon UNS ProxyReader, and Handshake names in explicit forms (`alice/`, `alice.hns`, `alice@alice.hns`, `hns:alice`) over Handshake DoH TXT records (`_nostr` wildroot format and Nostr.Name root TXT). The Namecoin resolver came from mstrofnone's bchstr24 pull request. Public RPC and DoH endpoints see the queried name and the user IP address.
 
+## NIPs and MLS
+
+Short summaries of the supported NIPs and MLS. Full details are in [NIP.md](NIP.md).
+
+| NIP | Summary |
+| --- | --- |
+| NIP-01 | Events, filters, subscriptions, OK/EOSE. |
+| NIP-02 | Contact/follow lists (kind 3). |
+| NIP-04 | Legacy old kind 4 DM read-only; WebRTC room signals. |
+| NIP-05 | Identifier verification, local directory and decentralized name lookup. |
+| NIP-06 | Key derivation from wallet seed (`m/44'/1237'/0'/0/0`, WizardConnect). |
+| NIP-07 | `window.nostr` signer interface. |
+| NIP-09 | Deletion requests (kind 5). |
+| NIP-10 | Reply/root `e` tags and threads. |
+| NIP-11 | Relay information documents. |
+| NIP-13 | Optional proof-of-work mining for posts. |
+| NIP-14 | Subject tags. |
+| NIP-17 | Private 1:1 DMs: kind 14 rumor in NIP-44/NIP-59 gift wrap, kind 10050 relay list. |
+| NIP-18 | Reposts (kind 6/16). |
+| NIP-19 | Bech32 entities: `npub`, `nsec`, `note`, `nevent`, `nprofile`, `naddr`. |
+| NIP-21 | `nostr:` URI references. |
+| NIP-22 | Kind 1111 comments/replies. |
+| NIP-23 | Long-form articles (kind 30023). |
+| NIP-24 | Extra profile metadata: website, banner, bot, birthday. |
+| NIP-25 | Reactions (kind 7). |
+| NIP-27 | Mentions and note references. |
+| NIP-29 | Relay-hosted groups: metadata, chat, join/leave, moderation, membership. |
+| NIP-30 | Custom emoji. |
+| NIP-32 | Labels and content-origin tags. |
+| NIP-34 | Git repositories, patches, PRs, issues and statuses. |
+| NIP-36 | Content warnings. |
+| NIP-37 | Encrypted draft wraps, checkpoints and private relay lists. |
+| NIP-38 | User statuses (kind 30315). |
+| NIP-39 | Linked social accounts and proof checks (kind 10011). |
+| NIP-40 | Event expiration. |
+| NIP-42 | Relay AUTH (kind 22242). |
+| NIP-44 | Versioned encrypted payloads. |
+| NIP-45 | Relay `COUNT` and HyperLogLog counts. |
+| NIP-46 | Remote signer bunker login. |
+| NIP-48 | Bridged-event proxy tags and badges. |
+| NIP-49 | `ncryptsec` encrypted key export. |
+| NIP-50 | Full-text search relays. |
+| NIP-51 | Mute list, bookmarks and playlists. |
+| NIP-52 | Calendar events and RSVPs. |
+| NIP-53 | Live streams, live chat, rooms and presence. |
+| NIP-54 | Wiki articles, redirects, merge requests and Djot rendering. |
+| NIP-55 | Android Amber signer callbacks. |
+| NIP-56 | Partial: moderation reports; community flags use app kind 7687. |
+| NIP-57 | Partial: kind 9735 receipts for BCH tips/pledges; no Lightning zaps. |
+| NIP-58 | Badges and badge awards. |
+| NIP-59 | Gift-wrap seals and wraps. |
+| NIP-5A | Nsites: static site manifests and path resolution. |
+| NIP-62 | Request to vanish. |
+| NIP-64 | Chess PGN events. |
+| NIP-65 | Relay list read/write configuration (kind 10002). |
+| NIP-66 | Relay liveness monitoring and consensus. |
+| NIP-67 | EOSE completeness hints. |
+| NIP-68 | Picture-first feeds (kind 20). |
+| NIP-69 | P2P order mirror (kind 38383). |
+| NIP-70 | Protected events. |
+| NIP-71 | Addressable video events (34235/34236). |
+| NIP-72 | Communities (34550/4550). |
+| NIP-73 | External content IDs. |
+| NIP-77 | Negentropy sync. |
+| NIP-78 | Application data (kind 30078; best-effort legacy Paytaca MLS envelope). |
+| NIP-7D | Forum threads (kind 11). |
+| NIP-82 | Software apps, releases and asset templates. |
+| NIP-84 | Highlights (kind 9802). |
+| NIP-85 | Trusted assertions and provider lists. |
+| NIP-88 | Polls and votes. |
+| NIP-89 | Client tag on authored content. |
+| NIP-92 | `imeta` media attachments. |
+| NIP-94 | File metadata (kind 1063). |
+| NIP-96 | HTTP file uploads. |
+| NIP-98 | HTTP auth (kind 27235). |
+| NIP-99 | Classified listings (kind 30402). |
+| NIP-A0 | Voice messages (kind 1222/1244). |
+| NIP-A3 | Payment targets via `payto` tags (kind 10133). |
+| NIP-A4 | Public messages (kind 24). |
+| NIP-B0 | Web bookmarks (kind 39701). |
+| NIP-B7 | Blossom uploads and blob URLs (BUD-02). |
+| NIP-C0 | Code snippets (kind 1337). |
+| NIP-C7 | Live chat kind 9 with quoted replies. |
+| NIP-CD | Slash commands: definitions, installed list and parsing (never executed). |
+| NIP-F4 | Podcasts: shows, episodes and favorites. |
+| NIP-EE / Marmot | MLS group chats: open/private groups, key packages (443/30443), welcomes (444), kind 445 events, kind 9 messages, Marmot v2, Paytaca/OPTN compatible. |
+
+Not implemented: NIP-35 Torrents, NIP-43 Relay Access Metadata and Requests, NIP-47 Nostr Wallet Connect, NIP-60/61 Cashu, NIP-75 Zap Goals, NIP-86 Relay Management API, NIP-87 Cashu/Fedimint discovery and NIP-CC Geocaching Events. NIP-57 Lightning zaps are not offered (only kind 9735 receipts for BCH tips/pledges).
+
 ## Development
 
 Install the locked dependencies without running install scripts:
