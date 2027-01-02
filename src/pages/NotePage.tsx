@@ -164,10 +164,10 @@ export default function NotePage() {
   // Use allRelays so comments posted from other clients/relays are always found.
   const { events: allRelated, loading: repliesLoading, refetch } = useNostrQuery({
     filters: noteId ? [
-      { kinds: [1, COMMUNITY_POST_KIND], '#e': [noteId], limit: 500 },
+      { kinds: [1, COMMUNITY_POST_KIND, 2004], '#e': [noteId], limit: 500 },
       { kinds: [COMMUNITY_POST_KIND], '#E': [noteId], limit: 500 },
       ...(threadRootId && threadRootId !== noteId ? [
-        { kinds: [1, COMMUNITY_POST_KIND], '#e': [threadRootId], limit: 500 },
+        { kinds: [1, COMMUNITY_POST_KIND, 2004], '#e': [threadRootId], limit: 500 },
         { kinds: [COMMUNITY_POST_KIND], '#E': [threadRootId], limit: 500 },
       ] : []),
     ] : [],

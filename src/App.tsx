@@ -281,6 +281,10 @@ const EmbedWidgetPage = lazy(() => import('./pages/EmbedWidgetPage'));
 const MissionsPage = lazy(() => import('./pages/MissionsPage'));
 const CampaignDetailPage = lazy(() => import('./pages/CampaignDetailPage'));
 const NotFound = lazy(() => import('./pages/NotFound'));
+const TorrentsPage = lazy(() => import('./pages/TorrentsPage'));
+const GeocachesPage = lazy(() => import('./pages/GeocachesPage'));
+const RelayAccessPage = lazy(() => import('./pages/RelayAccessPage'));
+const BlePage = lazy(() => import('./pages/BlePage'));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 60000, refetchOnWindowFocus: false } },
@@ -655,6 +659,10 @@ export default function App() {
               <Route path="/git" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><GitPage /></Suspense></ErrorBoundary>} />
               <Route path="/git/:owner/:dTag" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><GitRepoPage /></Suspense></ErrorBoundary>} />
               <Route path="/commands" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><CommandsPage /></Suspense></ErrorBoundary>} />
+              <Route path="/torrents" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><TorrentsPage /></Suspense></ErrorBoundary>} />
+              <Route path="/geocaches" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><GeocachesPage /></Suspense></ErrorBoundary>} />
+              <Route path="/relay-access" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><RelayAccessPage /></Suspense></ErrorBoundary>} />
+              <Route path="/ble" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><BlePage /></Suspense></ErrorBoundary>} />
               <Route path="/notifications" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><NotificationsPage /></Suspense></ErrorBoundary>} />
               <Route path="/clips" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><CashClipsPage /></Suspense></ErrorBoundary>} />
               <Route path="/clips-test" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><ClipsTestPage /></Suspense></ErrorBoundary>} />

@@ -43,14 +43,17 @@ Short summaries of the supported NIPs and MLS. Full details are in [NIP.md](NIP.
 | NIP-27 | Mentions and note references. |
 | NIP-29 | Relay-hosted groups: metadata, chat, join/leave, moderation, membership. |
 | NIP-30 | Custom emoji. |
+| NIP-31 | Unknown event fallback using `alt` summaries. |
 | NIP-32 | Labels and content-origin tags. |
 | NIP-34 | Git repositories, patches, PRs, issues and statuses. |
+| NIP-35 | Torrent index (kind 2003) and comments (2004), magnet links, files, trackers, external ids. |
 | NIP-36 | Content warnings. |
 | NIP-37 | Encrypted draft wraps, checkpoints and private relay lists. |
 | NIP-38 | User statuses (kind 30315). |
 | NIP-39 | Linked social accounts and proof checks (kind 10011). |
 | NIP-40 | Event expiration. |
 | NIP-42 | Relay AUTH (kind 22242). |
+| NIP-43 | Relay roles, membership lists and join/leave requests. |
 | NIP-44 | Versioned encrypted payloads. |
 | NIP-45 | Relay `COUNT` and HyperLogLog counts. |
 | NIP-46 | Remote signer bunker login. |
@@ -84,6 +87,7 @@ Short summaries of the supported NIPs and MLS. Full details are in [NIP.md](NIP.
 | NIP-82 | Software apps, releases and asset templates. |
 | NIP-84 | Highlights (kind 9802). |
 | NIP-85 | Trusted assertions and provider lists. |
+| NIP-86 | Relay management JSON-RPC client with NIP-98 auth. |
 | NIP-88 | Polls and votes. |
 | NIP-89 | Client tag on authored content. |
 | NIP-92 | `imeta` media attachments. |
@@ -96,13 +100,15 @@ Short summaries of the supported NIPs and MLS. Full details are in [NIP.md](NIP.
 | NIP-A4 | Public messages (kind 24). |
 | NIP-B0 | Web bookmarks (kind 39701). |
 | NIP-B7 | Blossom uploads and blob URLs (BUD-02). |
+| NIP-BE | Draft BLE transport codec, role negotiation and Web Bluetooth GATT client. |
 | NIP-C0 | Code snippets (kind 1337). |
 | NIP-C7 | Live chat kind 9 with quoted replies. |
+| NIP-CC | Geocaching listings, found and comment logs, verification events and curation trails. |
 | NIP-CD | Slash commands: definitions, installed list and parsing (never executed). |
 | NIP-F4 | Podcasts: shows, episodes and favorites. |
 | NIP-EE / Marmot | MLS group chats: open/private groups, key packages (443/30443), welcomes (444), kind 445 events, kind 9 messages, Marmot v2, Paytaca/OPTN compatible. |
 
-General NIPs not implemented yet: NIP-35 Torrents, NIP-43 Relay Access Metadata and Requests, NIP-86 Relay Management API and NIP-CC Geocaching Events. Not implemented because they need Lightning or Bitcoin ecash, not BCH: NIP-47 Nostr Wallet Connect (Lightning), NIP-60/61 Cashu, NIP-75 Zap Goals, NIP-87 Cashu/Fedimint discovery, and NIP-57 Lightning zaps (only kind 9735 receipts for BCH tips/pledges are used).
+Not implemented because they need Lightning or Bitcoin ecash, not BCH: NIP-47 Nostr Wallet Connect (Lightning), NIP-60/61 Cashu, NIP-75 Zap Goals, NIP-87 Cashu/Fedimint discovery, and NIP-57 Lightning zaps (only kind 9735 receipts for BCH tips/pledges are used). NIP-15 Nostr Marketplace is unrecommended in favor of NIP-99, which is implemented; NIP-03 OpenTimestamps (BTC anchors) is not added.
 
 ## Development
 
