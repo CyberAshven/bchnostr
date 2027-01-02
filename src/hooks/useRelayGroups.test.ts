@@ -310,8 +310,20 @@ describe('useRelayGroups pinned relay client', () => {
     const outboxReq = outbox.messages().find((m) => m[0] === 'REQ')!;
     const outboxFilter = outboxReq[2] as { kinds: number[]; authors: string[] };
     expect(outboxFilter.kinds).toEqual([10009]);
-    expect(outboxFilter.authors).toContain(ADMIN_A);
+    expect(outboxFilter.authors.slice(0, 2)).toEqual([USER, ADMIN_A]);
     const outboxSubId = outboxReq[1] as string;
+    const selfList = signed(USER_SECRET, 10009, [
+      ['group', 'tea', PINNED_URL, 'Tea'],
+      ['group', 'pizza', 'wss://new.example.com/', 'Pizza'],
+    ], '', 1_700_000_001);
+    act(() => outbox.receive(['EVENT', outboxSubId, selfList]));
+    await waitFor(() => expect(result.current.myGroups).toHaveLength(2));
+    expect(result.current.myGroups).toContainEqual({
+      groupId: 'tea',
+      relayUrl: PINNED_URL,
+      name: 'Tea',
+    });
+
     const movedList = signed(ADMIN_A_SECRET, 10009, [['group', 'pizza', 'wss://new.example.com/', 'Pizza']]);
     act(() => outbox.receive(['EVENT', outboxSubId, movedList]));
     await waitFor(() => expect(result.current.migrationWarnings).toHaveLength(1));
@@ -330,15 +342,21 @@ describe('useRelayGroups pinned relay client', () => {
     })).toBe(true));
 
     const metaSubId = findSubId(pinned, NIP29_GROUP_METADATA_KIND);
-    act(() => pinned.receive(['EVENT', metaSubId, signed(RELAY_SECRET, 39001, [['d', 'pizza'], ['p', ADMIN_A]], '', 1000)]));
+    const adminEventA = signed(RELAY_SECRET, 39001, [['d', 'pizza'], ['p', ADMIN_A]], '', 1000);
+    act(() => pinned.receive(['EVENT', metaSubId, adminEventA]));
     await waitFor(() => {
       const cache = parseGroupAdminCache(localStorage.getItem(NIP29_ADMIN_CACHE_STORAGE_KEY));
-      expect(cache.find((record) => record.groupId === 'pizza')?.admins).toEqual([ADMIN_A]);
+      const record = cache.find((item) => item.groupId === 'pizza');
+      expect(record?.admins).toEqual([ADMIN_A]);
+      expect(record?.id).toBe(adminEventA.id);
     });
-    act(() => pinned.receive(['EVENT', metaSubId, signed(RELAY_SECRET, 39001, [['d', 'pizza'], ['p', ADMIN_B]], '', 1001)]));
+    const adminEventB = signed(RELAY_SECRET, 39001, [['d', 'pizza'], ['p', ADMIN_B]], '', 1001);
+    act(() => pinned.receive(['EVENT', metaSubId, adminEventB]));
     await waitFor(() => {
       const cache = parseGroupAdminCache(localStorage.getItem(NIP29_ADMIN_CACHE_STORAGE_KEY));
-      expect(cache.find((record) => record.groupId === 'pizza')?.admins).toEqual([ADMIN_B]);
+      const record = cache.find((item) => item.groupId === 'pizza');
+      expect(record?.admins).toEqual([ADMIN_B]);
+      expect(record?.id).toBe(adminEventB.id);
     });
     await waitFor(() => {
       const migrationReq = [...pinned.messages()].reverse().find((m) => {
@@ -349,6 +367,22 @@ describe('useRelayGroups pinned relay client', () => {
       expect(filter?.authors).toContain(ADMIN_B);
       expect(filter?.authors).not.toContain(ADMIN_A);
     });
+    unmount();
+  });
+
+  it('ignores prototype-reserved selected group ids without throwing', async () => {
+    const { result, unmount } = renderHook(() => useRelayGroups({
+      relay: 'wss://groups.example.com',
+      userPubkey: USER,
+      selectedGroupId: '__proto__',
+    }));
+    await waitFor(() => expect(FakeWebSocket.instances.some((instance) => instance.url === PINNED_URL)).toBe(true));
+    expect(result.current.selectedGroupId).toBeNull();
+    expect(result.current.selectedGroup.metadata).toBeUndefined();
+    const ws = getPinnedSocket();
+    act(() => ws.open());
+    await waitFor(() => expect(result.current.relaySelfPubkey).toBe(RELAY_PUBKEY));
+    expect(result.current.selectedGroup.messages).toEqual([]);
     unmount();
   });
 });

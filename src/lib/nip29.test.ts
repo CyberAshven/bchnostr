@@ -24,6 +24,7 @@ import {
   cachedAdminPubkeys,
   cachedAdminsForGroup,
   cachedGroupIds,
+  canProcessNip29Event,
   classifyRelayOkError,
   collectNip29OutboxRelays,
   createNip29PendingQueue,
@@ -34,9 +35,13 @@ import {
   estimateNip29EventBytes,
   getMembershipState,
   isGroupAdmin,
+  isNewerNip01Replaceable,
   isNip29AuthRetryable,
   isNip29RelaySelfMismatch,
+  isOwnRecordKey,
+  isValidNip29GroupId,
   mergeGroupListEntryForRelay,
+  orderNip29MigrationAuthors,
   parseGroupAdminCache,
   parseGroupAdmins,
   parseGroupList,
@@ -47,9 +52,11 @@ import {
   parseGroupPins,
   parseGroupReference,
   parseGroupRoles,
+  prepareBoundedGroupMap,
   selectPreviousRefs,
   serializeGroupAdminCache,
   upsertBoundedGroupRecord,
+  upsertBoundedListEvent,
   upsertGroupAdminCache,
   validateNip29SignedEvent,
   NIP29_CHAT_KIND,
@@ -63,7 +70,11 @@ import {
   NIP29_UPDATE_PIN_LIST_KIND,
   MAX_NIP29_CACHED_ADMIN_CACHE_BYTES,
   MAX_NIP29_CACHED_ADMIN_GROUPS,
+  MAX_NIP29_EVENTS_PER_CONNECTION,
   MAX_NIP29_GROUP_LIST_ENTRIES,
+  MAX_NIP29_GROUP_STREAM_GROUPS,
+  MAX_NIP29_LIST_EVENTS,
+  MAX_NIP29_MIGRATION_AUTHORS,
   MAX_NIP29_PINS,
   NIP29_DEFAULT_OUTBOX_RELAYS,
   type CachedGroupAdmins,
@@ -595,7 +606,144 @@ describe('NIP-29 memory bounds and persistence helpers', () => {
     };
     expect(collectNip29OutboxRelays(config)).toEqual(['wss://relay.example.com/', 'wss://nos.lol/']);
     expect(collectNip29OutboxRelays('{broken')).toEqual(NIP29_DEFAULT_OUTBOX_RELAYS);
-    expect(collectNip29OutboxRelays({ relayMetadata: { relays: [] } })).toEqual(NIP29_DEFAULT_OUTBOX_RELAYS);
+    expect(collectNip29OutboxRelays({ relayMetadata: { relays: [] } })).toEqual([]);
+    expect(collectNip29OutboxRelays({
+      relayMetadata: { relays: [{ url: 'wss://nos.lol', read: false }, { url: 'wss://relay.primal.net', read: false }] },
+    })).toEqual([]);
+    expect(collectNip29OutboxRelays({})).toEqual(NIP29_DEFAULT_OUTBOX_RELAYS);
+  });
+
+  it('scopes cached admin lookups to the requested relay without cross-relay fallback', () => {
+    const records: CachedGroupAdmins[] = [{
+      relayUrl: 'wss://other.example.com/',
+      groupId: 'pizza',
+      admins: [hex('a')],
+      updatedAt: 100,
+      id: hex('1'),
+    }];
+    expect(cachedAdminsForGroup(records, 'pizza', relay)).toEqual([]);
+    expect(cachedAdminsForGroup(records, 'pizza', 'not-a-relay')).toEqual([]);
+    expect(cachedAdminsForGroup(records, 'pizza', 'wss://other.example.com')).toEqual([hex('a')]);
+    expect(cachedAdminsForGroup(records, 'pizza')).toEqual([hex('a')]);
+  });
+
+  it('orders migration authors self, friends, relay admins before slicing', () => {
+    const self = hex('f');
+    const friendA = hex('c');
+    const friendB = hex('b');
+    const adminA = hex('a');
+    const adminB = hex('d');
+    expect(orderNip29MigrationAuthors({
+      selfPubkey: self,
+      friendPubkeys: [friendA, friendB, friendA],
+      relayAdminPubkeys: [adminB, adminA],
+    })).toEqual([self, friendB, friendA, adminA, adminB]);
+    expect(orderNip29MigrationAuthors({
+      selfPubkey: self,
+      friendPubkeys: [friendA, friendB],
+      relayAdminPubkeys: [adminA, adminB],
+      maxAuthors: 3,
+    })).toEqual([self, friendB, friendA]);
+    expect(MAX_NIP29_MIGRATION_AUTHORS).toBe(150);
+  });
+
+  it('rejects prototype-reserved group ids and uses safe own-property maps', () => {
+    for (const id of ['__proto__', 'constructor', 'toString', 'valueOf', 'hasOwnProperty', 'prototype']) {
+      expect(isValidNip29GroupId(id)).toBe(false);
+      expect(parseGroupMetadata({ kind: 39000, created_at: 1, content: '', tags: [['d', id]] })).toBeNull();
+      expect(parseGroupModerationEvent({ kind: 9001, created_at: 1, content: '', tags: [['h', id], ['p', other]] })).toBeNull();
+      expect(() => buildGroupMessageTemplate({ groupId: id, content: 'hi' })).toThrow();
+      expect(() => buildGroupListTemplate({ entries: [{ groupId: id, relayUrl: relay }] })).toThrow();
+    }
+    const base = { kind: 39000 as const, createdAt: 1, children: [], private: false, restricted: false, hidden: false, closed: false, livekit: false, supportedKinds: null, name: 'x' };
+    const next = upsertBoundedGroupRecord({}, { ...base, groupId: '__proto__' });
+    expect(Object.getPrototypeOf(next)).toBe(Object.prototype);
+    expect(isOwnRecordKey(next, '__proto__')).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted')).toBe(false);
+    expect(buildGroupListTemplate({
+      entries: [{ groupId: 'ok', relayUrl: relay }],
+    }).tags).toContainEqual(['group', 'ok', relay]);
+  });
+
+  it('breaks replaceable ties by lowest id for admin cache, group records and list events', () => {
+    const idLow = hex('1');
+    const idHigh = hex('f');
+    expect(isNewerNip01Replaceable(500, idLow, 500, idHigh)).toBe(false);
+    expect(isNewerNip01Replaceable(500, idHigh, 500, idLow)).toBe(true);
+    expect(isNewerNip01Replaceable(500, idLow, 501, idHigh)).toBe(true);
+
+    let records = upsertGroupAdminCache([], {
+      relayUrl: relay,
+      groupId: 'pizza',
+      admins: [hex('a')],
+      updatedAt: 500,
+      id: idHigh,
+    });
+    records = upsertGroupAdminCache(records, {
+      relayUrl: relay,
+      groupId: 'pizza',
+      admins: [hex('b')],
+      updatedAt: 500,
+      id: idLow,
+    });
+    expect(records[0]).toMatchObject({ id: idLow, admins: [hex('b')] });
+    records = upsertGroupAdminCache(records, {
+      relayUrl: relay,
+      groupId: 'pizza',
+      admins: [hex('c')],
+      updatedAt: 500,
+      id: hex('2'),
+    });
+    expect(records[0]).toMatchObject({ id: idLow, admins: [hex('b')] });
+    const parsedTie = parseGroupAdminCache(JSON.stringify([
+      { relayUrl: relay, groupId: 'pizza', admins: [hex('d')], updatedAt: 700, id: idHigh },
+      { relayUrl: relay, groupId: 'pizza', admins: [hex('e')], updatedAt: 700, id: idLow },
+    ]));
+    expect(parsedTie[0]).toMatchObject({ id: idLow, admins: [hex('e')] });
+
+    const base = { kind: 39000 as const, createdAt: 10, children: [], private: false, restricted: false, hidden: false, closed: false, livekit: false, supportedKinds: null, name: 'x', groupId: 'g' };
+    const groupTie = upsertBoundedGroupRecord(
+      upsertBoundedGroupRecord({}, { ...base, id: idHigh }, 2),
+      { ...base, id: idLow },
+      2,
+    );
+    expect(groupTie.g.id).toBe(idLow);
+
+    const listEvent = (pubkey: string, createdAt: number, id: string): Event => ({
+      kind: 10009,
+      pubkey,
+      created_at: createdAt,
+      tags: [['group', 'pizza', relay]],
+      content: '',
+      id,
+      sig: 'f'.repeat(128),
+    });
+    let listMap = upsertBoundedListEvent({}, listEvent(hex('a'), 1, idHigh), 2);
+    listMap = upsertBoundedListEvent(listMap, listEvent(hex('a'), 1, idLow), 2);
+    expect(listMap[hex('a')].id).toBe(idLow);
+    listMap = upsertBoundedListEvent(listMap, listEvent(hex('b'), 2, hex('2')), 2);
+    listMap = upsertBoundedListEvent(listMap, listEvent(hex('c'), 3, hex('3')), 2);
+    expect(Object.keys(listMap).sort()).toEqual([hex('b'), hex('c')]);
+  });
+
+  it('bounds list event maps, group stream maps and connection event counts', () => {
+    expect(canProcessNip29Event(0)).toBe(true);
+    expect(canProcessNip29Event(MAX_NIP29_EVENTS_PER_CONNECTION - 1)).toBe(true);
+    expect(canProcessNip29Event(MAX_NIP29_EVENTS_PER_CONNECTION)).toBe(false);
+    expect(canProcessNip29Event(0, 1)).toBe(true);
+    expect(canProcessNip29Event(1, 1)).toBe(false);
+    expect(MAX_NIP29_LIST_EVENTS).toBe(200);
+
+    let streams: Record<string, string[]> = {};
+    for (let i = 0; i < MAX_NIP29_GROUP_STREAM_GROUPS + 1; i += 1) {
+      streams = prepareBoundedGroupMap(streams, `g${i}`);
+      streams = { ...streams, [`g${i}`]: [`message-${i}`] };
+    }
+    expect(Object.keys(streams)).toHaveLength(MAX_NIP29_GROUP_STREAM_GROUPS);
+    expect(isOwnRecordKey(streams, 'g0')).toBe(false);
+    expect(isOwnRecordKey(streams, `g${MAX_NIP29_GROUP_STREAM_GROUPS}`)).toBe(true);
+    const existing = prepareBoundedGroupMap(streams, `g${MAX_NIP29_GROUP_STREAM_GROUPS}`);
+    expect(existing).toBe(streams);
   });
 
   it('checks naddr relay-self mismatch and auth retry conditions', () => {

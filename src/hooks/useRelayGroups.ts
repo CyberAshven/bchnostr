@@ -20,6 +20,7 @@ import {
   MAX_NIP29_EVENT_CONTENT,
   MAX_NIP29_META_EVENTS_PER_CONNECTION,
   NIP29_ADMIN_CACHE_STORAGE_KEY,
+  canProcessNip29Event,
   NIP29_CLIENT_WRITABLE_KINDS,
   NIP29_GROUP_ADMINS_KIND,
   NIP29_GROUP_LIST_KIND,
@@ -41,10 +42,13 @@ import {
   enqueueNip29PendingEvent,
   estimateNip29EventBytes,
   getMembershipState,
+  getOwnRecordValue,
   isGroupAdmin,
+  isNewerNip01Replaceable,
   isNip29AuthRetryable,
   isNip29RelaySelfMismatch,
   isValidNip29GroupId,
+  orderNip29MigrationAuthors,
   parseGroupAdmins,
   parseGroupAdminCache,
   parseGroupList,
@@ -55,9 +59,12 @@ import {
   parseGroupLivekitParticipants,
   parseGroupPins,
   parseGroupRoles,
+  prepareBoundedGroupMap,
   selectPreviousRefs,
   serializeGroupAdminCache,
+  setOwnRecordValue,
   upsertBoundedGroupRecord,
+  upsertBoundedListEvent,
   upsertGroupAdminCache,
   validateNip29SignedEvent,
   validateNip29Tags,
@@ -174,29 +181,18 @@ function loadOutboxRelays(): string[] {
   }
 }
 
-function upsertListEvent(
-  record: Record<string, Event>,
-  event: Event,
-): Record<string, Event> {
-  const existing = record[event.pubkey];
-  if (existing) {
-    if (existing.created_at > event.created_at) return record;
-    if (existing.created_at === event.created_at && existing.id >= event.id) return record;
-  }
-  return { ...record, [event.pubkey]: event };
-}
-
 function addMessage(
   messagesByGroup: Record<string, RelayGroupMessage[]>,
   groupId: string,
   message: RelayGroupMessage,
 ): Record<string, RelayGroupMessage[]> {
-  const existing = messagesByGroup[groupId] ?? [];
-  if (existing.some((item) => item.id === message.id)) return messagesByGroup;
+  const bounded = prepareBoundedGroupMap(messagesByGroup, groupId);
+  const existing = getOwnRecordValue(bounded, groupId) ?? [];
+  if (existing.some((item) => item.id === message.id)) return bounded;
   const next = [...existing, message]
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   if (next.length > 500) next.splice(0, next.length - 500);
-  return { ...messagesByGroup, [groupId]: next };
+  return setOwnRecordValue(bounded, groupId, next);
 }
 
 function addModerationEvent(
@@ -204,12 +200,13 @@ function addModerationEvent(
   groupId: string,
   event: Event,
 ): Record<string, Event[]> {
-  const existing = moderationByGroup[groupId] ?? [];
-  if (existing.some((item) => item.id === event.id)) return moderationByGroup;
+  const bounded = prepareBoundedGroupMap(moderationByGroup, groupId);
+  const existing = getOwnRecordValue(bounded, groupId) ?? [];
+  if (existing.some((item) => item.id === event.id)) return bounded;
   const next = [...existing, event]
     .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   if (next.length > 500) next.splice(0, next.length - 500);
-  return { ...moderationByGroup, [groupId]: next };
+  return setOwnRecordValue(bounded, groupId, next);
 }
 
 function isValidGroupMessageEvent(event: Event): RelayGroupMessage | null {
@@ -252,7 +249,9 @@ export function useRelayGroups({
   const [relayInfoError, setRelayInfoError] = useState<string | null>(null);
   const [store, setStore] = useState<GroupsStore>(emptyStore);
   const [friendPubkeys, setFriendPubkeys] = useState<string[]>([]);
-  const [selectedGroupIdState, setSelectedGroupIdState] = useState<string | null>(controlledSelectedGroupId ?? null);
+  const [selectedGroupIdState, setSelectedGroupIdState] = useState<string | null>(() => (
+    controlledSelectedGroupId && isValidNip29GroupId(controlledSelectedGroupId) ? controlledSelectedGroupId : null
+  ));
   const [loading, setLoading] = useState(false);
   const [lastNotice, setLastNotice] = useState<string | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
@@ -261,7 +260,9 @@ export function useRelayGroups({
 
   const storeRef = useRef<GroupsStore>(store);
   const cachedAdminRecordsRef = useRef<CachedGroupAdmins[]>(cachedAdminRecords);
-  const selectedGroupIdRef = useRef<string | null>(controlledSelectedGroupId ?? null);
+  const selectedGroupIdRef = useRef<string | null>(
+    controlledSelectedGroupId && isValidNip29GroupId(controlledSelectedGroupId) ? controlledSelectedGroupId : null,
+  );
   const socketRef = useRef<WebSocket | null>(null);
   const sendSignedRef = useRef<((event: Event) => Promise<GroupPublishResult>) | null>(null);
   const groupSyncRef = useRef<(() => void) | null>(null);
@@ -278,9 +279,12 @@ export function useRelayGroups({
     setStore(next);
   }, [setStore]);
 
-  const selectedGroupId = controlledSelectedGroupId !== undefined
+  const rawSelectedGroupId = controlledSelectedGroupId !== undefined
     ? controlledSelectedGroupId
     : selectedGroupIdState;
+  const selectedGroupId = rawSelectedGroupId && isValidNip29GroupId(rawSelectedGroupId)
+    ? rawSelectedGroupId
+    : null;
   const relaySelfMismatch = isNip29RelaySelfMismatch(normalizedExpectedSelf, relaySelfPubkey);
   const relaySelfUnverified = Boolean(normalizedExpectedSelf && !relaySelfPubkey);
   const relaySelfMatchesExpected = !normalizedExpectedSelf || relaySelfPubkey === normalizedExpectedSelf;
@@ -309,6 +313,7 @@ export function useRelayGroups({
     let relaySelf: string | null = null;
     const pendingMetaQueue = createNip29PendingQueue<Event>();
     let metaEventsReceived = 0;
+    let nonMetaEventsReceived = 0;
     let subCounter = 0;
     let groupSub: { id: string; groupId: string } | null = null;
     let migrationSub: { id: string; key: string } | null = null;
@@ -454,7 +459,7 @@ export function useRelayGroups({
         if (parseGroupList(event)) {
           commitStore((prev) => ({
             ...prev,
-            listEventsByAuthor: upsertListEvent(prev.listEventsByAuthor, event),
+            listEventsByAuthor: upsertBoundedListEvent(prev.listEventsByAuthor, event),
           }));
         }
       }
@@ -538,6 +543,7 @@ export function useRelayGroups({
             groupId: admins.groupId,
             admins: admins.admins.map((admin) => admin.pubkey),
             updatedAt: admins.createdAt,
+            id: admins.id,
           });
           cachedAdminRecordsRef.current = updatedCache;
           persistCachedGroupAdmins(updatedCache);
@@ -663,6 +669,8 @@ export function useRelayGroups({
         processMetaEvent(event);
         return;
       }
+      if (!canProcessNip29Event(nonMetaEventsReceived)) return;
+      nonMetaEventsReceived += 1;
 
       if (event.kind === NIP29_GROUP_LIST_KIND) {
         const isSelf = normalizedUser !== null && event.pubkey === normalizedUser;
@@ -672,7 +680,7 @@ export function useRelayGroups({
         if (!parseGroupList(event)) return;
         commitStore((prev) => ({
           ...prev,
-          listEventsByAuthor: upsertListEvent(prev.listEventsByAuthor, event),
+          listEventsByAuthor: upsertBoundedListEvent(prev.listEventsByAuthor, event),
         }));
         return;
       }
@@ -854,14 +862,14 @@ export function useRelayGroups({
   // read/outbox relays. This does not use the pinned group socket or generic
   // Nostr hooks/cache, and also runs while the pinned relay is unavailable.
   useEffect(() => {
-    const authorSet = new Set<string>();
-    for (const pubkey of cachedAdminPubkeys(cachedAdminRecords)) authorSet.add(pubkey);
-    for (const pubkey of friendPubkeys) authorSet.add(pubkey);
-    if (normalizedUser) authorSet.add(normalizedUser);
-    const authors = [...authorSet]
-      .filter((pubkey) => /^[0-9a-f]{64}$/i.test(pubkey))
-      .slice(0, 150)
-      .sort();
+    const relayAdmins = normalizedRelay
+      ? cachedAdminPubkeys(cachedAdminRecords, { relayUrl: normalizedRelay })
+      : [];
+    const authors = orderNip29MigrationAuthors({
+      selfPubkey: normalizedUser,
+      friendPubkeys,
+      relayAdminPubkeys: relayAdmins,
+    });
     if (authors.length === 0) return;
     const relays = loadOutboxRelays();
     if (relays.length === 0) return;
@@ -938,15 +946,7 @@ export function useRelayGroups({
           if (event.kind !== NIP29_GROUP_LIST_KIND || !authorLookup.has(event.pubkey)) return;
           if (!parseGroupList(event)) return;
           if (cancelled || finished) return;
-          setOutboxListEventsByAuthor((prev) => {
-            const next = upsertListEvent(prev, event);
-            const keys = Object.keys(next);
-            if (keys.length <= 200) return next;
-            const trimmed = { ...next };
-            const oldest = keys.sort((a, b) => next[a].created_at - next[b].created_at);
-            for (const key of oldest.slice(0, keys.length - 200)) delete trimmed[key];
-            return trimmed;
-          });
+          setOutboxListEventsByAuthor((prev) => upsertBoundedListEvent(prev, event));
         };
         ws.onerror = finish;
         ws.onclose = finish;
@@ -966,7 +966,7 @@ export function useRelayGroups({
         }
       }
     };
-  }, [normalizedUser, friendPubkeys, cachedAdminRecords, pinnedUnavailable, refreshNonce]);
+  }, [normalizedRelay, normalizedUser, friendPubkeys, cachedAdminRecords, pinnedUnavailable, refreshNonce]);
 
   const publishTemplate = useCallback(async (template: Nip29Template): Promise<GroupPublishResult> => {
     if (!NIP29_CLIENT_WRITABLE_KINDS.has(template.kind)) {
@@ -1044,7 +1044,7 @@ export function useRelayGroups({
     if (!isValidNip29GroupId(groupId)) {
       return { accepted: false, message: 'Invalid group id', errorKind: 'invalid' };
     }
-    const messages = storeRef.current.messages[groupId] ?? [];
+    const messages = getOwnRecordValue(storeRef.current.messages, groupId) ?? [];
     const previousRefs = selectPreviousRefs(messages, normalizedUser, 6);
     let template: Nip29Template;
     try {
@@ -1108,22 +1108,30 @@ export function useRelayGroups({
   const groups = useMemo(() => Object.values(store.metadata), [store.metadata]);
   const groupTree: SubgroupTree = useMemo(() => buildSubgroupTree(groups), [groups]);
 
-  const myGroupList: GroupList | null = useMemo(() => {
+  const selfListEvent = useMemo(() => {
     if (!normalizedUser) return null;
-    const event = store.listEventsByAuthor[normalizedUser];
-    return event ? parseGroupList(event) : null;
-  }, [store.listEventsByAuthor, normalizedUser]);
+    const fromStore = getOwnRecordValue(store.listEventsByAuthor, normalizedUser);
+    const fromOutbox = getOwnRecordValue(outboxListEventsByAuthor, normalizedUser);
+    if (!fromStore) return fromOutbox ?? null;
+    if (!fromOutbox) return fromStore;
+    return isNewerNip01Replaceable(fromStore.created_at, fromStore.id, fromOutbox.created_at, fromOutbox.id)
+      ? fromOutbox
+      : fromStore;
+  }, [store.listEventsByAuthor, outboxListEventsByAuthor, normalizedUser]);
+  const myGroupList: GroupList | null = useMemo(
+    () => (selfListEvent ? parseGroupList(selfListEvent) : null),
+    [selfListEvent],
+  );
   const myGroups = useMemo(() => myGroupList?.entries ?? [], [myGroupList]);
 
   const currentRelayUrl = normalizedRelay;
   const migrationWarnings: GroupMigrationWarning[] = useMemo(() => {
     if (!currentRelayUrl) return [];
-    const combinedListEvents: Record<string, Event> = { ...outboxListEventsByAuthor };
+    let combinedListEvents: Record<string, Event> = { ...outboxListEventsByAuthor };
     for (const [pubkey, event] of Object.entries(store.listEventsByAuthor)) {
-      const existing = combinedListEvents[pubkey];
-      if (!existing || event.created_at > existing.created_at
-        || (event.created_at === existing.created_at && event.id > existing.id)) {
-        combinedListEvents[pubkey] = event;
+      const existing = getOwnRecordValue(combinedListEvents, pubkey);
+      if (!existing || isNewerNip01Replaceable(existing.created_at, existing.id, event.created_at, event.id)) {
+        combinedListEvents = setOwnRecordValue(combinedListEvents, pubkey, event);
       }
     }
     const friendSet = new Set(friendPubkeys);
@@ -1139,7 +1147,8 @@ export function useRelayGroups({
     const warnings: GroupMigrationWarning[] = [];
     for (const groupId of groupIds) {
       const groupAdmins = new Set<string>();
-      for (const admin of store.admins[groupId]?.admins ?? []) groupAdmins.add(admin.pubkey);
+      const liveAdmins = getOwnRecordValue(store.admins, groupId);
+      for (const admin of liveAdmins?.admins ?? []) groupAdmins.add(admin.pubkey);
       for (const admin of cachedAdminsForGroup(cachedAdminRecords, groupId, currentRelayUrl)) {
         groupAdmins.add(admin);
       }
@@ -1177,14 +1186,14 @@ export function useRelayGroups({
     currentRelayUrl,
   ]);
 
-  const selectedMetadata = selectedGroupId ? store.metadata[selectedGroupId] : undefined;
-  const selectedAdmins = selectedGroupId ? store.admins[selectedGroupId] : undefined;
-  const selectedMembers = selectedGroupId ? store.members[selectedGroupId] : undefined;
-  const selectedRoles = selectedGroupId ? store.roles[selectedGroupId] : undefined;
-  const selectedPins = selectedGroupId ? store.pins[selectedGroupId] : undefined;
-  const selectedMessages = selectedGroupId ? store.messages[selectedGroupId] ?? [] : [];
+  const selectedMetadata = selectedGroupId ? getOwnRecordValue(store.metadata, selectedGroupId) : undefined;
+  const selectedAdmins = selectedGroupId ? getOwnRecordValue(store.admins, selectedGroupId) : undefined;
+  const selectedMembers = selectedGroupId ? getOwnRecordValue(store.members, selectedGroupId) : undefined;
+  const selectedRoles = selectedGroupId ? getOwnRecordValue(store.roles, selectedGroupId) : undefined;
+  const selectedPins = selectedGroupId ? getOwnRecordValue(store.pins, selectedGroupId) : undefined;
+  const selectedMessages = selectedGroupId ? getOwnRecordValue(store.messages, selectedGroupId) ?? [] : [];
   const membership: MembershipState = useMemo(() => {
-    const events = selectedGroupId ? store.moderation[selectedGroupId] ?? [] : [];
+    const events = selectedGroupId ? getOwnRecordValue(store.moderation, selectedGroupId) ?? [] : [];
     return getMembershipState(events, normalizedUser ?? '', selectedGroupId ?? undefined);
   }, [store.moderation, normalizedUser, selectedGroupId]);
   const isSelectedAdmin = isGroupAdmin(selectedAdmins ?? null, normalizedUser);
