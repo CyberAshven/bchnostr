@@ -127,4 +127,55 @@ describe('NIP-CD slash invocation chips in NoteContent', () => {
     expect(screen.getByText('GM thread')).toBeInTheDocument();
     expect(screen.getByText('Hello forum')).toBeInTheDocument();
   });
+
+  it('fails closed for missing kind, author and relay scope context', () => {
+    const npub = nip19.npubEncode(target);
+    const content = `/ban nostr:${npub} repeated spam`;
+
+    // Missing event kind must not be assumed to be kind 1.
+    const missingKind = render(
+      <MemoryRouter>
+        <NoteContent content={content} tags={[]} authorPubkey={author} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId('slash-invocation')).not.toBeInTheDocument();
+    missingKind.unmount();
+
+    // Author-scoped definition without author context fails closed.
+    const authorScopedTemplate = buildSlashCommandTemplate({
+      d: 'ban-author',
+      command: 'ban',
+      title: 'Ban a user',
+      description: 'Removes a user.',
+      args: [{ name: 'target', type: 'pubkey', required: true, label: 'Who' }],
+      scopes: [`author:${author}`, 'kind:1'],
+    });
+    const authorDef = parseSlashCommand({ ...authorScopedTemplate, pubkey: author, id: hex('2') })!;
+    setSlashCommandsCache([authorDef], [], '');
+    const missingAuthor = render(
+      <MemoryRouter>
+        <NoteContent content={content} tags={[]} kind={1} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId('slash-invocation')).not.toBeInTheDocument();
+    missingAuthor.unmount();
+
+    // Relay-scoped definition without relay context fails closed even when kind/author match.
+    const relayScopedTemplate = buildSlashCommandTemplate({
+      d: 'ban-relay',
+      command: 'ban',
+      title: 'Ban a user',
+      description: 'Removes a user.',
+      args: [{ name: 'target', type: 'pubkey', required: true, label: 'Who' }],
+      scopes: ['kind:1', 'relay:wss://relay.example'],
+    });
+    const relayDef = parseSlashCommand({ ...relayScopedTemplate, pubkey: author, id: hex('3') })!;
+    setSlashCommandsCache([relayDef], [], '');
+    render(
+      <MemoryRouter>
+        <NoteContent content={content} tags={[]} kind={1} authorPubkey={author} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId('slash-invocation')).not.toBeInTheDocument();
+  });
 });

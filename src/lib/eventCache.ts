@@ -55,6 +55,8 @@ const CACHEABLE_KINDS = new Set<number>([
   1632,  // NIP-34 status closed
   1633,  // NIP-34 status draft
   9735,  // zap receipt
+  10011, // NIP-51 interests / community list
+  10992, // NIP-CD installed slash commands
   30617, // NIP-34 repository announcement
   30618, // NIP-34 repository state
   30818, // NIP-54 wiki article

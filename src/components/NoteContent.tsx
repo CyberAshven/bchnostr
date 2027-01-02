@@ -40,7 +40,7 @@ export default function NoteContent({ content, tags = [], kind, authorPubkey, co
   const slashInvocations = useMemo(() => {
     if (!content.startsWith('/') || slashDefinitions.length === 0) return [];
     return parseSlashInvocations(content, slashDefinitions, {
-      context: { kind: kind ?? 1, pubkey: authorPubkey, tags },
+      context: { kind, pubkey: authorPubkey, tags },
       installed: installedSlash,
     });
   }, [content, slashDefinitions, installedSlash, kind, authorPubkey, tags]);

@@ -22,6 +22,9 @@ export type StatusKind = typeof STATUS_KINDS[number];
 export const PATCH_MAX_BYTES = 60 * 1024;
 export const GIT_MAX_CONTENT = 64 * 1024;
 export const GIT_MAX_TAGS = 100;
+export const GIT_MAX_MAINTAINERS = 30;
+export const GIT_MAX_TOPICS = 20;
+const PARSE_MAX_TAGS = 400;
 
 const HEX64 = /^[0-9a-f]{64}$/i;
 const COMMIT_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
@@ -154,6 +157,47 @@ function cleanLabels(values: string[] | undefined, max = 20): string[] {
   return out;
 }
 
+/** Sanitize untrusted event tags without throwing; caps tag count. */
+function sanitizeTags(tags: unknown): string[][] {
+  if (!Array.isArray(tags)) return [];
+  const out: string[][] = [];
+  for (const tag of tags) {
+    if (out.length >= PARSE_MAX_TAGS) break;
+    if (!Array.isArray(tag) || tag.length === 0) continue;
+    if (!tag.every((value) => typeof value === 'string')) continue;
+    out.push(tag as string[]);
+  }
+  return out;
+}
+
+/** Parse-safe string cleanup: never throws, truncates to max. */
+function parseCleanString(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.replace(/[\r\n]+/g, ' ').trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > max ? cleaned.slice(0, max).trim() : cleaned;
+}
+
+/** Merge repo relay hints with the user's write relays without replacing them. */
+export function mergeRepoRelays(
+  repoRelays: readonly string[] | undefined,
+  userRelays: readonly string[] | undefined,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const all = [...(userRelays || []), ...(repoRelays || [])];
+  for (const raw of all) {
+    if (typeof raw !== 'string') continue;
+    const url = raw.trim();
+    if (!url || !isValidRelayUrl(url)) continue;
+    const key = url.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(url);
+  }
+  return out;
+}
+
 function cleanRepoInput(input: { repo?: string; repoOwner?: string }): { repo: RepoAddress; address: string; owner: string } {
   const parsed = parseRepoAddress(input.repo || '');
   if (!parsed) throw new Error('Repo address must be 30617:<owner-pubkey>:<d>');
@@ -277,14 +321,15 @@ export function parseRepoAnnouncement(event: {
   pubkey?: string;
   id?: string;
 }): ParsedRepoAnnouncement | null {
+  if (!event || typeof event !== 'object') return null;
   if (event.kind !== REPO_ANNOUNCEMENT_KIND) return null;
   if (!Array.isArray(event.tags)) return null;
-  if (!event.pubkey || !HEX64.test(event.pubkey)) return null;
-  const tags = event.tags.filter((t): t is string[] => Array.isArray(t) && t.every((v) => typeof v === 'string'));
+  if (typeof event.pubkey !== 'string' || !HEX64.test(event.pubkey)) return null;
+  const tags = sanitizeTags(event.tags);
   const d = tags.find((t) => t[0] === 'd')?.[1] || '';
   if (!isValidRepoDTag(d)) return null;
   const pubkey = event.pubkey.toLowerCase();
-  const name = cleanString(tags.find((t) => t[0] === 'name')?.[1], 200, 'Repo name') || d;
+  const name = parseCleanString(tags.find((t) => t[0] === 'name')?.[1], 200) || d;
   const descriptionRaw = tags.find((t) => t[0] === 'description')?.[1] || '';
   const description = descriptionRaw.replace(/[\r\n]+/g, ' ').trim().slice(0, 2000);
   const web = tags.filter((t) => t[0] === 'web' && t[1] && isValidWebUrl(t[1])).map((t) => t[1]).slice(0, 10);
@@ -295,8 +340,10 @@ export function parseRepoAnnouncement(event: {
   for (const tag of tags) {
     if (tag[0] !== 'maintainers') continue;
     for (const value of tag.slice(1)) {
+      if (maintainers.length >= GIT_MAX_MAINTAINERS) break;
       if (HEX64.test(value) && !maintainers.includes(value.toLowerCase())) maintainers.push(value.toLowerCase());
     }
+    if (maintainers.length >= GIT_MAX_MAINTAINERS) break;
   }
   const uTag = tags.find((t) => t[0] === 'u' && t[1]);
   let forkOf: RepoForkRef | undefined;
@@ -310,13 +357,14 @@ export function parseRepoAnnouncement(event: {
     if (tag[0] === 't' && tag[1]) {
       const topic = tag[1].trim().toLowerCase().slice(0, 50);
       if (topic && !topics.includes(topic)) topics.push(topic);
+      if (topics.length >= GIT_MAX_TOPICS) break;
     }
   }
   return {
     kind: REPO_ANNOUNCEMENT_KIND,
     pubkey,
     d,
-    address: repoAddress(pubkey, d),
+    address: `${REPO_ANNOUNCEMENT_KIND}:${pubkey}:${d}`,
     name,
     description,
     web,
@@ -396,8 +444,9 @@ export function parseRepoState(event: {
   pubkey?: string;
   id?: string;
 }): ParsedRepoState | null {
+  if (!event || typeof event !== 'object') return null;
   if (event.kind !== REPO_STATE_KIND || !Array.isArray(event.tags)) return null;
-  const tags = event.tags.filter((t): t is string[] => Array.isArray(t) && t.every((v) => typeof v === 'string'));
+  const tags = sanitizeTags(event.tags);
   const d = tags.find((t) => t[0] === 'd')?.[1] || '';
   if (!isValidRepoDTag(d)) return null;
   const headTag = tags.find((t) => t[0] === 'HEAD')?.[1];
@@ -535,15 +584,16 @@ export function parsePatch(event: {
   pubkey?: string;
   id?: string;
 }): ParsedPatch | null {
+  if (!event || typeof event !== 'object') return null;
   if (event.kind !== PATCH_KIND) return null;
   if (typeof event.content !== 'string' || !event.content.trim() || byteLength(event.content) > PATCH_MAX_BYTES) return null;
   if (!Array.isArray(event.tags)) return null;
-  const tags = event.tags.filter((t): t is string[] => Array.isArray(t) && t.every((v) => typeof v === 'string'));
+  const tags = sanitizeTags(event.tags);
   const aTag = tags.find((t) => t[0] === 'a' && typeof t[1] === 'string');
   const repo = aTag ? parseRepoAddress(aTag[1]) : null;
   if (!repo) return null;
   const repoOwner = repo.pubkey;
-  const repoAddress = repoAddressString(repo);
+  const repoAddress = `${REPO_ANNOUNCEMENT_KIND}:${repo.pubkey}:${repo.d}`;
   const pTags = tags.filter((t) => t[0] === 'p' && t[1] && HEX64.test(t[1])).map((t) => t[1].toLowerCase());
   const recipients = [...new Set(pTags)].filter((p) => p !== repoOwner).slice(0, 20);
   const root = tags.some((t) => t[0] === 't' && t[1] === 'root');
@@ -679,12 +729,13 @@ export function parsePullRequest(event: {
   pubkey?: string;
   id?: string;
 }): ParsedPullRequest | null {
+  if (!event || typeof event !== 'object') return null;
   if (event.kind !== PR_KIND) return null;
   if (!Array.isArray(event.tags)) return null;
   if (event.content !== undefined && typeof event.content !== 'string') return null;
   const content = typeof event.content === 'string' ? event.content : '';
   if (content.length > GIT_MAX_CONTENT) return null;
-  const tags = event.tags.filter((t): t is string[] => Array.isArray(t) && t.every((v) => typeof v === 'string'));
+  const tags = sanitizeTags(event.tags);
   const aTag = tags.find((t) => t[0] === 'a' && typeof t[1] === 'string');
   const repo = aTag ? parseRepoAddress(aTag[1]) : null;
   if (!repo) return null;
@@ -706,7 +757,7 @@ export function parsePullRequest(event: {
   return {
     kind: PR_KIND,
     repo,
-    repoAddress: repoAddressString(repo),
+    repoAddress: `${REPO_ANNOUNCEMENT_KIND}:${repo.pubkey}:${repo.d}`,
     repoOwner: repo.pubkey,
     ...(eucRaw ? { repoEuc: eucRaw } : {}),
     recipients,
@@ -800,9 +851,10 @@ export function parsePrUpdate(event: {
   pubkey?: string;
   id?: string;
 }): ParsedPrUpdate | null {
+  if (!event || typeof event !== 'object') return null;
   if (event.kind !== PR_UPDATE_KIND || !Array.isArray(event.tags)) return null;
   if (event.content !== undefined && (typeof event.content !== 'string' || event.content.length > 1024)) return null;
-  const tags = event.tags.filter((t): t is string[] => Array.isArray(t) && t.every((v) => typeof v === 'string'));
+  const tags = sanitizeTags(event.tags);
   const aTag = tags.find((t) => t[0] === 'a' && typeof t[1] === 'string');
   const repo = aTag ? parseRepoAddress(aTag[1]) : null;
   if (!repo) return null;
@@ -819,7 +871,7 @@ export function parsePrUpdate(event: {
   return {
     kind: PR_UPDATE_KIND,
     repo,
-    repoAddress: repoAddressString(repo),
+    repoAddress: `${REPO_ANNOUNCEMENT_KIND}:${repo.pubkey}:${repo.d}`,
     repoOwner: repo.pubkey,
     ...(eucRaw ? { repoEuc: eucRaw } : {}),
     recipients: [...new Set(pTags)].filter((p) => p !== repo.pubkey).slice(0, 20),
@@ -896,9 +948,10 @@ export function parseIssue(event: {
   pubkey?: string;
   id?: string;
 }): ParsedIssue | null {
+  if (!event || typeof event !== 'object') return null;
   if (event.kind !== ISSUE_KIND || !Array.isArray(event.tags)) return null;
   if (typeof event.content !== 'string' || event.content.length > GIT_MAX_CONTENT) return null;
-  const tags = event.tags.filter((t): t is string[] => Array.isArray(t) && t.every((v) => typeof v === 'string'));
+  const tags = sanitizeTags(event.tags);
   const aTag = tags.find((t) => t[0] === 'a' && typeof t[1] === 'string');
   const repo = aTag ? parseRepoAddress(aTag[1]) : null;
   if (!repo) return null;
@@ -909,7 +962,7 @@ export function parseIssue(event: {
   return {
     kind: ISSUE_KIND,
     repo,
-    repoAddress: repoAddressString(repo),
+    repoAddress: `${REPO_ANNOUNCEMENT_KIND}:${repo.pubkey}:${repo.d}`,
     repoOwner: repo.pubkey,
     ...(eucRaw ? { repoEuc: eucRaw } : {}),
     recipients: [...new Set(pTags)].filter((p) => p !== repo.pubkey).slice(0, 20),
@@ -1053,9 +1106,10 @@ export function parseStatus(event: {
   pubkey?: string;
   id?: string;
 }): ParsedStatus | null {
+  if (!event || typeof event !== 'object') return null;
   if (typeof event.kind !== 'number' || !isStatusKind(event.kind) || !Array.isArray(event.tags)) return null;
   if (event.content !== undefined && (typeof event.content !== 'string' || event.content.length > 16 * 1024)) return null;
-  const tags = event.tags.filter((t): t is string[] => Array.isArray(t) && t.every((v) => typeof v === 'string'));
+  const tags = sanitizeTags(event.tags);
   const eTags = tags.filter((t) => t[0] === 'e' && t[1] && HEX64.test(t[1]));
   const rootTag = eTags.find((t) => t[3] === 'root') || eTags.find((t) => t[3] !== 'reply');
   if (!rootTag) return null;
@@ -1144,7 +1198,8 @@ export function resolveStatus(input: StatusResolutionInput): ResolvedStatus {
   }
   candidates.sort((a, b) => {
     if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
-    return (b.id || '').localeCompare(a.id || '');
+    // NIP-01 tie-break for replaceable events: lowest event id wins.
+    return (a.id || '\uffff').localeCompare(b.id || '\uffff');
   });
   const latest = candidates[0];
   if (!latest) return defaultOpen();
@@ -1193,10 +1248,11 @@ export function parseGraspList(event: {
   content?: string;
   tags?: string[][];
 }): string[] | null {
+  if (!event || typeof event !== 'object') return null;
   if (event.kind !== GRASP_LIST_KIND || !Array.isArray(event.tags)) return null;
   const out: string[] = [];
-  for (const tag of event.tags) {
-    if (!Array.isArray(tag) || tag[0] !== 'g' || typeof tag[1] !== 'string') continue;
+  for (const tag of sanitizeTags(event.tags)) {
+    if (tag[0] !== 'g' || typeof tag[1] !== 'string') continue;
     const url = tag[1].trim();
     if (!isValidRelayUrl(url)) continue;
     if (!out.some((u) => u.toLowerCase() === url.toLowerCase())) out.push(url);

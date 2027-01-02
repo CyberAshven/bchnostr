@@ -469,7 +469,9 @@ export function matchesSlashScopes(
     const author = event.pubkey.toLowerCase();
     if (!authorScopes.some((s) => s.pubkey === author)) return false;
   }
-  if (relayScopes.length > 0 && options?.relay) {
+  if (relayScopes.length > 0) {
+    // Fail closed when the required relay context is unknown.
+    if (!options?.relay) return false;
     const relay = canonicalRelay(options.relay);
     if (!relayScopes.some((s) => canonicalRelay(s.url) === relay)) return false;
   }
@@ -636,6 +638,8 @@ export function parseSlashInvocationHead(content: string): SlashInvocationHead |
     }
     qualifierPubkey = decoded.data.toLowerCase();
     i += match[0].length;
+    // The qualifier must terminate with whitespace or end of content.
+    if (i < content.length && !/\s/.test(content[i])) return null;
   } else if (i < content.length && !/\s/.test(content[i])) {
     return null;
   }

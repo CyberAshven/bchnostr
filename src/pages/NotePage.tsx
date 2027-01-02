@@ -27,7 +27,7 @@ import { mightNeedTranslation, translateText, getLanguageName, type TranslationR
 import { timeAgo } from '../lib/utils';
 import { nip19 } from 'nostr-tools';
 import { COMMUNITY_POST_KIND, COMMUNITY_DEFINITION_KIND, communityATag } from '../lib/communities';
-import { getCommentParentIds, isNip22ReplyTarget, buildReplyToEventTemplate } from '../lib/nip22';
+import { getCommentParentIds, isNip22ReplyTargetEvent, buildReplyToEventTemplate } from '../lib/nip22';
 import { scoreReply } from '../lib/spamScore';
 import { getCachedProfile } from '../hooks/useNostrQuery';
 import { firstSeenCache } from '../components/UserBadges';
@@ -342,9 +342,10 @@ export default function NotePage() {
         ? ['imeta', `url ${att.url}`, 'm video/mp4']
         : ['imeta', `url ${att.url}`]);
 
-      // NIP-22: forum threads (kind 11), git roots and kind 1111 comment
-      // threads publish kind 1111 replies; kind 1 keeps NIP-10.
-      if (!asCommunityComment && isNip22ReplyTarget(event.kind)) {
+      // NIP-22: forum threads (kind 11), git roots and valid kind 1111
+      // comment threads publish kind 1111 replies; kind 1 and invalid
+      // kind 1111 targets fall back to NIP-10.
+      if (!asCommunityComment && isNip22ReplyTargetEvent(event)) {
         await publish(buildReplyToEventTemplate(event, fullContent, {
           extraTags: [...mentionTags, ...attachmentTags],
           createdAt: Math.floor(Date.now() / 1000),
@@ -866,7 +867,7 @@ function ReplyThread({
         ? ['imeta', `url ${att.url}`, 'm video/mp4']
         : ['imeta', `url ${att.url}`]);
 
-      if (!asCommunityComment && isNip22ReplyTarget(event.kind)) {
+      if (!asCommunityComment && isNip22ReplyTargetEvent(event)) {
         await publish(buildReplyToEventTemplate(event, fullContent, {
           extraTags: [...mentionTags, ...attachmentTags],
           createdAt: Math.floor(Date.now() / 1000),
