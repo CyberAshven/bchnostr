@@ -39,7 +39,8 @@ import { BCHAT_TAG, addBchatProfileTags, isBchatTagged } from '../lib/bchat';
 import { isUnknownEventKind } from '../lib/nip31';
 import TorrentCard from './TorrentCard';
 import UnknownEventCard from './UnknownEventCard';
-import { useEventDeleted, markEventDeleted } from '../lib/eventDeletions';
+import { useEventDeleted, markEventDeleted, buildDeletionEventTags } from '../lib/eventDeletions';
+import { appendEditDeletionTags, buildNoteEditTemplate, getNoteEditHistory, markNoteEdit, useNoteEdit } from '../lib/noteEdits';
 import UserStatusPill from './UserStatusPill';
 import BridgedBadge from './BridgedBadge';
 import BotBadge from './BotBadge';
@@ -282,6 +283,14 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
   const [isEdited, setIsEdited] = useState(() =>
     event.tags?.some((t: string[]) => (t[0] === 'e' && t[3] === 'edit') || t[0] === '-edit-of') ?? false
   );
+  const noteEdit = useNoteEdit(event.id, event.pubkey, event.kind);
+  const editHistory = getNoteEditHistory(event.id);
+  const [showEditHistory, setShowEditHistory] = useState(false);
+  useEffect(() => {
+    if (!noteEdit || editing) return;
+    setDisplayContent(noteEdit.content);
+    setIsEdited(true);
+  }, [noteEdit, editing]);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [localLiked, setLocalLiked] = useState(false);
   const [localReposted, setLocalReposted] = useState(false);
@@ -723,10 +732,12 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
     if (!user || !isOwnPost) return;
     if (!confirm('Delete this post? This publishes a deletion request to relays.')) return;
     try {
+      const deletionTags = buildDeletionEventTags(event);
+      appendEditDeletionTags(deletionTags, event.id);
       await publish({
         kind: 5,
         content: 'Deleted by author',
-        tags: [['e', event.id], ['k', String(event.kind)]],
+        tags: deletionTags,
         created_at: Math.floor(Date.now() / 1000),
       });
       markDeleted(event.id);
@@ -748,34 +759,27 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
     setEditSaving(true);
     setEditError(null);
     try {
-      // 1. Build tags for the new version — keep everything except old edit markers.
-      // Use a custom '-' prefixed tag so it doesn't pollute relay '#e' queries
-      // (which would cause the edited version to appear as a "reply" comment
-      // under the original post).
-      const newTags = event.tags.filter(t =>
-        !(t[0] === 'e' && t[3] === 'edit') &&
-        !(t[0] === '-edit-of')
-      );
-      // Reference the original for edit history using a non-queryable tag
-      newTags.push(['-edit-of', event.id]);
+      if (event.kind === 1) {
+        // NIP-41 draft kind 1010 edit: preserve the original event id so
+        // replies, reactions, tips and boosts keep working.
+        const editEvent = await publish(buildNoteEditTemplate(event, trimmed));
+        markNoteEdit(event.id, editEvent);
+      } else {
+        // Legacy replacement flow for other regular kinds.
+        const newTags = event.tags.filter(t =>
+          !(t[0] === 'e' && t[3] === 'edit') &&
+          !(t[0] === '-edit-of')
+        );
+        newTags.push(['-edit-of', event.id]);
+        await publish({
+          kind: event.kind,
+          content: trimmed,
+          tags: newTags,
+          created_at: event.created_at,
+        });
+      }
 
-      // 2. Publish the replacement event. Keeping the original created_at
-      // preserves the post's position in the feed.
-      //
-      // IMPORTANT: We do NOT delete the original event. Deleting it would
-      // orphan all boosts, reactions (likes), replies, and tip receipts that
-      // reference the original event ID via their 'e' tags. Instead, the
-      // feed logic hides the original from display using the editedOriginalIds
-      // set (it detects the '-edit-of' tag on the new version). The original
-      // stays on relays so all references remain valid.
-      await publish({
-        kind: event.kind,
-        content: trimmed,
-        tags: newTags,
-        created_at: event.created_at,
-      });
-
-      // 3. Immediately update what's displayed — no need to wait for relay
+      // Immediately update what's displayed — no need to wait for relay
       setDisplayContent(trimmed);
       setIsEdited(true);
       setEditing(false);
@@ -1108,9 +1112,39 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
                 <NoteContent content={displayContent} tags={event.tags} kind={event.kind} authorPubkey={event.pubkey} collapsible collapseHeight={420} />
               )}
               {isEdited && (
-                <span className="text-[10px] text-muted-foreground/60 italic mt-0.5 inline-block">
-                  (edited)
-                </span>
+                editHistory.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowEditHistory(v => !v);
+                    }}
+                    className="text-[10px] text-muted-foreground/60 italic mt-0.5 inline-block hover:text-primary"
+                  >
+                    (edited{editHistory.length > 1 ? ` · ${editHistory.length} revisions` : ''})
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-muted-foreground/60 italic mt-0.5 inline-block">
+                    (edited)
+                  </span>
+                )
+              )}
+              {showEditHistory && editHistory.length > 0 && (
+                <div className="mt-2 rounded-lg border border-border bg-muted/30 p-2 space-y-1.5 text-xs">
+                  <p className="text-[10px] font-medium text-muted-foreground">Edit history</p>
+                  <div>
+                    <span className="text-[10px] text-muted-foreground">Original</span>
+                    <p className="whitespace-pre-wrap break-words">{event.content}</p>
+                  </div>
+                  {editHistory.map((revision, index) => (
+                    <div key={revision.eventId} className="border-t border-border/50 pt-1.5">
+                      <span className="text-[10px] text-muted-foreground">
+                        Revision {index + 1} · {timeAgo(revision.createdAt)}
+                      </span>
+                      <p className="whitespace-pre-wrap break-words">{revision.content}</p>
+                    </div>
+                  ))}
+                </div>
               )}
 
               {/* Translation */}

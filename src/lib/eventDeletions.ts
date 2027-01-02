@@ -35,6 +35,24 @@ export function markEventDeleted(eventId: string): void {
   notifyId(eventId);
 }
 
+/**
+ * Build NIP-09 deletion tags for an event. Regular events use e + k. Addressable
+ * events also include the a coordinate so relays delete all versions up to the
+ * request timestamp.
+ */
+export function buildDeletionEventTags(
+  event: Pick<Event, 'id' | 'kind' | 'pubkey' | 'tags'>,
+): string[][] {
+  const tags: string[][] = [['e', event.id], ['k', String(event.kind)]];
+  if (event.kind >= 30000 && event.kind < 40000) {
+    const d = Array.isArray(event.tags)
+      ? event.tags.find((tag) => Array.isArray(tag) && tag[0] === 'd' && typeof tag[1] === 'string')?.[1] ?? ''
+      : '';
+    tags.push(['a', `${event.kind}:${event.pubkey.toLowerCase()}:${d}`]);
+  }
+  return tags;
+}
+
 /** True when the event is locally deleted or confirmed deleted by its author. */
 export function isEventDeleted(eventId: string | undefined | null): boolean {
   if (!eventId) return false;

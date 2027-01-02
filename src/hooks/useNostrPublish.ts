@@ -20,6 +20,7 @@ const CLIENT_TAG = [
 // and utility addressable events (30078 — boosts, referrals, faucet, etc.).
 const CLIENT_TAG_KINDS = new Set([
   1,      // Short text note (posts, replies)
+  1010,   // Short note edit (NIP-41 draft, PR #1090)
   11,     // NIP-7D forum thread
   20,     // Picture-first event (NIP-68)
   24,     // Public message (NIP-A4)
@@ -300,7 +301,10 @@ export function useNostrPublish() {
     const mentionsOthers =
       signed.kind === 1 &&
       signed.tags?.some((t: string[]) => t[0] === 'p' && typeof t[1] === 'string');
-    const needsWideReach = isReply || mentionsOthers;
+    // NIP-09 says deletion requests should be broadcast to other relays that
+    // may have the target. NIP-41 draft kind 1010 edits use an e tag that
+    // receiving clients query, so they also need wide relay reach.
+    const needsWideReach = isReply || mentionsOthers || signed.kind === 5 || signed.kind === 1010;
     const COMMUNITY_PROPAGATION_RELAYS = [
       'wss://nos.lol',
       'wss://relay.primal.net',
