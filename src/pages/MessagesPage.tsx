@@ -1253,7 +1253,8 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, reactions, readRecei
           onMessageSent(rumor);
         }
         textSent = true;
-        setMessage('');
+        // Clear only the text that was sent; keep a draft typed while sending.
+        setMessage(current => (current.trim() === textToSend ? '' : current));
       }
       for (const media of mediaToSend) {
         const bytes = new Uint8Array(await media.file.arrayBuffer());
@@ -1267,7 +1268,8 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, reactions, readRecei
         setPendingMedia(prev => prev.filter(p => p.previewUrl !== media.previewUrl));
       }
       if (textSent || mediaToSend.length > 0) {
-        setReplyingTo(null);
+        // Keep a new reply target chosen while the send was in flight.
+        setReplyingTo(current => (current && current.id === replyTarget?.id ? null : current));
       }
     } catch (e) {
       console.error('Failed to send DM:', e instanceof Error ? e.message : 'unknown error');

@@ -27,7 +27,7 @@ import {
   createKind15FileRumor,
   encryptNip17File,
   parseKind15FileRumor,
-  uploadEncryptedFileToBlossom,
+  uploadEncryptedFileToNip96,
   type Nip17FileInfo,
 } from './nip17Media';
 
@@ -286,7 +286,7 @@ export async function sendNip17FileMessage(
   if (selfPubkey === peer) throw new Error("You can't message yourself");
   if (!fileData || fileData.byteLength === 0) throw new Error('File is empty');
   const encrypted = await encryptNip17File(fileData, options.mimeType);
-  await uploadEncryptedFileToBlossom(encrypted.encrypted, encrypted.hash, signer);
+  const contentUrl = await uploadEncryptedFileToNip96(encrypted.encrypted, encrypted.hash, signer);
   const rumor = createKind15FileRumor({
     senderPubKey: selfPubkey,
     members: [selfPubkey, peer],
@@ -297,6 +297,7 @@ export async function sendNip17FileMessage(
     width: options.width,
     height: options.height,
     replyTo: options.replyTo,
+    contentUrl,
   });
   const { wraps } = await publishNip17Rumor(rumor, signer, [peer]);
   return { rumor, wraps, file: parseKind15FileRumor(rumor) };

@@ -2242,4 +2242,6 @@ client implements in this repository.
   clears the local cache, reloads, and checks the note is rendered from the
   relay.
 
-Intentionally not implemented because they do not fit BCH: NIP-47 Nostr Wallet Connect (Lightning), NIP-57 Lightning zaps (kind 9735 receipts are still used for BCH tips and pledges), NIP-60/61 Cashu wallets and nutzaps (Bitcoin ecash), NIP-75 zap goals (Lightning) and NIP-87 Cashu/Fedimint discovery (Bitcoin ecash).
+General NIPs not implemented yet: NIP-35 Torrents, NIP-43 Relay Access Metadata and Requests, NIP-86 Relay Management API and NIP-CC Geocaching Events.
+
+Intentionally not implemented because they need Lightning or Bitcoin ecash, not BCH: NIP-47 Nostr Wallet Connect (Lightning), NIP-57 Lightning zaps (kind 9735 receipts are still used for BCH tips and pledges), NIP-60/61 Cashu wallets and nutzaps (Bitcoin ecash), NIP-75 zap goals (Lightning) and NIP-87 Cashu/Fedimint discovery (Bitcoin ecash).

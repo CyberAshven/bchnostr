@@ -16,6 +16,7 @@ import type { Nip44Signer, Rumor } from './giftwrap';
 import { NIP17_FILE_KIND } from './nip17';
 
 export const PAYTACA_BLOSSOM_SERVER = 'https://blossom.paytaca.com';
+export const NIP17_UPLOAD_BLOSSOM_SERVER = 'https://blossom.primal.net';
 
 export interface Nip17FileThumb {
   hash: string;
@@ -261,6 +262,8 @@ export interface CreateKind15FileRumorInput {
   replyTo?: string;
   thumb?: Nip17FileThumb;
   createdAt?: number;
+  /** When set, content is this https URL instead of the hash (Paytaca accepts both). */
+  contentUrl?: string;
 }
 
 /** Unsigned kind-15 file rumor in the exact minimal format Paytaca parses. */
@@ -276,10 +279,14 @@ export function createKind15FileRumor({
   replyTo,
   thumb,
   createdAt,
+  contentUrl,
 }: CreateKind15FileRumorInput): Rumor {
   const sender = senderPubKey.trim().toLowerCase();
   if (!HEX64.test(sender)) throw new Error('sender pubkey must be 64 hex characters');
   if (!HEX64.test(hash)) throw new Error('file hash must be 64 hex characters');
+  if (contentUrl !== undefined && !/^https:\/\//i.test(contentUrl)) {
+    throw new Error('file contentUrl must be https');
+  }
   if (!HEX64.test(aesKeyHex)) throw new Error('aes key must be 64 hex characters');
   if (!HEX24.test(nonceHex)) throw new Error('nonce must be 24 hex characters');
 
@@ -311,7 +318,7 @@ export function createKind15FileRumor({
     kind: NIP17_FILE_KIND,
     pubkey: sender,
     created_at: createdAt ?? Math.floor(Date.now() / 1000),
-    content: hash.toLowerCase(),
+    content: contentUrl ?? hash.toLowerCase(),
     tags,
   };
   return { ...base, id: getEventHash(base) };
@@ -351,12 +358,17 @@ export async function decryptKind15File(
   return decryptAesGcm(encrypted, info.aesKeyHex, info.nonceHex);
 }
 
-/** Upload an AES-encrypted blob to Blossom with a BUD-02 kind 24242 auth event. */
+/**
+ * Upload an AES-encrypted blob to Blossom with a BUD-02 kind 24242 auth event.
+ * Defaults to blossom.primal.net because blossom.paytaca.com rejects uploads
+ * from pubkeys outside its allowlist; Paytaca accepts the returned https URL
+ * as kind-15 content.
+ */
 export async function uploadEncryptedFileToBlossom(
   encrypted: Uint8Array,
   hashHex: string,
   signer: Pick<Nip44Signer, 'getPublicKey' | 'signEvent'>,
-  serverUrl = PAYTACA_BLOSSOM_SERVER,
+  serverUrl = NIP17_UPLOAD_BLOSSOM_SERVER,
 ): Promise<string> {
   const server = serverUrl.replace(/\/+$/, '');
   if (!/^https:\/\//i.test(server)) throw new Error('Blossom server must use https');
@@ -394,5 +406,80 @@ export async function uploadEncryptedFileToBlossom(
     try { detail = await res.text(); } catch { /* ignore */ }
     throw new Error(`Blossom upload failed: ${res.status}${detail ? ` ${detail.slice(0, 200)}` : ''}`);
   }
-  return `${server}/${hashHex.toLowerCase()}`;
+  let uploadedUrl = '';
+  try {
+    const body = await res.json() as { url?: unknown };
+    if (typeof body?.url === 'string' && /^https:\/\//i.test(body.url)) uploadedUrl = body.url;
+  } catch {
+    /* servers may omit JSON */
+  }
+  return uploadedUrl || `${server}/${hashHex.toLowerCase()}`;
+}
+
+export const NIP17_UPLOAD_NIP96_ENDPOINT = 'https://nostr.download/n96';
+
+/**
+ * Upload encrypted bytes through NIP-96 (nostr.download) and return the https
+ * file URL. Paytaca accepts an https URL as kind-15 content, and unlike
+ * blossom.paytaca.com or media Blossom servers this endpoint accepts arbitrary
+ * encrypted binary payloads without sniffing them as unsupported media.
+ */
+export async function uploadEncryptedFileToNip96(
+  encrypted: Uint8Array,
+  hashHex: string,
+  signer: Pick<Nip44Signer, 'getPublicKey' | 'signEvent'>,
+  endpoint = NIP17_UPLOAD_NIP96_ENDPOINT,
+): Promise<string> {
+  if (!/^https:\/\//i.test(endpoint)) throw new Error('NIP-96 endpoint must use https');
+  const pubkey = (await signer.getPublicKey()).toLowerCase();
+  const unsigned: UnsignedEvent = {
+    kind: 27235,
+    pubkey,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [
+      ['u', endpoint],
+      ['method', 'POST'],
+    ],
+    content: '',
+  };
+  const signed = await signer.signEvent({ ...unsigned, id: getEventHash(unsigned) });
+  if (!signed) throw new Error('Signer returned no NIP-96 auth event');
+  const auth = bytesToBase64(new TextEncoder().encode(JSON.stringify(signed)));
+  const form = new FormData();
+  form.append(
+    'file',
+    new Blob([new Uint8Array(encrypted) as unknown as BlobPart], { type: 'application/octet-stream' }),
+    `${hashHex.toLowerCase()}.bin`,
+  );
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { Authorization: `Nostr ${auth}` },
+    body: form,
+  });
+  if (!res.ok) {
+    let detail = '';
+    try { detail = await res.text(); } catch { /* ignore */ }
+    throw new Error(`NIP-96 upload failed: ${res.status}${detail ? ` ${detail.slice(0, 200)}` : ''}`);
+  }
+  interface Nip96Response {
+    url?: unknown;
+    nip94_event?: { tags?: Array<[string, string]> };
+  }
+  let data: Nip96Response | null = null;
+  try {
+    const parsed: unknown = await res.json();
+    data = parsed && typeof parsed === 'object' ? parsed as Nip96Response : null;
+  } catch {
+    data = null;
+  }
+  const tags = data?.nip94_event?.tags;
+  const tagUrl = Array.isArray(tags)
+    ? tags.find((tag) => Array.isArray(tag) && tag[0] === 'url' && typeof tag[1] === 'string')?.[1]
+    : undefined;
+  const responseUrl = data?.url;
+  const url = typeof responseUrl === 'string' ? responseUrl : tagUrl;
+  if (!url || !/^https:\/\//i.test(url)) {
+    throw new Error('NIP-96 upload response did not include an https file URL');
+  }
+  return url;
 }
