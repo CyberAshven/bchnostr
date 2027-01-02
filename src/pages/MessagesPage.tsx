@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { MessageCircle, Send, ArrowLeft, User, Lock, Search, RefreshCw, Plus, X, Camera, Loader2, Film, Play, Trash2, AlertTriangle, Shield, Check, UserPlus, Inbox } from 'lucide-react';
+import { MessageCircle, Send, ArrowLeft, User, Lock, RefreshCw, Plus, X, Camera, Loader2, Film, Play, Trash2, AlertTriangle, Shield, Check, Inbox, Reply, Pencil, Download, FileText, Eye } from 'lucide-react';
 import { nip19, type Event, type UnsignedEvent } from 'nostr-tools';
 import { useAppContext } from '../hooks/useAppContext';
 import { useNostrQuery, useNostrProfile } from '../hooks/useNostrQuery';
@@ -9,15 +9,18 @@ import VerifiedBadge from '../components/VerifiedBadge';
 import { useNostrPublish } from '../hooks/useNostrPublish';
 import { useFollows } from '../hooks/useFollows';
 import { timeAgo } from '../lib/utils';
-import { uploadMedia, UploadSizeError, type CompressionProgress } from '../lib/imageUpload';
 import { NIP17_DISCOVERY_RELAYS, nip17ConversationPeer } from '../lib/nip17';
-import { openDmInbox, type DmMessage } from '../lib/nip17Inbox';
+import { openDmInbox, type DmMessage, type DmReaction, type DmReadReceipt } from '../lib/nip17Inbox';
 import {
   getActiveNip44Signer,
   publishOwnDmRelayList,
   sendNip17Deletion,
   sendNip17DirectMessage,
+  sendNip17FileMessage,
+  sendNip17Reaction,
+  sendNip17ReadReceipts,
 } from '../lib/nip17Relay';
+import { decryptKind15File, parseKind15FileRumor, type Nip17FileInfo } from '../lib/nip17Media';
 import type { Rumor } from '../lib/giftwrap';
 
 interface WindowDmSigner {
@@ -35,6 +38,54 @@ function getWindowDmSigner(): WindowDmSigner | undefined {
 }
 
 const DM_RELAY_LIST_PUBLISHED_KEY = 'bchnostr:dm-relay-list-published';
+const DM_RECEIPTS_SENT_KEY = 'bchnostr:dm-read-receipts-sent';
+
+function getSentReadReceiptIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DM_RECEIPTS_SENT_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : []);
+  } catch { return new Set(); }
+}
+
+function persistSentReadReceiptIds(ids: Set<string>) {
+  try {
+    const recent = [...ids].slice(-5000);
+    localStorage.setItem(DM_RECEIPTS_SENT_KEY, JSON.stringify(recent));
+  } catch {}
+}
+
+function dmMessageFromRumor(
+  rumor: Rumor,
+  peer: string,
+  file?: Nip17FileInfo | null,
+): DmMessage {
+  const tags = Array.isArray(rumor.tags) ? rumor.tags : [];
+  const tag = (name: string) => {
+    const found = tags.find((t) => Array.isArray(t) && t[0] === name);
+    return found && typeof found[1] === 'string' ? found[1] : undefined;
+  };
+  const replyTo = tag('e');
+  const hasSubject = tags.some((t) => Array.isArray(t) && t[0] === 'subject');
+  let resolvedFile = file ?? null;
+  if (!resolvedFile && rumor.kind === 15) {
+    resolvedFile = parseKind15FileRumor(rumor);
+  }
+  return {
+    id: rumor.id,
+    eventId: rumor.id,
+    from: rumor.pubkey.toLowerCase(),
+    peer,
+    content: rumor.content,
+    created_at: rumor.created_at,
+    legacy: false,
+    kind: rumor.kind,
+    decrypted: true,
+    ...(replyTo ? { replyTo } : {}),
+    ...(hasSubject ? { subject: tag('subject') ?? '' } : {}),
+    ...(resolvedFile ? { file: resolvedFile } : {}),
+  };
+}
 
 // ── Per-conversation last-read tracking ───────────────────────────
 // Tracks the timestamp of the last message the user has seen in each
@@ -134,6 +185,8 @@ export default function MessagesPage() {
   const followSet = useMemo(() => new Set(follows), [follows]);
   const [convoReadTimes, setConvoReadTimes] = useState<Record<string, number>>(() => getConvoReadTimes());
   const [dmMessages, setDmMessages] = useState<DmMessage[]>([]);
+  const [dmReactions, setDmReactions] = useState<DmReaction[]>([]);
+  const [dmReadReceipts, setDmReadReceipts] = useState<DmReadReceipt[]>([]);
   const [decrypting, setDecrypting] = useState(false);
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [decryptAttempt, setDecryptAttempt] = useState(0);
@@ -220,6 +273,8 @@ export default function MessagesPage() {
       });
       if (cancelled) return;
       setDmMessages(result.messages);
+      setDmReactions(result.reactions);
+      setDmReadReceipts(result.readReceipts);
       if (result.error) {
         setDecryptError(result.error);
       } else if (result.legacyFailures > 0) {
@@ -413,26 +468,37 @@ export default function MessagesPage() {
     }
   }, [selectedPubkey, handleMarkConvoRead]);
 
-  const handleMessageSent = useCallback((rumor: Rumor) => {
+  const handleMessageSent = useCallback((rumor: Rumor, file?: Nip17FileInfo | null) => {
     if (!user) return;
     const peer = nip17ConversationPeer(rumor, user.pubkey);
     if (!peer) return;
-    const message: DmMessage = {
-      id: rumor.id,
-      eventId: rumor.id,
-      from: rumor.pubkey.toLowerCase(),
-      peer,
-      content: rumor.content,
-      created_at: rumor.created_at,
-      legacy: false,
-      kind: rumor.kind,
-      decrypted: true,
-    };
+    const message = dmMessageFromRumor(rumor, peer, file);
     setDmMessages(prev => {
       if (prev.some(m => m.id === message.id)) return prev;
       return [...prev, message].sort((a, b) => a.created_at - b.created_at);
     });
   }, [user]);
+
+  const handleMessageEdited = useCallback((targetId: string, content: string) => {
+    setDmMessages(prev => prev.map(m => (
+      m.id === targetId ? { ...m, content, edited: true } : m
+    )));
+  }, []);
+
+  const handleReactionSent = useCallback((reaction: DmReaction) => {
+    setDmReactions(prev => [
+      ...prev.filter(r => !(
+        r.targetId === reaction.targetId && r.from === reaction.from && r.emoji === reaction.emoji
+      )),
+      reaction,
+    ]);
+  }, []);
+
+  const handleReactionRemoved = useCallback((reaction: { targetId: string; from: string; emoji: string }) => {
+    setDmReactions(prev => prev.filter(r => !(
+      r.targetId === reaction.targetId && r.from === reaction.from && r.emoji === reaction.emoji
+    )));
+  }, []);
 
   if (!user) {
     return (
@@ -609,10 +675,15 @@ export default function MessagesPage() {
               myPubkey={user.pubkey}
               onBack={() => setSelectedPubkey('')}
               messages={dmMessages}
+              reactions={dmReactions}
+              readReceipts={dmReadReceipts}
               decrypting={decrypting}
               decryptError={decryptError}
               onRetry={() => setDecryptAttempt(a => a + 1)}
               onMessageSent={handleMessageSent}
+              onMessageEdited={handleMessageEdited}
+              onReactionSent={handleReactionSent}
+              onReactionRemoved={handleReactionRemoved}
             />
           )
         ) : (
@@ -837,10 +908,135 @@ function parseMessageMedia(content: string): { text: string; images: string[]; v
   return { text, images, videos };
 }
 
-function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptError, onRetry, onMessageSent }: {
+interface PendingDmMedia {
+  file: File;
+  previewUrl: string;
+  type: 'image' | 'video' | 'audio' | 'file';
+  name: string;
+}
+
+const QUICK_REACTIONS = ['👍', '❤️', '😂'];
+
+function DmFileContent({ info, onOpenImage }: {
+  info: Nip17FileInfo;
+  onOpenImage: (url: string) => void;
+}) {
+  const [fetchedUrl, setFetchedUrl] = useState<string | null>(null);
+  const [loadingState, setLoadingState] = useState(false);
+  const [errorState, setErrorState] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (info.type === 'inline') return;
+    let cancelled = false;
+    let created: string | null = null;
+    const load = async () => {
+      setLoadingState(true);
+      setErrorState(null);
+      setFetchedUrl(null);
+      try {
+        const bytes = await decryptKind15File(info);
+        if (cancelled) return;
+        const blob = new Blob([bytes as unknown as BlobPart], { type: info.mimeType || 'application/octet-stream' });
+        created = URL.createObjectURL(blob);
+        setFetchedUrl(created);
+      } catch (e) {
+        if (!cancelled) setErrorState(e instanceof Error ? e.message : 'Failed to decrypt file');
+      } finally {
+        if (!cancelled) setLoadingState(false);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [info, attempt]);
+
+  const url = info.type === 'inline' ? (info.dataUrl || null) : fetchedUrl;
+  const loading = info.type === 'inline' ? false : loadingState;
+  const error = info.type === 'inline' ? null : errorState;
+
+  const ext = (info.mimeType.split('/')[1] || 'bin').replace(/[^a-z0-9.+-]/gi, '');
+  const fileName = info.fileName || (info.hash ? `file_${info.hash.slice(0, 8)}.${ext}` : `file.${ext}`);
+  const mime = info.mimeType || '';
+
+  if (loading) {
+    return (
+      <div data-dm-file="loading" className="px-3 py-3 text-xs flex items-center gap-1.5 opacity-80">
+        <Loader2 className="w-3.5 h-3.5 animate-spin" /> Decrypting file...
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div data-dm-file="error" className="px-3 py-2 text-xs flex items-center gap-2">
+        <span className="text-red-500">{error}</span>
+        <button
+          type="button"
+          title="Retry file"
+          onClick={() => setAttempt((n) => n + 1)}
+          className="inline-flex items-center gap-1 rounded border border-current px-1.5 py-0.5 text-[10px]"
+        >
+          <RefreshCw className="w-3 h-3" /> Retry
+        </button>
+      </div>
+    );
+  }
+  if (!url) {
+    return <div data-dm-file="empty" className="px-3 py-2 text-xs opacity-70">File unavailable</div>;
+  }
+  if (mime.startsWith('image/')) {
+    return (
+      <button type="button" onClick={() => onOpenImage(url)} className="block w-full focus:outline-none">
+        <img
+          data-dm-file="image"
+          src={url}
+          alt={fileName}
+          className="w-full max-h-72 object-contain"
+          loading="lazy"
+        />
+      </button>
+    );
+  }
+  if (mime.startsWith('video/')) {
+    return (
+      <video
+        data-dm-file="video"
+        src={url}
+        controls
+        preload="metadata"
+        className="w-full max-h-72"
+      />
+    );
+  }
+  if (mime.startsWith('audio/')) {
+    return (
+      <audio data-dm-file="audio" src={url} controls className="w-full px-2 py-2" />
+    );
+  }
+  return (
+    <a
+      data-dm-file="download"
+      href={url}
+      download={fileName}
+      className="flex items-center gap-2 px-3 py-2.5 text-xs underline break-all"
+    >
+      <Download className="w-4 h-4 shrink-0" />
+      <span>{fileName}</span>
+    </a>
+  );
+}
+
+function ChatArea({ peerPubkey, myPubkey, onBack, messages, reactions, readReceipts, decrypting, decryptError, onRetry, onMessageSent, onMessageEdited, onReactionSent, onReactionRemoved }: {
   peerPubkey: string; myPubkey: string; onBack: () => void;
-  messages: DmMessage[]; decrypting: boolean; decryptError: string | null;
-  onRetry: () => void; onMessageSent: (rumor: Rumor) => void;
+  messages: DmMessage[]; reactions: DmReaction[]; readReceipts: DmReadReceipt[];
+  decrypting: boolean; decryptError: string | null;
+  onRetry: () => void;
+  onMessageSent: (rumor: Rumor, file?: Nip17FileInfo | null) => void;
+  onMessageEdited: (targetId: string, content: string) => void;
+  onReactionSent: (reaction: DmReaction) => void;
+  onReactionRemoved: (reaction: { targetId: string; from: string; emoji: string }) => void;
 }) {
   const { profile } = useNostrProfile(peerPubkey);
   const peerName = useDisplayName(peerPubkey, profile, peerPubkey.slice(0, 12));
@@ -852,10 +1048,58 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => getDeletedDMs());
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<DmMessage | null>(null);
+  const [editingMessage, setEditingMessage] = useState<DmMessage | null>(null);
+  const sentReceiptsRef = useRef<Set<string>>(new Set(getSentReadReceiptIds()));
+  const receiptInFlightRef = useRef(false);
 
-  const conversationMessages = messages
-    .filter(m => m.peer === peerPubkey && !deletedIds.has(m.id))
-    .sort((a, b) => a.created_at - b.created_at);
+  const conversationMessages = useMemo(
+    () => messages
+      .filter(m => m.peer === peerPubkey && !deletedIds.has(m.id))
+      .sort((a, b) => a.created_at - b.created_at),
+    [messages, peerPubkey, deletedIds],
+  );
+
+  let latestSubject = '';
+  for (let i = conversationMessages.length - 1; i >= 0; i -= 1) {
+    const subject = conversationMessages[i].subject;
+    if (subject && subject.trim()) {
+      latestSubject = subject.trim();
+      break;
+    }
+  }
+
+  // Mark incoming messages seen on the peer's side with wrapped kind-7 👀 receipts.
+  useEffect(() => {
+    if (decrypting) return;
+    const pending = conversationMessages
+      .filter(m => (
+        m.from === peerPubkey
+        && !m.legacy
+        && m.decrypted
+        && (m.kind === 14 || m.kind === 15)
+        && !sentReceiptsRef.current.has(m.id)
+      ))
+      .map(m => m.id);
+    if (pending.length === 0 || receiptInFlightRef.current) return;
+    const signer = getActiveNip44Signer();
+    if (!signer) return;
+    receiptInFlightRef.current = true;
+    void (async () => {
+      try {
+        for (let i = 0; i < pending.length; i += 20) {
+          const chunk = pending.slice(i, i + 20);
+          await sendNip17ReadReceipts(signer, peerPubkey, chunk);
+          chunk.forEach(id => sentReceiptsRef.current.add(id));
+          persistSentReadReceiptIds(sentReceiptsRef.current);
+        }
+      } catch (e) {
+        console.warn('Read receipt send failed:', e instanceof Error ? e.message : e);
+      } finally {
+        receiptInFlightRef.current = false;
+      }
+    })();
+  }, [conversationMessages, decrypting, peerPubkey]);
 
   // ── Delete a DM ────────────────────────────────────────────────
   const handleDelete = useCallback(async (eventId: string) => {
@@ -890,38 +1134,65 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
     setDeleting(false);
   }, [publish, conversationMessages, peerPubkey]);
 
+  const handleReact = useCallback(async (msg: DmMessage, emoji: string) => {
+    setSendError(null);
+    const signer = getActiveNip44Signer();
+    if (!signer) {
+      setSendError('NIP-44 encryption is required for reactions.');
+      return;
+    }
+    const mine = reactions.some(r => r.targetId === msg.id && r.from === myPubkey && r.emoji === emoji);
+    try {
+      const { rumor } = await sendNip17Reaction(
+        signer,
+        peerPubkey,
+        { id: msg.id, from: msg.from },
+        emoji,
+        mine,
+      );
+      if (mine) {
+        onReactionRemoved({ targetId: msg.id, from: myPubkey, emoji });
+      } else {
+        onReactionSent({
+          id: rumor.id,
+          eventId: rumor.id,
+          from: myPubkey,
+          peer: peerPubkey,
+          targetId: msg.id,
+          emoji,
+          created_at: rumor.created_at,
+        });
+      }
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : 'Failed to send reaction');
+    }
+  }, [reactions, myPubkey, peerPubkey, onReactionSent, onReactionRemoved]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [conversationMessages.length]);
 
-  // ── Media upload state ───────────────────────────────────────────
+  // ── Media selection (encrypted kind 15 on send) ──────────────────
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [pendingMedia, setPendingMedia] = useState<{ url: string; type: 'image' | 'video' | 'audio' }[]>([]);
+  const [pendingMedia, setPendingMedia] = useState<PendingDmMedia[]>([]);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
-  // ── File upload handler ──────────────────────────────────────────
-  const handleFileUpload = useCallback(async (file: File) => {
-    setUploadError(null);
-    setUploading(true);
-    setUploadProgress(0);
-    try {
-      const result = await uploadMedia(file, setUploadProgress);
-      setPendingMedia(prev => [...prev, result]);
-    } catch (err) {
-      console.error('DM media upload failed:', err);
-      setUploadError(
-        err instanceof UploadSizeError
-          ? err.message
-          : err instanceof Error ? err.message : 'Upload failed'
-      );
-    } finally {
-      setUploading(false);
-      setUploadProgress(0);
+  const handleFileUpload = useCallback((file: File) => {
+    setSendError(null);
+    if (file.size > 25 * 1024 * 1024) {
+      setSendError('File is too large (max 25 MB).');
+      return;
     }
+    const type: PendingDmMedia['type'] = file.type.startsWith('image/')
+      ? 'image'
+      : file.type.startsWith('video/')
+        ? 'video'
+        : file.type.startsWith('audio/')
+          ? 'audio'
+          : 'file';
+    const previewUrl = URL.createObjectURL(file);
+    setPendingMedia(prev => [...prev, { file, previewUrl, type, name: file.name }]);
   }, []);
 
   // ── Clipboard paste for images ──────────────────────────────────
@@ -938,7 +1209,11 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
   }, [handleFileUpload]);
 
   const removePendingMedia = (index: number) => {
-    setPendingMedia(prev => prev.filter((_, i) => i !== index));
+    setPendingMedia(prev => {
+      const target = prev[index];
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((_, i) => i !== index);
+    });
   };
 
   const handleSend = async () => {
@@ -946,39 +1221,58 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
     const hasMedia = pendingMedia.length > 0;
     if (!hasText && !hasMedia) return;
 
-    // Snapshot the content and clear the input immediately so the
-    // user doesn't have to wait for relay round-trips to see it go.
     const textToSend = message.trim();
     const mediaToSend = [...pendingMedia];
-    setMessage('');
-    setPendingMedia([]);
-    setUploadError(null);
+    const replyTarget = replyingTo;
+    const editTarget = editingMessage;
     setSendError(null);
-
     setSending(true);
+    let textSent = false;
     try {
-      // Build message: text + media URLs on separate lines
-      const parts: string[] = [];
-      if (textToSend) parts.push(textToSend);
-      for (const media of mediaToSend) {
-        parts.push(media.url);
+      if (editTarget && !textToSend) {
+        throw new Error('Message text is required for an edit.');
       }
-      const fullMessage = parts.join('\n');
-
       // New messages go out only as NIP-17 wraps. A signer without NIP-44
       // fails here; there is no silent fallback to legacy kind 4.
       const signer = getActiveNip44Signer();
       if (!signer) {
         throw new Error('NIP-44 encryption is required for private messages. The message was not sent.');
       }
-      const { rumor } = await sendNip17DirectMessage(signer, peerPubkey, fullMessage);
-      onMessageSent(rumor);
+      if (textToSend) {
+        if (editTarget) {
+          await sendNip17DirectMessage(signer, peerPubkey, textToSend, { editOf: editTarget.id });
+          onMessageEdited(editTarget.id, textToSend);
+          setEditingMessage(null);
+        } else {
+          const { rumor } = await sendNip17DirectMessage(
+            signer,
+            peerPubkey,
+            textToSend,
+            replyTarget ? { replyTo: replyTarget.id } : {},
+          );
+          onMessageSent(rumor);
+        }
+        textSent = true;
+        setMessage('');
+      }
+      for (const media of mediaToSend) {
+        const bytes = new Uint8Array(await media.file.arrayBuffer());
+        const { rumor, file } = await sendNip17FileMessage(signer, peerPubkey, bytes, {
+          mimeType: media.file.type || 'application/octet-stream',
+          fileName: media.name,
+          ...(replyTarget && !textToSend ? { replyTo: replyTarget.id } : {}),
+        });
+        onMessageSent(rumor, file);
+        URL.revokeObjectURL(media.previewUrl);
+        setPendingMedia(prev => prev.filter(p => p.previewUrl !== media.previewUrl));
+      }
+      if (textSent || mediaToSend.length > 0) {
+        setReplyingTo(null);
+      }
     } catch (e) {
       console.error('Failed to send DM:', e instanceof Error ? e.message : 'unknown error');
       setSendError(e instanceof Error ? e.message : 'The message was not sent.');
-      // Restore the message on failure so the user doesn't lose it
-      setMessage(textToSend);
-      setPendingMedia(mediaToSend);
+      if (!textSent) setMessage(textToSend);
     } finally {
       setSending(false);
     }
@@ -991,7 +1285,7 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
         <button onClick={onBack} className="md:hidden p-1 rounded-lg hover:bg-muted">
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <Link to={`/profile/${peerPubkey}`} className="flex items-center gap-2">
+        <Link to={`/profile/${peerPubkey}`} className="flex items-center gap-2 min-w-0">
           {profile?.picture ? (
             <img src={profile.picture} alt="" className="w-8 h-8 rounded-full object-cover" />
           ) : (
@@ -999,13 +1293,14 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
               <User className="w-4 h-4 text-primary/60" />
             </div>
           )}
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-1">
-              <p className="font-semibold text-sm">{peerName}</p>
+              <p className="font-semibold text-sm truncate">{peerName}</p>
               <VerifiedBadge nip05={profile?.nip05} pubkey={peerPubkey} size="xs" />
             </div>
-            <p className="text-[10px] text-muted-foreground flex items-center gap-1">
-              <Lock className="w-2.5 h-2.5" /> NIP-17 encrypted
+            <p className="text-[10px] text-muted-foreground flex items-center gap-1 min-w-0">
+              <Lock className="w-2.5 h-2.5 shrink-0" /> <span>NIP-17 encrypted</span>
+              {latestSubject && <span className="truncate">· Subject: {latestSubject}</span>}
             </p>
           </div>
         </Link>
@@ -1037,24 +1332,94 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
           </div>
         ) : (
           conversationMessages.map((msg, i) => {
-            const { text, images, videos } = parseMessageMedia(msg.content);
+            const isLegacyMedia = msg.kind !== 15 || !msg.file;
+            const { text, images, videos } = isLegacyMedia
+              ? parseMessageMedia(msg.content)
+              : { text: '', images: [], videos: [] };
             const isMine = msg.from === myPubkey;
             const isConfirming = confirmDeleteId === msg.id;
+            const messageReactions = reactions.filter(r => r.targetId === msg.id);
+            const groupedReactions = new Map<string, { count: number; mine: boolean }>();
+            for (const reaction of messageReactions) {
+              const entry = groupedReactions.get(reaction.emoji) || { count: 0, mine: false };
+              entry.count += 1;
+              if (reaction.from === myPubkey) entry.mine = true;
+              groupedReactions.set(reaction.emoji, entry);
+            }
+            const replyTarget = msg.replyTo
+              ? conversationMessages.find(m => m.id === msg.replyTo)
+              : undefined;
+            const seenByPeer = isMine
+              && !msg.legacy
+              && readReceipts.some(r => r.from === peerPubkey && r.messageIds.includes(msg.id));
 
             return (
               <div
                 key={msg.id || i}
+                data-message-id={msg.id}
                 className={`flex ${isMine ? 'justify-end' : 'justify-start'} group`}
               >
-                {/* Delete button — left of own messages */}
-                {isMine && !isConfirming && (
-                  <button
-                    onClick={() => setConfirmDeleteId(msg.id)}
-                    className="self-center mr-1.5 p-1.5 rounded-full opacity-0 group-hover:opacity-100 hover:bg-red-500/10 text-muted-foreground/40 hover:text-red-500 transition-all shrink-0"
-                    title="Delete message"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                {!isConfirming && (
+                  <div className="self-center flex items-center gap-0.5 mr-1.5 shrink-0 opacity-70 sm:opacity-0 group-hover:opacity-100 transition-opacity">
+                    <button
+                      type="button"
+                      title="Reply to message"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setReplyingTo(msg);
+                        setEditingMessage(null);
+                      }}
+                      className="p-1 rounded-full hover:bg-muted text-muted-foreground"
+                    >
+                      <Reply className="w-3 h-3" />
+                    </button>
+                    {isMine && !msg.legacy && (
+                      <button
+                        type="button"
+                        title="Edit message"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingMessage(msg);
+                          setReplyingTo(null);
+                          setMessage(msg.content);
+                        }}
+                        className="p-1 rounded-full hover:bg-muted text-muted-foreground"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    )}
+                    {QUICK_REACTIONS.map((emoji) => {
+                      const mine = messageReactions.some(r => r.from === myPubkey && r.emoji === emoji);
+                      return (
+                        <button
+                          key={emoji}
+                          type="button"
+                          data-quick-reaction={emoji}
+                          title={mine ? `Remove reaction ${emoji}` : `React with ${emoji}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleReact(msg, emoji);
+                          }}
+                          className="p-1 rounded-full hover:bg-muted text-xs leading-none"
+                        >
+                          {emoji}
+                        </button>
+                      );
+                    })}
+                    {isMine && (
+                      <button
+                        type="button"
+                        title="Delete message"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteId(msg.id);
+                        }}
+                        className="p-1 rounded-full hover:bg-red-500/10 text-muted-foreground/60 hover:text-red-500"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 <div className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} max-w-[80%] min-w-0`}>
@@ -1080,14 +1445,43 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
                   )}
 
                   <div
-                    className={`rounded-2xl text-sm ${
+                    className={`rounded-2xl text-sm overflow-hidden ${
                       isMine
                         ? 'bg-primary text-primary-foreground rounded-br-md'
                         : 'bg-muted rounded-bl-md'
                     }`}
                   >
-                    {/* Inline images */}
-                    {images.length > 0 && (
+                    {msg.replyTo && (
+                      <div className={`mx-2 mt-2 rounded-lg border-l-2 px-2 py-1 text-[11px] ${
+                        isMine
+                          ? 'border-primary-foreground/50 bg-primary-foreground/10 text-primary-foreground/85'
+                          : 'border-primary/50 bg-background/60 text-muted-foreground'
+                      }`}>
+                        <p className="font-medium truncate">
+                          {replyTarget ? (replyTarget.from === myPubkey ? 'You' : peerName) : 'Earlier message'}
+                        </p>
+                        <p className="truncate">
+                          {replyTarget
+                            ? (replyTarget.file ? '[File]' : replyTarget.content)
+                            : 'Original message unavailable'}
+                        </p>
+                      </div>
+                    )}
+                    {msg.subject !== undefined && msg.subject !== '' && (
+                      <p className={`px-3 pt-2 text-[10px] font-semibold uppercase tracking-wide ${
+                        isMine ? 'text-primary-foreground/75' : 'text-muted-foreground'
+                      }`}>
+                        Subject: {msg.subject}
+                      </p>
+                    )}
+
+                    {/* Kind 15 file messages (inline data or encrypted Blossom) */}
+                    {msg.file && (
+                      <DmFileContent info={msg.file} onOpenImage={setLightboxUrl} />
+                    )}
+
+                    {/* Inline images from plain text messages */}
+                    {isLegacyMedia && images.length > 0 && (
                       <div className={`overflow-hidden ${text ? 'rounded-t-2xl' : isMine ? 'rounded-2xl rounded-br-md' : 'rounded-2xl rounded-bl-md'} ${images.length > 1 ? 'grid grid-cols-2 gap-0.5' : ''}`}>
                         {images.map((url, j) => (
                           <button
@@ -1106,8 +1500,8 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
                       </div>
                     )}
 
-                    {/* Inline videos */}
-                    {videos.length > 0 && (
+                    {/* Inline videos from plain text messages */}
+                    {isLegacyMedia && videos.length > 0 && (
                       <div className={`overflow-hidden ${text ? 'rounded-t-2xl' : isMine ? 'rounded-2xl rounded-br-md' : 'rounded-2xl rounded-bl-md'}`}>
                         {videos.map((url, j) => (
                           <video
@@ -1128,6 +1522,12 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
                         isMine ? 'text-primary-foreground/60' : 'text-muted-foreground'
                       }`}>
                         <span>{timeAgo(msg.created_at)}</span>
+                        {msg.edited && <span>edited</span>}
+                        {seenByPeer && (
+                          <span className="inline-flex items-center gap-0.5" title="Read by recipient">
+                            <Eye className="w-3 h-3" /> Seen
+                          </span>
+                        )}
                         {msg.legacy && (
                           <span
                             className={`rounded px-1 py-px text-[9px] font-medium ${
@@ -1143,6 +1543,31 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
                       </p>
                     </div>
                   </div>
+
+                  {/* Reaction chips */}
+                  {groupedReactions.size > 0 && (
+                    <div className={`flex flex-wrap gap-1 mt-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
+                      {[...groupedReactions.entries()].map(([emoji, group]) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          data-reaction-chip={emoji}
+                          data-reaction-count={group.count}
+                          data-reaction-mine={group.mine ? 'true' : 'false'}
+                          title={group.mine ? `Remove reaction ${emoji}` : `React with ${emoji}`}
+                          onClick={() => void handleReact(msg, emoji)}
+                          className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] ${
+                            group.mine
+                              ? 'border-primary/40 bg-primary/10 text-foreground'
+                              : 'border-border bg-muted/60 text-muted-foreground'
+                          }`}
+                        >
+                          <span>{emoji}</span>
+                          <span>{group.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -1162,50 +1587,65 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
         </div>
       )}
 
-      {/* Media preview strip */}
-      {(pendingMedia.length > 0 || uploadError) && (
-        <div className="border-t border-border px-3 pt-2 pb-1">
-          {uploadError && (
-            <div className="flex items-center gap-2 mb-2 px-2 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20">
-              <p className="text-xs text-red-500 flex-1">{uploadError}</p>
-              <button onClick={() => setUploadError(null)} className="text-red-500 hover:text-red-400">
-                <X className="w-3.5 h-3.5" />
-              </button>
+      {/* Reply / edit bar */}
+      {(replyingTo || editingMessage) && (
+        <div className="border-t border-border px-3 pt-2">
+          <div className="flex items-center gap-2 rounded-lg bg-muted px-2.5 py-1.5 text-xs">
+            {editingMessage ? <Pencil className="w-3.5 h-3.5 shrink-0 text-primary" /> : <Reply className="w-3.5 h-3.5 shrink-0 text-primary" />}
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-[11px]">
+                {editingMessage ? 'Editing message' : `Replying to ${replyingTo?.from === myPubkey ? 'yourself' : peerName}`}
+              </p>
+              <p className="truncate text-[11px] text-muted-foreground">
+                {editingMessage ? editingMessage.content : (replyingTo?.file ? '[File]' : replyingTo?.content)}
+              </p>
             </div>
-          )}
-          {pendingMedia.length > 0 && (
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {pendingMedia.map((media, i) => (
-                <div key={i} className="relative shrink-0 group">
-                  {media.type === 'image' ? (
-                    <img src={media.url} alt="" className="w-16 h-16 rounded-lg object-cover border border-border" />
-                  ) : media.type === 'video' ? (
-                    <div className="w-16 h-16 rounded-lg border border-border bg-muted flex items-center justify-center">
-                      <Play className="w-6 h-6 text-muted-foreground" />
-                    </div>
-                  ) : (
-                    <div className="w-16 h-16 rounded-lg border border-border bg-muted flex items-center justify-center">
-                      <Film className="w-6 h-6 text-muted-foreground" />
-                    </div>
-                  )}
-                  <button
-                    onClick={() => removePendingMedia(i)}
-                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-500 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 sm:opacity-100 transition-opacity shadow"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+            <button
+              type="button"
+              title="Cancel reply"
+              onClick={() => {
+                if (editingMessage) setMessage('');
+                setEditingMessage(null);
+                setReplyingTo(null);
+              }}
+              className="p-1 rounded-full hover:bg-background text-muted-foreground"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Upload progress bar */}
-      {uploading && (
-        <div className="px-3">
-          <div className="h-1 bg-muted rounded-full overflow-hidden">
-            <div className="h-full bg-primary rounded-full transition-all duration-300" style={{ width: `${uploadProgress}%` }} />
+      {/* Media preview strip */}
+      {pendingMedia.length > 0 && (
+        <div className="border-t border-border px-3 pt-2 pb-1">
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {pendingMedia.map((media, i) => (
+              <div key={i} className="relative shrink-0 group">
+                {media.type === 'image' ? (
+                  <img src={media.previewUrl} alt={media.name} className="w-16 h-16 rounded-lg object-cover border border-border" />
+                ) : media.type === 'video' ? (
+                  <div className="w-16 h-16 rounded-lg border border-border bg-muted flex items-center justify-center">
+                    <Play className="w-6 h-6 text-muted-foreground" />
+                  </div>
+                ) : media.type === 'audio' ? (
+                  <div className="w-16 h-16 rounded-lg border border-border bg-muted flex items-center justify-center">
+                    <Film className="w-6 h-6 text-muted-foreground" />
+                  </div>
+                ) : (
+                  <div className="w-16 h-16 rounded-lg border border-border bg-muted flex items-center justify-center">
+                    <FileText className="w-6 h-6 text-muted-foreground" />
+                  </div>
+                )}
+                <button
+                  onClick={() => removePendingMedia(i)}
+                  title="Remove attachment"
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-500 text-white flex items-center justify-center opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity shadow"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -1217,9 +1657,9 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*,image/heic,image/heif,video/mp4,video/webm,video/quicktime,video/*"
+            accept="image/*,image/heic,image/heif,video/mp4,video/webm,video/quicktime,video/*,audio/*,application/pdf"
             className="hidden"
-            onChange={async (e) => {
+            onChange={(e) => {
               const file = e.target.files?.[0];
               if (!file) return;
               e.target.value = '';
@@ -1230,15 +1670,10 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
           {/* Media upload button */}
           <button
             onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
-            className={`p-2.5 rounded-full transition-colors shrink-0 mb-0.5 ${
-              uploading
-                ? 'text-primary'
-                : 'text-muted-foreground hover:text-primary hover:bg-primary/5'
-            }`}
+            className="p-2.5 rounded-full transition-colors shrink-0 mb-0.5 text-muted-foreground hover:text-primary hover:bg-primary/5"
             title="Send image or video"
           >
-            {uploading ? <Loader2 className="w-5 h-5 animate-spin" /> : <Camera className="w-5 h-5" />}
+            <Camera className="w-5 h-5" />
           </button>
 
           <textarea
@@ -1264,9 +1699,10 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
           <button
             onClick={handleSend}
             disabled={(!message.trim() && pendingMedia.length === 0) || sending}
+            title={editingMessage ? 'Save edit' : 'Send message'}
             className="p-2.5 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors shrink-0 mb-0.5"
           >
-            <Send className="w-4 h-4" />
+            {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           </button>
         </div>
       </div>
@@ -1294,4 +1730,3 @@ function ChatArea({ peerPubkey, myPubkey, onBack, messages, decrypting, decryptE
     </>
   );
 }
-

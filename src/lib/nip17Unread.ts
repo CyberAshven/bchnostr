@@ -4,6 +4,7 @@
 import type { Event } from 'nostr-tools';
 import { isSignerUnavailableError } from './directMessage';
 import { nip17ConversationPeer, unwrapNip17Wrap, type Nip44Decryptor } from './nip17';
+import { parseKind15FileRumor } from './nip17Media';
 
 export interface IncomingNip17Meta {
   id: string;
@@ -35,10 +36,16 @@ export async function collectIncomingNip17(
     if (meta === undefined) {
       try {
         const { rumor } = await unwrapNip17Wrap(wrap, signer as unknown as Nip44Decryptor);
-        if (
-          (rumor.kind !== 14 && rumor.kind !== 15)
-          || (rumor.kind === 15 && !/^data:/i.test(rumor.content.trim()))
-        ) {
+        if (rumor.kind !== 14 && rumor.kind !== 15) {
+          cache.set(cacheKey, null);
+          continue;
+        }
+        if (rumor.kind === 14 && rumor.tags.some((t) => t[0] === 'edit')) {
+          // Edits update an existing message; they are not a new unread item.
+          cache.set(cacheKey, null);
+          continue;
+        }
+        if (rumor.kind === 15 && !parseKind15FileRumor(rumor)) {
           cache.set(cacheKey, null);
           continue;
         }

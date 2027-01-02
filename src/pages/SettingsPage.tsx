@@ -285,8 +285,9 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
       setNip05(relayProfile.nip05);
     if (!touchedRef.current.has('lud16') && !lud16 && relayProfile.lud16)
       setLud16(relayProfile.lud16);
-    if (!touchedRef.current.has('bchAddress') && !bchAddress && relayProfile.bch_address)
-      setBchAddress(relayProfile.bch_address.replace(/^bitcoincash:/i, ''));
+    if (!touchedRef.current.has('bchAddress') && !bchAddress && (relayProfile.bch_address || relayProfile.cashaddr)) {
+      setBchAddress(String(relayProfile.bch_address || relayProfile.cashaddr).replace(/^bitcoincash:/i, ''));
+    }
     if (!touchedRef.current.has('website') && !website && relayProfile.website)
       setWebsite(relayProfile.website);
     if (!touchedRef.current.has('bot') && relayProfile.bot === true)
@@ -486,6 +487,7 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
         nip05: keepIfBlank('nip05', nip05),
         lud16,
         bch_address: bareAddr,
+        cashaddr: bareAddr ? `bitcoincash:${bareAddr.toLowerCase()}` : '',
       });
       await publish({
         kind: 0,

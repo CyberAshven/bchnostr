@@ -284,7 +284,7 @@ async function lookupPubkeyByBCHAddress(bchAddress: string): Promise<string | nu
               } else if (data[1] === subB && ev.kind === 0) {
                 try {
                   const profile = JSON.parse(ev.content || '{}');
-                  const profileAddr = (profile.bch_address || profile.bitcoin_cash_address || '').trim().toLowerCase().replace(/^bitcoincash:/i, '');
+                  const profileAddr = (profile.bch_address || profile.cashaddr || profile.bitcoin_cash_address || '').trim().toLowerCase().replace(/^bitcoincash:/i, '');
                   if (profileAddr && profileAddr === naked) { ws.close(); resolveOnce(ev.pubkey); }
                 } catch {}
               }

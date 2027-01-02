@@ -137,6 +137,45 @@ describe('collectIncomingNip17', () => {
     }]);
   });
 
+
+  it('counts Paytaca encrypted kind 15 files but not edit rumors', async () => {
+    const at = 1700000300;
+    const original = createUnsignedKind14({
+      content: 'hello',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+      createdAt: at,
+    });
+    const edit = createUnsignedKind14({
+      content: 'hello edited',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+      editOf: original.id,
+      createdAt: at + 1,
+    });
+    const packed = new Uint8Array(44);
+    packed.fill(3, 0, 32);
+    packed.fill(4, 32, 44);
+    const d = btoa(String.fromCharCode(...packed));
+    const file = manualRumor({
+      kind: 15,
+      pubkey: alicePk,
+      created_at: at + 2,
+      tags: [['p', bobPk], ['d', d], ['m', 'image/png']],
+      content: 'a'.repeat(64),
+    });
+    const list = await collectIncomingNip17(
+      [
+        ...(await createNip17GiftWraps(original, alice, [bobPk])),
+        ...(await createNip17GiftWraps(edit, alice, [bobPk])),
+        ...(await createNip17GiftWraps(file, alice, [bobPk])),
+      ],
+      bobPk,
+      bob,
+    );
+    expect(list.map((m) => m.id).sort()).toEqual([original.id, file.id].sort());
+  });
+
   it('ignores a wrap whose inner sender is not the seal signer', async () => {
     const forged = createUnsignedKind14({
       content: 'forged',

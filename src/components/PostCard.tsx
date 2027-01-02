@@ -35,6 +35,8 @@ import { buildHighlightTemplate } from '../lib/nip84';
 import { pictureGalleryContent } from '../lib/nip68';
 import { NIP22_ROOT_KINDS, isNip22ReplyTargetEvent, buildReplyToEventTemplate } from '../lib/nip22';
 import { isBotProfile } from '../lib/nip24';
+import { BCHAT_TAG, addBchatProfileTags, isBchatTagged } from '../lib/bchat';
+import { useEventDeleted, markEventDeleted } from '../lib/eventDeletions';
 import UserStatusPill from './UserStatusPill';
 import BridgedBadge from './BridgedBadge';
 import BotBadge from './BotBadge';
@@ -147,7 +149,10 @@ export function fetchDeletionsForUser(pubkey: string) {
           if (data[0] === 'EVENT' && data[2]) {
             const ev = data[2];
             for (const tag of ev.tags || []) {
-              if (tag[0] === 'e') _deletedIds.add(tag[1]);
+              if (tag[0] === 'e') {
+                _deletedIds.add(tag[1]);
+                markEventDeleted(tag[1]);
+              }
             }
           }
           if (data[0] === 'EOSE') {
@@ -164,6 +169,7 @@ export function fetchDeletionsForUser(pubkey: string) {
 /** Mark an event as deleted locally (called after publishing kind 5) */
 export function markDeleted(eventId: string) {
   _deletedIds.add(eventId);
+  markEventDeleted(eventId);
 }
 
 /** Check if an event has been deleted */
@@ -261,7 +267,9 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
   const communityReplyBlocked = isCommunityPost && !isCommunityMember;
   const [showMenu, setShowMenu] = useState(false);
   const [confirmMute, setConfirmMute] = useState(false);
-  const [deleted, setDeleted] = useState(() => isDeletedEvent(event.id));
+  const [deletedLocally, setDeletedLocally] = useState(() => isDeletedEvent(event.id));
+  const deletedByNip09 = useEventDeleted(event.id, event.pubkey);
+  const deleted = deletedLocally || deletedByNip09;
   const [editing, setEditing] = useState(false);
   const [editContent, setEditContent] = useState(event.content);
   const [editSaving, setEditSaving] = useState(false);
@@ -527,11 +535,21 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
     setLocalReposted(true);
     try {
       const relayHint = getRelays()[0] || '';
+      const repostTags: string[][] = [['e', event.id, relayHint], ['p', event.pubkey]];
+      if (isBchatTagged(event.tags)) {
+        repostTags.push(['t', BCHAT_TAG]);
+        addBchatProfileTags(repostTags, {
+          name: user.name,
+          displayName: user.display_name,
+          picture: user.picture,
+          bchAddress: user.bchAddress,
+        });
+      }
       await publish({
         kind: 6,
         // NIP-70: reposts of protected events must not embed the event JSON.
         content: isProtectedEvent(event.tags) ? '' : JSON.stringify(event),
-        tags: [['e', event.id, relayHint], ['p', event.pubkey]],
+        tags: repostTags,
         created_at: Math.floor(Date.now() / 1000),
       });
     } catch (e) {
@@ -709,7 +727,7 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
         created_at: Math.floor(Date.now() / 1000),
       });
       markDeleted(event.id);
-      setDeleted(true);
+      setDeletedLocally(true);
       setShowMenu(false);
     } catch (e) {
       console.error('Delete failed:', e);

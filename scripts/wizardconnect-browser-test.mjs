@@ -20,6 +20,7 @@ import { mnemonicToSeedSync } from '@scure/bip39';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_MESSAGE = 'Hello World from NIP-06 on BCHNostr using WizardConnect';
+const TEST_BCH_ADDRESS = 'qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a';
 const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const TEST_NIP06_PATH = "m/44'/1237'/0'/0/0";
 
@@ -806,6 +807,7 @@ async function run() {
     await app.evaluate(setFieldByPlaceholderExpression('alice', 'browseralice'));
     await app.evaluate(setFieldByPlaceholderExpression('Alice BCH', 'Browser Alice'));
     await app.evaluate(setFieldByPlaceholderExpression('https://example.com', 'https://browser.example.com'));
+    await app.evaluate(setFieldByPlaceholderExpression('q... (CashAddr format)', TEST_BCH_ADDRESS));
     await app.evaluate(checkLabelCheckboxExpression('Bot account'));
     await app.evaluate(setSelectorValueExpression('input[aria-label="Birthday year"]', '1990'));
     await app.evaluate(setSelectorValueExpression('input[aria-label="Birthday month"]', '5'));
@@ -823,7 +825,9 @@ async function run() {
           && profile.birthday
           && profile.birthday.year === 1990
           && profile.birthday.month === 5
-          && profile.birthday.day === 14;
+          && profile.birthday.day === 14
+          && profile.bch_address === 'qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a'
+          && profile.cashaddr === 'bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a';
       } catch {
         return false;
       }

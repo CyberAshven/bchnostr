@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BCHAT_TAG,
   addBchatCompatTag,
+  addBchatProfileTags,
   contentHasBchatHashtag,
   isBchatTagged,
   needsBchatCompatTag,
@@ -32,6 +33,29 @@ describe('bChat compatibility tags', () => {
     expect(addBchatCompatTag(fromParent, 'reply without hashtag', [['t', 'BCHAT']])).toBe(true);
     expect(fromParent).toContainEqual(['t', BCHAT_TAG]);
     expect(needsBchatCompatTag('reply without hashtag', [['t', 'BCHAT']])).toBe(true);
+  });
+
+  it('adds bChat profile and cashaddr tags without duplicates', () => {
+    const tags: string[][] = [];
+    addBchatProfileTags(tags, {
+      name: 'browseralice',
+      displayName: 'Browser Alice',
+      picture: 'https://browser.example.com/avatar.png',
+      bchAddress: 'bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a',
+    });
+    expect(tags).toEqual([
+      ['name', 'browseralice'],
+      ['handle', 'Browser Alice'],
+      ['profilePic', 'https://browser.example.com/avatar.png'],
+      ['cashaddr', 'bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a'],
+    ]);
+    addBchatProfileTags(tags, { name: 'other', picture: 'javascript:alert(1)' });
+    expect(tags).toEqual([
+      ['name', 'browseralice'],
+      ['handle', 'Browser Alice'],
+      ['profilePic', 'https://browser.example.com/avatar.png'],
+      ['cashaddr', 'bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a'],
+    ]);
   });
 
   it('does not duplicate the tag or add it to unrelated events', () => {
