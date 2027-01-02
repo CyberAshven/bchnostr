@@ -44,6 +44,7 @@ export const NIP06_IDENTITY_PATH = "m/44'/1237'/0'/0/0";
 const STORAGE_KEY = 'bchnostr:wizardconnect-nip06';
 const LEGACY_SESSION_KEY = 'wizardconnect-session';
 const REQUEST_TIMEOUT_MS = 5 * 60_000;
+const RECONNECT_WAIT_MS = 8_000;
 const DISCONNECT_TIMEOUT_MS = 2_000;
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -698,8 +699,8 @@ export class WizardConnectNip06Session {
     validate: (response: ProtocolMessage) => T,
     timeoutMs = REQUEST_TIMEOUT_MS,
   ): Promise<T> {
-    const manager = this.manager;
-    const client = this.client;
+    let manager = this.manager;
+    let client = this.client;
     if (!manager || !client || !this.identityPubkey) {
       throw new WizardConnectRequestError(
         'The BCH wallet is not connected. Connect it with WizardConnect and try again.',
@@ -707,10 +708,27 @@ export class WizardConnectNip06Session {
       );
     }
     if (!client.isConnected()) {
-      throw new WizardConnectRequestError(
-        'The BCH wallet relay is reconnecting. Open your wallet and try again.',
-        'reconnecting',
-      );
+      // After a page reload the relay client can be between reconnect attempts.
+      // Give it a short window so signer calls do not fail on that race.
+      const deadline = Date.now() + Math.min(RECONNECT_WAIT_MS, timeoutMs);
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        manager = this.manager;
+        client = this.client;
+        if (!manager || !client || !this.identityPubkey) {
+          throw new WizardConnectRequestError(
+            'The BCH wallet is not connected. Connect it with WizardConnect and try again.',
+            'not_connected',
+          );
+        }
+        if (client.isConnected()) break;
+      }
+      if (!client.isConnected()) {
+        throw new WizardConnectRequestError(
+          'The BCH wallet relay is reconnecting. Open your wallet and try again.',
+          'reconnecting',
+        );
+      }
     }
     const sequence = manager.nextSequence();
     const key = `${responseAction}:${sequence}`;

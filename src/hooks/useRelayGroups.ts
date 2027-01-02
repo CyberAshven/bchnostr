@@ -414,7 +414,14 @@ export function useRelayGroups({
       authPendingCount += 1;
       authChain = authChain.then(async () => {
         try {
-          const ok = await answerRelayAuth(authWs, relayUrl, challenge);
+          let ok = false;
+          for (let attempt = 0; attempt < 10 && !ok; attempt += 1) {
+            if (cancelled || authGen !== generationRef.current || authWs.readyState !== WebSocket.OPEN) return;
+            ok = await answerRelayAuth(authWs, relayUrl, challenge);
+            if (!ok && attempt < 9) {
+              await new Promise((resolve) => setTimeout(resolve, 500));
+            }
+          }
           if (cancelled || authGen !== generationRef.current) return;
           if (!ok) {
             for (const pending of [...pendingMap.values()]) {

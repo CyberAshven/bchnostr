@@ -600,18 +600,40 @@ const checkLabelCheckboxExpression = (text) => `(() => {
   return input.checked;
 })()`;
 
+let currentAppLogs = [];
+
 async function gotoLoggedIn(app, url, label) {
-  await app.navigate(url);
-  await waitFor(
-    () => app.evaluate(`(() => {
-      const loggedIn = ![...document.querySelectorAll('button')]
-        .some((button) => (button.textContent || '').trim() === 'Log In');
-      return document.readyState === 'complete' && loggedIn;
-    })()`),
-    `${label} (logged-in shell)`,
-    30000,
-    150,
-  );
+  const walletReadyCount = () => currentAppLogs
+    .filter((line) => line.includes('Received message wallet_ready from relay')).length;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const readyBefore = walletReadyCount();
+    await app.navigate(url);
+    await waitFor(
+      () => app.evaluate(`(() => {
+        const loggedIn = ![...document.querySelectorAll('button')]
+          .some((button) => (button.textContent || '').trim() === 'Log In');
+        return document.readyState === 'complete' && loggedIn;
+      })()`),
+      `${label} (logged-in shell)`,
+      30000,
+      150,
+    );
+    // A full page load restores the saved WizardConnect pairing; wait until
+    // the local signer page answers wallet_ready before interacting.
+    try {
+      await waitFor(
+        () => walletReadyCount() > readyBefore,
+        `${label} WizardConnect reconnect`,
+        8000,
+        150,
+      );
+      await sleep(200);
+      return;
+    } catch {
+      if (attempt === 2) break;
+    }
+  }
+  throw new Error(`${label}: WizardConnect did not reconnect after reload`);
 }
 
 async function waitForBodyText(app, text, label, timeoutMs = 30000) {
@@ -642,6 +664,7 @@ async function run() {
   let chrome;
   let cdp;
   const appLogs = [];
+  currentAppLogs = appLogs;
   const walletLogs = [];
   try {
     vite = await startVite(relay.url);
