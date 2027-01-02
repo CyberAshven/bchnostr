@@ -15,5 +15,38 @@ export const RELAY_BLOCKLIST = [
 ];
 
 export function isRelayAllowed(url: string): boolean {
-  return !RELAY_BLOCKLIST.some((blocked) => url.includes(blocked));
+  const lower = url.toLowerCase();
+  return !RELAY_BLOCKLIST.some((blocked) => lower.includes(blocked));
+}
+
+/**
+ * Normalize a relay WebSocket URL (RFC 3986-style scheme/host casing, default
+ * port removal, dot-segment resolution and fragment stripping). Returns null
+ * for non-ws(s) URLs, credentials, oversized values or blocklisted hosts.
+ */
+export function normalizeRelayUrl(
+  raw: string,
+  options: { wssOnly?: boolean } = {},
+): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const url = new URL(trimmed);
+    if (options.wssOnly ? url.protocol !== 'wss:' : url.protocol !== 'wss:' && url.protocol !== 'ws:') {
+      return null;
+    }
+    if (url.username || url.password) return null;
+    if (!url.hostname) return null;
+    url.hash = '';
+    const normalized = url.toString();
+    if (!isRelayAllowed(normalized)) return null;
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeWssRelayUrl(raw: string): string | null {
+  return normalizeRelayUrl(raw, { wssOnly: true });
 }

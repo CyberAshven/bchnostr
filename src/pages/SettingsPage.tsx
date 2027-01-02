@@ -38,6 +38,8 @@ import {
   refreshDirectory, getDirectoryNames, buildDirectoryJson,
 } from '../lib/nip05verify';
 import Nip05StatusSection from '../components/Nip05Status';
+import NsiteManifestSection from '../components/NsiteManifestSection';
+import RelayLiveness from '../components/RelayLiveness';
 import {
   auditClaims, describeVerdict, isSuspicious, type AuditResult,
 } from '../lib/paymentAudit';
@@ -131,7 +133,7 @@ export default function SettingsPage() {
         {activeTab === 'security' && <SecuritySettings user={user} />}
         {activeTab === 'relays' && <RelaySettings />}
         {activeTab === 'wallet' && <WalletSettings />}
-        {activeTab === 'media' && <MediaSettings />}
+        {activeTab === 'media' && <MediaSettings userPubkey={user.pubkey} />}
         {activeTab === 'muted' && (
           <>
             <MutedUsersSettings />
@@ -2781,6 +2783,7 @@ function RelaySettings() {
                   )}
                 </>
               )}
+              <RelayLiveness relayUrl={relay.url} />
             </div>
           )}
           </React.Fragment>
@@ -5138,7 +5141,7 @@ function ManualVerificationSettings() {
   );
 }
 
-function MediaSettings() {
+function MediaSettings({ userPubkey }: { userPubkey: string }) {
   return (
     <div className="space-y-6">
       {/* Upload limits info */}
@@ -5264,6 +5267,8 @@ function MediaSettings() {
           ))}
         </div>
       </div>
+
+      <NsiteManifestSection pubkey={userPubkey} />
     </div>
   );
 }
