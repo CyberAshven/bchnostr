@@ -157,8 +157,9 @@ export function prefetchBCHAddress(pubkey: string): Promise<string | null> {
                 if (ev.created_at > bestKind0CreatedAt) {
                   try {
                     const profile = JSON.parse(ev.content);
-                    if (profile.bch_address && typeof profile.bch_address === 'string') {
-                      bestKind0Addr = profile.bch_address.trim();
+                    const rawAddress = profile.bch_address || profile.cashaddr || profile.bitcoin_cash_address;
+                    if (typeof rawAddress === 'string' && rawAddress.trim()) {
+                      bestKind0Addr = rawAddress.trim();
                       bestKind0CreatedAt = ev.created_at;
                     }
                   } catch {}

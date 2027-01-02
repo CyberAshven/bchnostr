@@ -19,8 +19,12 @@ import {
   createDeletionRumor,
   createKind10050,
   createNip17GiftWraps,
+  createReactionRumor,
+  createReadReceiptRumor,
   createUnsignedKind14,
   nip17ConversationPeer,
+  NIP17_READ_RECEIPT_EMOJI,
+  NIP17_REACTION_KIND,
   NIP17_DM_RELAY_LIST_KIND,
   parseKind10050,
   unwrapNip17Wrap,
@@ -334,6 +338,89 @@ describe('NIP-17 DM sending and validation', () => {
     expect(nip17ConversationPeer(incoming, bobPk)).toBe(alicePk);
     expect(nip17ConversationPeer(incoming, alicePk)).toBe(bobPk);
     expect(nip17ConversationPeer({ pubkey: alicePk, tags: [['p', alicePk]] }, alicePk)).toBeNull();
+  });
+
+
+  it('builds Paytaca-shaped wrapped reaction and read receipt rumors', async () => {
+    const targetId = 'c'.repeat(64);
+    const reaction = createReactionRumor({
+      senderPubKey: alicePk,
+      targetMessageId: targetId,
+      targetAuthorPubKey: bobPk,
+      emoji: '👍',
+      createdAt: 1798831491,
+    });
+    expect(reaction).toMatchObject({
+      kind: NIP17_REACTION_KIND,
+      pubkey: alicePk,
+      content: '👍',
+      tags: [
+        ['e', targetId, '', bobPk],
+        ['p', bobPk, ''],
+        ['k', '14'],
+      ],
+    });
+    expect(reaction.id).toBe(getEventHash(reaction as UnsignedEvent));
+
+    const removal = createReactionRumor({
+      senderPubKey: alicePk,
+      targetMessageId: targetId,
+      targetAuthorPubKey: bobPk,
+      emoji: '👍',
+      remove: true,
+    });
+    expect(removal.content).toBe('-👍');
+
+    const receipt = createReadReceiptRumor({
+      senderPubKey: bobPk,
+      recipientPubKey: alicePk,
+      messageIds: ['a'.repeat(64), 'b'.repeat(64), 'a'.repeat(64)],
+      createdAt: 1798831500,
+    });
+    expect(receipt).toMatchObject({
+      kind: NIP17_REACTION_KIND,
+      pubkey: bobPk,
+      content: NIP17_READ_RECEIPT_EMOJI,
+      tags: [
+        ['e', 'a'.repeat(64), '', alicePk],
+        ['e', 'b'.repeat(64), '', alicePk],
+        ['p', alicePk, ''],
+        ['k', '14'],
+        ['nonotif', 'read-receipt'],
+      ],
+    });
+
+    // Read receipts match Paytaca: one wrap to the sender, no self copy,
+    // outer wrap carries nonotif=read-receipt.
+    const wraps = await createNip17GiftWraps(receipt, bob, [alicePk], {
+      includeSelfCopy: false,
+      wrapTags: [['nonotif', 'read-receipt']],
+    });
+    expect(wraps).toHaveLength(1);
+    expect(wraps[0].tags).toEqual([
+      ['p', alicePk],
+      ['nonotif', 'read-receipt'],
+    ]);
+    const opened = await unwrapNip17Wrap(wraps[0], alice);
+    expect(opened.rumor).toEqual(receipt);
+
+    expect(() => createReactionRumor({
+      senderPubKey: alicePk,
+      targetMessageId: 'not-an-id',
+      targetAuthorPubKey: bobPk,
+      emoji: '👍',
+    })).toThrow(/64 hex/);
+    expect(() => createReactionRumor({
+      senderPubKey: alicePk,
+      targetMessageId: targetId,
+      targetAuthorPubKey: bobPk,
+      emoji: '',
+    })).toThrow(/emoji/i);
+    expect(() => createReadReceiptRumor({
+      senderPubKey: bobPk,
+      recipientPubKey: alicePk,
+      messageIds: [],
+    })).toThrow(/message id/i);
   });
 
   it('validates relay URLs in kind 10050', () => {

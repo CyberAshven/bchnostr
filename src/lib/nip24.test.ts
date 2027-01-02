@@ -177,6 +177,35 @@ describe('NIP-24 profile metadata', () => {
 });
 
 describe('NIP-24 hydration cache merge', () => {
+  it('reads bChat kind 0 cashaddr as the BCH address when bch_address is absent', () => {
+    const updated = mergeHydratedProfile(
+      {
+        name: 'browseralice',
+        display_name: 'Browser Alice',
+        picture: 'https://browser.example.com/avatar.png',
+        cashaddr: 'bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a',
+      },
+      {},
+    );
+    expect(updated.bchAddress).toBe('bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a');
+  });
+
+  it('writes both bch_address and bChat cashaddr from profile edits', () => {
+    const built = buildProfileMetadata(
+      { cashaddr: 'bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a' },
+      {
+        bch_address: 'qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a',
+        cashaddr: 'bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a',
+      },
+    );
+    expect(built.bch_address).toBe('qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a');
+    expect(built.cashaddr).toBe('bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a');
+
+    const cleared = buildProfileMetadata(built, { bch_address: '', cashaddr: '' });
+    expect(cleared).not.toHaveProperty('bch_address');
+    expect(cleared).not.toHaveProperty('cashaddr');
+  });
+
   it('migrates a legacy cached name that was populated from display_name', () => {
     const updated = mergeHydratedProfile(
       { name: 'alice', display_name: 'Alice BCH' },

@@ -33,6 +33,7 @@ export interface ProfileMetadata {
   lud06?: string;
   lud16?: string;
   bch_address?: string;
+  cashaddr?: string;
   [key: string]: unknown;
 }
 
@@ -65,6 +66,7 @@ export interface ProfileMetadataPatch {
   lud06?: string;
   lud16?: string;
   bch_address?: string;
+  cashaddr?: string;
 }
 
 const MONTH_NAMES = [
@@ -227,7 +229,7 @@ export function parseProfileMetadata(input: unknown): ProfileMetadata | null {
       continue;
     }
 
-    if (key === 'nip05' || key === 'lud06' || key === 'lud16' || key === 'bch_address') {
+    if (key === 'nip05' || key === 'lud06' || key === 'lud16' || key === 'bch_address' || key === 'cashaddr') {
       if (typeof value === 'string') {
         const trimmed = value.trim();
         if (trimmed) out[key] = trimmed;
@@ -301,7 +303,8 @@ export function mergeHydratedProfile(
   if (relay.website) relayFields.website = relay.website;
   if (typeof relay.bot === 'boolean') relayFields.bot = relay.bot;
   if (relay.birthday) relayFields.birthday = relay.birthday;
-  if (typeof relay.bch_address === 'string') relayFields.bchAddress = relay.bch_address;
+  const relayAddress = relay.bch_address || relay.cashaddr;
+  if (typeof relayAddress === 'string') relayFields.bchAddress = relayAddress;
   if (Object.keys(relayFields).length === 0) return {};
 
   let rawCached: Record<string, unknown> | null = null;
@@ -325,8 +328,9 @@ export function mergeHydratedProfile(
   ) {
     cachedFields.birthday = null;
   }
-  if (!cachedFields.bchAddress && typeof sanitizedCached.bch_address === 'string') {
-    cachedFields.bchAddress = sanitizedCached.bch_address;
+  if (!cachedFields.bchAddress) {
+    const cachedAddress = sanitizedCached.bch_address || sanitizedCached.cashaddr;
+    if (typeof cachedAddress === 'string') cachedFields.bchAddress = cachedAddress;
   }
 
   const updated: HydratedProfileCache = { ...relayFields, ...cachedFields };
@@ -380,7 +384,7 @@ export function mergeHydratedProfile(
 
 function setOptionalString(
   out: ProfileMetadata,
-  key: 'display_name' | 'name' | 'about' | 'nip05' | 'lud06' | 'lud16' | 'bch_address',
+  key: 'display_name' | 'name' | 'about' | 'nip05' | 'lud06' | 'lud16' | 'bch_address' | 'cashaddr',
   value: string | undefined,
   maxLength?: number,
 ): void {
@@ -417,6 +421,7 @@ export function buildProfileMetadata(existing: unknown, updates: ProfileMetadata
   setOptionalString(out, 'lud06', updates.lud06);
   setOptionalString(out, 'lud16', updates.lud16);
   setOptionalString(out, 'bch_address', updates.bch_address);
+  setOptionalString(out, 'cashaddr', updates.cashaddr);
 
   for (const key of ['picture', 'banner'] as const) {
     const value = updates[key];

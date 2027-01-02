@@ -33,6 +33,9 @@ import { GIFT_WRAP_KIND, SEAL_KIND, type Nip44Signer, type Rumor } from './giftw
 import { isRelayAllowed } from './relayPolicy';
 
 export const NIP17_RUMOR_KIND = 14;
+export const NIP17_FILE_KIND = 15;
+export const NIP17_REACTION_KIND = 7;
+export const NIP17_READ_RECEIPT_EMOJI = '👀';
 export const NIP17_DM_RELAY_LIST_KIND = 10050;
 export const NIP17_DISCOVERY_RELAYS: readonly string[] = ['wss://relay.paytaca.com'];
 
@@ -118,6 +121,88 @@ export function createUnsignedKind14({
     created_at: createdAt ?? nowSec(),
     content,
     tags,
+  };
+  return { ...base, id: getEventHash(base) };
+}
+
+export interface CreateReactionRumorInput {
+  senderPubKey: string;
+  targetMessageId: string;
+  targetAuthorPubKey: string;
+  emoji: string;
+  /** Paytaca removal convention: content is `-<emoji>`. */
+  remove?: boolean;
+  createdAt?: number;
+}
+
+/** Unsigned kind-7 NIP-25 reaction rumor wrapped inside NIP-17, as Paytaca sends. */
+export function createReactionRumor({
+  senderPubKey,
+  targetMessageId,
+  targetAuthorPubKey,
+  emoji,
+  remove = false,
+  createdAt,
+}: CreateReactionRumorInput): Rumor {
+  const sender = normalizePubkey(senderPubKey, 'sender pubkey');
+  const author = normalizePubkey(targetAuthorPubKey, 'target author pubkey');
+  if (typeof targetMessageId !== 'string' || !/^[0-9a-f]{64}$/i.test(targetMessageId)) {
+    throw new Error('Reaction target message id must be 64 hex characters');
+  }
+  const clean = typeof emoji === 'string' ? emoji.trim() : '';
+  if (!clean) throw new Error('Reaction emoji is required');
+  if (clean.length > 64) throw new Error('Reaction emoji is too long');
+  if (clean.startsWith('-')) throw new Error('Pass remove=true instead of a leading minus');
+  const content = remove ? `-${clean}` : clean;
+  const base: UnsignedEvent = {
+    kind: NIP17_REACTION_KIND,
+    pubkey: sender,
+    created_at: createdAt ?? nowSec(),
+    content,
+    tags: [
+      ['e', targetMessageId.toLowerCase(), '', author],
+      ['p', author, ''],
+      ['k', String(NIP17_RUMOR_KIND)],
+    ],
+  };
+  return { ...base, id: getEventHash(base) };
+}
+
+export interface CreateReadReceiptRumorInput {
+  /** The reader sending the receipt (and the rumor pubkey). */
+  senderPubKey: string;
+  /** Original sender of the read messages. */
+  recipientPubKey: string;
+  messageIds: string[];
+  createdAt?: number;
+}
+
+/** Unsigned kind-7 "seen" (👀) rumor carrying one e tag per read message. */
+export function createReadReceiptRumor({
+  senderPubKey,
+  recipientPubKey,
+  messageIds,
+  createdAt,
+}: CreateReadReceiptRumorInput): Rumor {
+  const sender = normalizePubkey(senderPubKey, 'reader pubkey');
+  const recipient = normalizePubkey(recipientPubKey, 'original sender pubkey');
+  const ids = [...new Set(
+    (Array.isArray(messageIds) ? messageIds : [])
+      .filter((id): id is string => typeof id === 'string' && /^[0-9a-f]{64}$/i.test(id))
+      .map((id) => id.toLowerCase()),
+  )];
+  if (ids.length === 0) throw new Error('Read receipt needs at least one message id');
+  const base: UnsignedEvent = {
+    kind: NIP17_REACTION_KIND,
+    pubkey: sender,
+    created_at: createdAt ?? nowSec(),
+    content: NIP17_READ_RECEIPT_EMOJI,
+    tags: [
+      ...ids.map((id) => ['e', id, '', recipient]),
+      ['p', recipient, ''],
+      ['k', String(NIP17_RUMOR_KIND)],
+      ['nonotif', 'read-receipt'],
+    ],
   };
   return { ...base, id: getEventHash(base) };
 }
@@ -217,6 +302,8 @@ export interface CreateNip17WrapsOptions {
   includeSelfCopy?: boolean;
   /** Add the Paytaca-style ['self'] tag to the sender copy (default true). */
   includeSelfTag?: boolean;
+  /** Extra outer wrap tags (e.g. ['nonotif', 'read-receipt']). */
+  wrapTags?: string[][];
 }
 
 /**
@@ -263,6 +350,11 @@ export async function createNip17GiftWraps(
     const content = nip44.v2.encrypt(JSON.stringify(seal), wrapKey);
     const tags: string[][] = [['p', recipient]];
     if (options.includeSelfTag !== false && recipient === senderPubkey) tags.push(['self']);
+    if (Array.isArray(options.wrapTags)) {
+      for (const tag of options.wrapTags) {
+        if (Array.isArray(tag) && typeof tag[0] === 'string') tags.push([...tag]);
+      }
+    }
     wraps.push(finalizeEvent({
       kind: GIFT_WRAP_KIND,
       created_at: randomPastTimestamp(),

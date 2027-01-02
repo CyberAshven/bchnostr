@@ -13,8 +13,12 @@ import { createNsecSigner } from './nsecSigner';
 import {
   createDeletionRumor,
   createNip17GiftWraps,
+  createReactionRumor,
+  createReadReceiptRumor,
   createUnsignedKind14,
+  NIP17_READ_RECEIPT_EMOJI,
 } from './nip17';
+import { createKind15FileRumor, encryptNip17File, PAYTACA_BLOSSOM_SERVER } from './nip17Media';
 import { openDmInbox, type DmInboxCache, type DmInboxSigner } from './nip17Inbox';
 import { nip17InteropFixture as fixture } from './nip17Interop.fixture';
 import type { Rumor } from './giftwrap';
@@ -172,6 +176,26 @@ describe('openDmInbox', () => {
     });
   });
 
+  it('opens the actual OPTN Wallet fixture wrap with its subject', async () => {
+    const result = await openDmInbox({
+      legacyEvents: [],
+      giftWrapEvents: [fixture.optn.wrap_for_bob as unknown as Event],
+      myPubkey: fixture.bob_pubkey_hex,
+      signer: bob,
+      cache: emptyCache(),
+    });
+    expect(result.error).toBeNull();
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]).toMatchObject({
+      from: fixture.alice_pubkey_hex,
+      peer: fixture.alice_pubkey_hex,
+      content: fixture.content,
+      subject: fixture.subject,
+      legacy: false,
+      kind: 14,
+    });
+  });
+
   it('deduplicates Paytaca peer copy and self-signed archive wrap', async () => {
     const result = await openDmInbox({
       legacyEvents: [],
@@ -292,6 +316,231 @@ describe('openDmInbox', () => {
     });
     expect(result.messages).toHaveLength(1);
     expect(result.messages[0]).toMatchObject({ kind: 15, content: dataUrl, legacy: false });
+  });
+
+
+  it('keeps subject and reply tags from kind 14 rumors', async () => {
+    const replyId = 'e'.repeat(64);
+    const rumor = createUnsignedKind14({
+      content: 'with subject',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+      subject: 'Launch thread',
+      replyTo: replyId,
+      createdAt: 1700000050,
+    });
+    const wraps = await createNip17GiftWraps(rumor, alice, [bobPk]);
+    const result = await openDmInbox({
+      legacyEvents: [],
+      giftWrapEvents: wraps,
+      myPubkey: bobPk,
+      signer: bob,
+      cache: emptyCache(),
+    });
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]).toMatchObject({
+      id: rumor.id,
+      content: 'with subject',
+      subject: 'Launch thread',
+      replyTo: replyId,
+    });
+  });
+
+  it('applies only author edits, keeps the latest, and never lists edit rumors', async () => {
+    const original = createUnsignedKind14({
+      content: 'original text',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+      createdAt: 1700000100,
+    });
+    const edit1 = createUnsignedKind14({
+      content: 'edited once',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+      editOf: original.id,
+      createdAt: 1700000101,
+    });
+    const edit2 = createUnsignedKind14({
+      content: 'edited twice',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+      editOf: original.id,
+      createdAt: 1700000102,
+    });
+    const forged = createUnsignedKind14({
+      content: 'hacked by bob',
+      senderPubKey: bobPk,
+      members: [bobPk, alicePk],
+      editOf: original.id,
+      createdAt: 1700000103,
+    });
+    const wraps = [
+      ...(await createNip17GiftWraps(original, alice, [bobPk])),
+      ...(await createNip17GiftWraps(edit1, alice, [bobPk])),
+      ...(await createNip17GiftWraps(edit2, alice, [bobPk])),
+      ...(await createNip17GiftWraps(forged, bob, [bobPk])),
+    ];
+    const result = await openDmInbox({
+      legacyEvents: [],
+      giftWrapEvents: wraps,
+      myPubkey: bobPk,
+      signer: bob,
+      cache: emptyCache(),
+    });
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]).toMatchObject({
+      id: original.id,
+      content: 'edited twice',
+      edited: true,
+    });
+  });
+
+  it('tracks emoji reactions and removals, ignoring non-participant reactors', async () => {
+    const target = createUnsignedKind14({
+      content: 'react to me',
+      senderPubKey: bobPk,
+      members: [bobPk, alicePk],
+      createdAt: 1700000000,
+    });
+    const add = createReactionRumor({
+      senderPubKey: alicePk,
+      targetMessageId: target.id,
+      targetAuthorPubKey: bobPk,
+      emoji: '👍',
+      createdAt: 1700000001,
+    });
+    const remove = createReactionRumor({
+      senderPubKey: alicePk,
+      targetMessageId: target.id,
+      targetAuthorPubKey: bobPk,
+      emoji: '👍',
+      remove: true,
+      createdAt: 1700000002,
+    });
+    const heart = createReactionRumor({
+      senderPubKey: alicePk,
+      targetMessageId: target.id,
+      targetAuthorPubKey: bobPk,
+      emoji: '❤️',
+      createdAt: 1700000003,
+    });
+    const forged = createReactionRumor({
+      senderPubKey: carolPk,
+      targetMessageId: target.id,
+      targetAuthorPubKey: bobPk,
+      emoji: '💩',
+      createdAt: 1700000004,
+    });
+    const wraps = [
+      ...(await createNip17GiftWraps(target, bob, [alicePk])),
+      ...(await createNip17GiftWraps(add, alice, [bobPk])),
+      ...(await createNip17GiftWraps(remove, alice, [bobPk])),
+      ...(await createNip17GiftWraps(heart, alice, [bobPk])),
+      ...(await createNip17GiftWraps(forged, carol, [bobPk])),
+    ];
+    const result = await openDmInbox({
+      legacyEvents: [],
+      giftWrapEvents: wraps,
+      myPubkey: bobPk,
+      signer: bob,
+      cache: emptyCache(),
+    });
+    expect(result.messages).toHaveLength(1);
+    expect(result.reactions).toHaveLength(1);
+    expect(result.reactions[0]).toMatchObject({
+      id: heart.id,
+      from: alicePk,
+      peer: alicePk,
+      targetId: target.id,
+      emoji: '❤️',
+    });
+  });
+
+  it('opens wrapped 👀 read receipts only for the original sender and peer reader', async () => {
+    const own = createUnsignedKind14({
+      content: 'read me',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+      createdAt: 1700000200,
+    });
+    const bobReceipt = createReadReceiptRumor({
+      senderPubKey: bobPk,
+      recipientPubKey: alicePk,
+      messageIds: [own.id],
+      createdAt: 1700000205,
+    });
+    const forgedReceipt = createReadReceiptRumor({
+      senderPubKey: carolPk,
+      recipientPubKey: alicePk,
+      messageIds: [own.id],
+      createdAt: 1700000206,
+    });
+    const wraps = [
+      ...(await createNip17GiftWraps(own, alice, [bobPk])),
+      ...(await createNip17GiftWraps(bobReceipt, bob, [alicePk], {
+        includeSelfCopy: false,
+        wrapTags: [['nonotif', 'read-receipt']],
+      })),
+      ...(await createNip17GiftWraps(forgedReceipt, carol, [alicePk], {
+        includeSelfCopy: false,
+        wrapTags: [['nonotif', 'read-receipt']],
+      })),
+    ];
+    const result = await openDmInbox({
+      legacyEvents: [],
+      giftWrapEvents: wraps,
+      myPubkey: alicePk,
+      signer: alice,
+      cache: emptyCache(),
+    });
+    expect(result.messages).toHaveLength(1);
+    expect(result.readReceipts).toHaveLength(1);
+    expect(result.readReceipts[0]).toMatchObject({
+      id: bobReceipt.id,
+      from: bobPk,
+      peer: bobPk,
+      messageIds: [own.id],
+    });
+    expect(NIP17_READ_RECEIPT_EMOJI).toBe('👀');
+  });
+
+  it('opens Paytaca encrypted Blossom kind 15 file rumors', async () => {
+    const enc = await encryptNip17File(new TextEncoder().encode('blossom bytes'), 'image/png');
+    const fileRumor = createKind15FileRumor({
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+      hash: enc.hash,
+      aesKeyHex: enc.aesKeyHex,
+      nonceHex: enc.nonceHex,
+      mimeType: 'image/png',
+      width: 10,
+      height: 20,
+      createdAt: 1700000300,
+    });
+    const wraps = await createNip17GiftWraps(fileRumor, alice, [bobPk]);
+    const result = await openDmInbox({
+      legacyEvents: [],
+      giftWrapEvents: wraps,
+      myPubkey: bobPk,
+      signer: bob,
+      cache: emptyCache(),
+    });
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]).toMatchObject({
+      id: fileRumor.id,
+      kind: 15,
+      content: enc.hash,
+      file: {
+        type: 'paytaca',
+        hash: enc.hash,
+        aesKeyHex: enc.aesKeyHex,
+        nonceHex: enc.nonceHex,
+        mimeType: 'image/png',
+        width: 10,
+        height: 20,
+        url: `${PAYTACA_BLOSSOM_SERVER}/${enc.hash}`,
+      },
+    });
   });
 
   it('applies wrapped kind 5 deletions only from the message author', async () => {

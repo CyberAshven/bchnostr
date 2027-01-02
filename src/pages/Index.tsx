@@ -3,6 +3,7 @@ import { type Event } from 'nostr-tools';
 import { Link, useLocation } from 'react-router-dom';
 import { useAppContext } from '../hooks/useAppContext';
 import { useNostrQuery, useNostrProfile, getCachedProfile, reconnectRelays } from '../hooks/useNostrQuery';
+import { useDeletedEventIds } from '../lib/eventDeletions';
 import { useFollows, useFollowMutation } from '../hooks/useFollows';
 import { getLocalEvents, useNostrPublish, getReadRelays } from '../hooks/useNostrPublish';
 import { shouldHideFeedEvent } from '../lib/spamScore';
@@ -962,6 +963,7 @@ export default function Index() {
     enabled: repostsEnabled,
     allRelays: !_dataSaver,
   });
+  const deletedRepostIds = useDeletedEventIds(repostEvents);
 
   // BCH community hashtags used to validate that a repost's embedded note
   // really belongs in the community feed (reposts can be of anything).
@@ -980,6 +982,7 @@ export default function Index() {
     const forCommunity = feedType !== 'following';
     const byId = new Map<string, { event: Event; repostedBy: string; created_at: number }>();
     for (const r of repostEvents) {
+      if (deletedRepostIds.has(r.id)) continue;
       if (r.kind !== 6 || !r.content) continue;
       let orig: Event;
       try {
@@ -1003,7 +1006,7 @@ export default function Index() {
       }
     }
     return Array.from(byId.values());
-  }, [repostEvents, feedType, repostsEnabled, BCH_REPOST_TAGS]);
+  }, [repostEvents, deletedRepostIds, feedType, repostsEnabled, BCH_REPOST_TAGS]);
 
   // ── Count unique BCHNostr users ──────────────────────────────────
   // Uses a background paginated counter that queries multiple time
