@@ -1,0 +1,439 @@
+import { describe, expect, it } from 'vitest';
+import { finalizeEvent, generateSecretKey, type Event } from 'nostr-tools';
+import { normalizeWssRelayUrl } from './relayPolicy';
+import {
+  buildCreateGroupTemplate,
+  buildCreateInviteTemplate,
+  buildDeleteEventTemplate,
+  buildDeleteGroupTemplate,
+  buildEditMetadataTemplate,
+  buildGroupAdminsTemplate,
+  buildGroupListTemplate,
+  buildGroupMembersTemplate,
+  buildGroupMessageTemplate,
+  buildGroupMetadataTemplate,
+  buildGroupPinsTemplate,
+  buildGroupReference,
+  buildGroupRolesTemplate,
+  buildJoinRequestTemplate,
+  buildLeaveRequestTemplate,
+  buildPutUserTemplate,
+  buildRemoveUserTemplate,
+  buildUpdatePinListTemplate,
+  buildSubgroupTree,
+  classifyRelayOkError,
+  deriveGroupMembership,
+  detectGroupMigrationWarnings,
+  getMembershipState,
+  isGroupAdmin,
+  parseGroupAdmins,
+  parseGroupList,
+  parseGroupMembers,
+  parseGroupMessage,
+  parseGroupMetadata,
+  parseGroupModerationEvent,
+  parseGroupPins,
+  parseGroupReference,
+  parseGroupRoles,
+  selectPreviousRefs,
+  validateNip29SignedEvent,
+  NIP29_CHAT_KIND,
+  NIP29_CREATE_GROUP_KIND,
+  NIP29_DELETE_EVENT_KIND,
+  NIP29_DELETE_GROUP_KIND,
+  NIP29_EDIT_METADATA_KIND,
+  NIP29_GROUP_LIST_KIND,
+  NIP29_JOIN_KIND,
+  NIP29_LEAVE_KIND,
+  NIP29_UPDATE_PIN_LIST_KIND,
+  type Nip29Template,
+} from './nip29';
+
+const hex = (c: string) => c.repeat(64);
+const other = 'b'.repeat(64);
+const relay = 'wss://groups.example.com/';
+const relaySelf = hex('a');
+
+describe('NIP-29 relay URL policy', () => {
+  it('normalizes allowed wss relays and rejects insecure, credentialed or blocklisted URLs', () => {
+    expect(normalizeWssRelayUrl('WSS://Groups.Example.COM:443')).toBe('wss://groups.example.com/');
+    expect(normalizeWssRelayUrl('wss://groups.example.com/path#frag')).toBe('wss://groups.example.com/path');
+    expect(normalizeWssRelayUrl('ws://groups.example.com')).toBeNull();
+    expect(normalizeWssRelayUrl('wss://user:pass@groups.example.com')).toBeNull();
+    expect(normalizeWssRelayUrl('wss://relay.bchnostr.com')).toBeNull();
+    expect(normalizeWssRelayUrl('wss://groups.example.com')).toBe(relay);
+  });
+});
+
+describe('NIP-29 group metadata and relay lists', () => {
+  it('builds and parses 39000 flags, supported kinds, parent and ordered children', () => {
+    const template = buildGroupMetadataTemplate({
+      groupId: 'nostr',
+      name: 'Nostr',
+      about: 'NIP-29 talk',
+      picture: 'https://example.com/pic.png',
+      private: true,
+      restricted: true,
+      hidden: false,
+      closed: true,
+      livekit: true,
+      supportedKinds: [9, 11, 9],
+      parent: 'tech',
+      children: ['nip29', 'relays'],
+      createdAt: 100,
+    });
+    expect(template.tags).toContainEqual(['supported_kinds', '9', '11']);
+    const parsed = parseGroupMetadata(template);
+    expect(parsed).toMatchObject({
+      groupId: 'nostr',
+      name: 'Nostr',
+      picture: 'https://example.com/pic.png',
+      private: true,
+      restricted: true,
+      hidden: false,
+      closed: true,
+      livekit: true,
+      supportedKinds: [9, 11],
+      parent: 'tech',
+      children: ['nip29', 'relays'],
+    });
+  });
+
+  it('rejects unsafe URLs in metadata builders and sanitizes dangerous URLs in parsers', () => {
+    expect(() => buildGroupMetadataTemplate({ groupId: 'nostr', banner: 'javascript:alert(1)' })).toThrow(/http/i);
+    const raw = buildGroupMetadataTemplate({
+      groupId: 'nostr',
+      name: 'Nostr',
+      private: true,
+      restricted: true,
+      closed: true,
+      supportedKinds: [],
+      parent: 'tech',
+      children: ['nip29', 'relays'],
+      createdAt: 100,
+    });
+    raw.tags.push(['picture', 'javascript:alert(1)']);
+    raw.tags = raw.tags.filter((tag) => !(tag[0] === 'supported_kinds' && tag.length > 1));
+    const parsed = parseGroupMetadata({ ...raw, pubkey: relaySelf, id: hex('1') });
+    expect(parsed).toMatchObject({
+      groupId: 'nostr',
+      name: 'Nostr',
+      private: true,
+      restricted: true,
+      closed: true,
+      supportedKinds: [],
+      parent: 'tech',
+      children: ['nip29', 'relays'],
+      createdAt: 100,
+    });
+    expect(parsed?.picture).toBeUndefined();
+    expect(parseGroupMetadata({ ...raw, tags: raw.tags.filter((tag) => tag[0] !== 'parent').concat([['parent', 'nostr']]) })).toBeNull();
+    expect(parseGroupMetadata({ ...raw, kind: 39001 })).toBeNull();
+  });
+
+  it('distinguishes absent supported_kinds (all) from empty supported_kinds (none)', () => {
+    const all = buildGroupMetadataTemplate({ groupId: 'all', createdAt: 1 });
+    const none = buildGroupMetadataTemplate({ groupId: 'av', supportedKinds: [], createdAt: 1 });
+    expect(parseGroupMetadata(all)?.supportedKinds).toBeNull();
+    expect(parseGroupMetadata(none)?.supportedKinds).toEqual([]);
+  });
+
+  it('builds and parses admins, members, roles and pins', () => {
+    const admins = buildGroupAdminsTemplate({
+      groupId: 'pizza',
+      admins: [{ pubkey: relaySelf, roles: ['ceo', 'mod'] }, { pubkey: other, roles: [] }],
+      content: 'admins',
+      createdAt: 20,
+    });
+    expect(admins.kind).toBe(39001);
+    const parsedAdmins = parseGroupAdmins(admins);
+    expect(parsedAdmins?.admins).toEqual([
+      { pubkey: relaySelf, roles: ['ceo', 'mod'] },
+      { pubkey: other, roles: [] },
+    ]);
+    expect(isGroupAdmin(parsedAdmins, relaySelf)).toBe(true);
+    expect(isGroupAdmin(parsedAdmins, hex('c'))).toBe(false);
+    expect(parseGroupAdmins({ ...admins, tags: [['d', 'pizza'], ['p', 'not-hex']] })).toBeNull();
+
+    const members = buildGroupMembersTemplate({ groupId: 'pizza', members: [other, other], createdAt: 21 });
+    expect(parseGroupMembers(members)?.members).toEqual([other]);
+
+    const roles = buildGroupRolesTemplate({
+      groupId: 'pizza',
+      roles: [{ name: 'ceo', description: 'Owner' }, { name: 'mod' }],
+      createdAt: 22,
+    });
+    expect(roles.kind).toBe(39003);
+    expect(parseGroupRoles(roles)?.roles).toEqual([
+      { name: 'ceo', description: 'Owner' },
+      { name: 'mod' },
+    ]);
+
+    const pins = buildGroupPinsTemplate({
+      groupId: 'pizza',
+      refs: [
+        { type: 'e', value: hex('d') },
+        { type: 'a', value: `30023:${other}:post` },
+      ],
+      createdAt: 23,
+    });
+    expect(pins.kind).toBe(39005);
+    expect(parseGroupPins(pins)?.refs).toEqual([
+      { type: 'e', value: hex('d') },
+      { type: 'a', value: `30023:${other}:post` },
+    ]);
+    expect(parseGroupPins({
+      kind: 39005,
+      created_at: 1,
+      content: '',
+      tags: [['d', 'pizza'], ['a', `9:${other}:bad-kind`]],
+    })).toBeNull();
+  });
+
+  it('rejects signed events with oversized tags or content before verification', () => {
+    const sk = generateSecretKey();
+    const signed = finalizeEvent({ kind: 9, created_at: 10, tags: [['h', 'g']], content: 'hi' }, sk);
+    expect(validateNip29SignedEvent(signed)).toBe(true);
+    expect(validateNip29SignedEvent({ ...signed, content: 'x'.repeat(70000) })).toBe(false);
+    expect(validateNip29SignedEvent({
+      ...signed,
+      tags: Array.from({ length: 300 }, () => ['t', 'x']),
+    })).toBe(false);
+    expect(validateNip29SignedEvent({ ...signed, tags: [['h', 'g', ...Array(80).fill('x')]] })).toBe(false);
+    expect(validateNip29SignedEvent({ ...signed, pubkey: 'bad' })).toBe(false);
+  });
+});
+
+describe('NIP-29 messages, timeline refs, join and leave', () => {
+  it('builds kind 9 with h and previous references and parses strict refs', () => {
+    const template = buildGroupMessageTemplate({
+      groupId: 'pizza',
+      content: 'hello group',
+      previousRefs: ['eb96c864', '2db75638', 'eb96c864'],
+      createdAt: 30,
+    });
+    expect(template.kind).toBe(NIP29_CHAT_KIND);
+    expect(template.tags).toEqual([['h', 'pizza'], ['previous', 'eb96c864', '2db75638']]);
+    const parsed = parseGroupMessage(template, 'pizza');
+    expect(parsed).toMatchObject({
+      groupId: 'pizza',
+      content: 'hello group',
+      previousRefs: ['eb96c864', '2db75638'],
+      createdAt: 30,
+    });
+    expect(parseGroupMessage(template, 'other')).toBeNull();
+    expect(parseGroupMessage({
+      kind: 9, created_at: 1, content: 'x', tags: [['h', 'pizza'], ['previous', 'NOTHEX!!']],
+    })).toBeNull();
+    expect(() => buildGroupMessageTemplate({ groupId: 'pizza', content: '' })).toThrow();
+    expect(() => buildGroupMessageTemplate({ groupId: 'pizza', content: 'hi', previousRefs: ['abc'] })).toThrow();
+  });
+
+  it('selects up to 6 recent previous refs from the last 50 relay events excluding self', () => {
+    const events = Array.from({ length: 60 }, (_, i) => ({
+      id: i.toString(16).padStart(8, '0') + '0'.repeat(56),
+      pubkey: i % 2 === 0 ? relaySelf : other,
+    }));
+    const refs = selectPreviousRefs(events, relaySelf, 6);
+    expect(refs).toHaveLength(6);
+    expect(refs[0]).toBe(events[59].id.slice(0, 8));
+    expect(refs.every((r) => /^[0-9a-f]{8}$/.test(r))).toBe(true);
+    const evenIds = new Set(events.filter((e) => e.pubkey === relaySelf).map((e) => e.id.slice(0, 8)));
+    expect(refs.some((ref) => evenIds.has(ref))).toBe(false);
+  });
+
+  it('builds join 9021 with optional invite code and leave 9022', () => {
+    const join = buildJoinRequestTemplate({ groupId: 'pizza', code: 'invite-1', reason: 'please', createdAt: 40 });
+    expect(join.kind).toBe(NIP29_JOIN_KIND);
+    expect(join.tags).toEqual([['h', 'pizza'], ['code', 'invite-1']]);
+    expect(join.content).toBe('please');
+    const leave = buildLeaveRequestTemplate({ groupId: 'pizza', reason: 'bye', createdAt: 41 });
+    expect(leave.kind).toBe(NIP29_LEAVE_KIND);
+    expect(leave.tags).toEqual([['h', 'pizza']]);
+    expect(leave.content).toBe('bye');
+    expect(() => buildJoinRequestTemplate({ groupId: 'pizza', code: 'bad code' })).toThrow();
+  });
+});
+
+describe('NIP-29 moderation builders and membership', () => {
+  it('builds all moderation kinds with h tags and required arguments', () => {
+    expect(buildPutUserTemplate({ groupId: 'g', pubkey: other, roles: ['mod'], reason: 'added', createdAt: 1 }).tags)
+      .toEqual([['h', 'g'], ['p', other, 'mod']]);
+    expect(buildRemoveUserTemplate({ groupId: 'g', pubkey: other, createdAt: 1 }).tags).toEqual([['h', 'g'], ['p', other]]);
+    const edit = buildEditMetadataTemplate({
+      groupId: 'g', name: 'Group', about: 'About', parent: null, children: ['c1'], closed: true, createdAt: 2,
+    });
+    expect(edit.kind).toBe(NIP29_EDIT_METADATA_KIND);
+    expect(edit.tags).toEqual([
+      ['h', 'g'], ['name', 'Group'], ['about', 'About'], ['closed'], ['child', 'c1'],
+    ]);
+    expect(buildDeleteEventTemplate({ groupId: 'g', eventId: hex('e'), createdAt: 3 }).kind).toBe(NIP29_DELETE_EVENT_KIND);
+    expect(buildCreateGroupTemplate({ groupId: 'g', createdAt: 4 }).kind).toBe(NIP29_CREATE_GROUP_KIND);
+    expect(buildDeleteGroupTemplate({ groupId: 'g', createdAt: 5 }).kind).toBe(NIP29_DELETE_GROUP_KIND);
+    const invite = buildCreateInviteTemplate({ groupId: 'g', code: 'inv-9', createdAt: 6 });
+    expect(invite.tags).toEqual([['h', 'g'], ['code', 'inv-9']]);
+    const pins = buildUpdatePinListTemplate({
+      groupId: 'g', refs: [{ type: 'e', value: hex('f') }, { type: 'a', value: `30023:${other}:x` }], createdAt: 7,
+    });
+    expect(pins.kind).toBe(NIP29_UPDATE_PIN_LIST_KIND);
+    expect(pins.tags).toEqual([['h', 'g'], ['e', hex('f')], ['a', `30023:${other}:x`]]);
+    expect(buildUpdatePinListTemplate({ groupId: 'g', refs: [] }).tags).toEqual([['h', 'g']]);
+  });
+
+  it('parses moderation events and derives membership from newest 9000 vs 9001', () => {
+    const put = buildPutUserTemplate({ groupId: 'g', pubkey: other, roles: ['moderator'], createdAt: 100 });
+    expect(parseGroupModerationEvent(put)).toMatchObject({ kind: 9000, groupId: 'g', pubkey: other, roles: ['moderator'] });
+    const remove = buildRemoveUserTemplate({ groupId: 'g', pubkey: other, createdAt: 200 });
+    expect(parseGroupModerationEvent(remove)).toMatchObject({ kind: 9001, groupId: 'g', pubkey: other });
+
+    const olderPut: Nip29Template = { ...put, created_at: 100, tags: [['h', 'g'], ['p', other, 'old']] };
+    const newerRemove: Nip29Template = { ...remove, created_at: 200 };
+    const newerPut: Nip29Template = { ...put, created_at: 300, tags: [['h', 'g'], ['p', other, 'new']] };
+    expect(getMembershipState([olderPut, newerRemove], other, 'g')).toMatchObject({ isMember: false, roles: [], latestKind: 9001 });
+    expect(getMembershipState([newerRemove, newerPut], other, 'g')).toMatchObject({ isMember: true, roles: ['new'], latestKind: 9000 });
+    expect(getMembershipState([newerPut], other, 'other-group')).toMatchObject({ isMember: false, latestKind: null });
+    expect(deriveGroupMembership([newerPut, { ...newerRemove, created_at: 400 }]).get(other)?.isMember).toBe(false);
+  });
+});
+
+describe('NIP-29 subgroups scoped per relay', () => {
+  it('builds a tree using parent/child tags and breaks cycles without losing nodes', () => {
+    const root = parseGroupMetadata(buildGroupMetadataTemplate({
+      groupId: 'tech', name: 'Tech', children: ['nostr'], createdAt: 1,
+    }))!;
+    const child = parseGroupMetadata(buildGroupMetadataTemplate({
+      groupId: 'nostr', name: 'Nostr', parent: 'tech', children: ['nip29'], createdAt: 2,
+    }))!;
+    const grandchild = parseGroupMetadata(buildGroupMetadataTemplate({
+      groupId: 'nip29', name: 'NIP-29', parent: 'nostr', createdAt: 3,
+    }))!;
+    const orphan = parseGroupMetadata(buildGroupMetadataTemplate({
+      groupId: 'lost', name: 'Lost', parent: 'missing', createdAt: 4,
+    }))!;
+    const tree = buildSubgroupTree([grandchild, child, root, orphan]);
+    expect(tree.roots.map((node) => node.groupId)).toEqual(['lost', 'tech']);
+    expect(tree.roots.find((node) => node.groupId === 'tech')?.children.map((node) => node.groupId)).toEqual(['nostr']);
+    expect(tree.roots[1].children[0].children.map((node) => node.groupId)).toEqual(['nip29']);
+    expect(tree.orphans.map((node) => node.groupId)).toEqual(['lost']);
+
+    const cycleA = parseGroupMetadata(buildGroupMetadataTemplate({ groupId: 'a', name: 'A', parent: 'b', createdAt: 1 }))!;
+    const cycleB = parseGroupMetadata(buildGroupMetadataTemplate({ groupId: 'b', name: 'B', parent: 'a', createdAt: 1 }))!;
+    const broken = buildSubgroupTree([cycleA, cycleB]);
+    expect(broken.cycles).toEqual(['a', 'b']);
+    expect(broken.roots).toHaveLength(2);
+    expect(broken.byId.size).toBe(2);
+  });
+
+  it('orders children by the parent child tag order before unknown children', () => {
+    const parent = parseGroupMetadata(buildGroupMetadataTemplate({
+      groupId: 'p', name: 'P', children: ['c2', 'c1'], createdAt: 1,
+    }))!;
+    const c1 = parseGroupMetadata(buildGroupMetadataTemplate({ groupId: 'c1', parent: 'p', createdAt: 1 }))!;
+    const c2 = parseGroupMetadata(buildGroupMetadataTemplate({ groupId: 'c2', parent: 'p', createdAt: 1 }))!;
+    const c3 = parseGroupMetadata(buildGroupMetadataTemplate({ groupId: 'c3', parent: 'p', createdAt: 1 }))!;
+    const tree = buildSubgroupTree([parent, c1, c2, c3]);
+    expect(tree.roots[0].children.map((node) => node.groupId)).toEqual(['c2', 'c1', 'c3']);
+  });
+});
+
+describe('NIP-29 kind 10009 lists, naddr and migration detection', () => {
+  it('builds and parses kind 10009 group entries and relay hints', () => {
+    const template = buildGroupListTemplate({
+      entries: [
+        { groupId: 'pizza', relayUrl: 'wss://groups.example.com', name: 'Pizza' },
+        { groupId: 'pizza', relayUrl: 'wss://groups.example.com' },
+        { groupId: 'tea', relayUrl: 'wss://other.example.com' },
+      ],
+      createdAt: 50,
+    });
+    expect(template.kind).toBe(NIP29_GROUP_LIST_KIND);
+    expect(template.tags).toContainEqual(['group', 'pizza', relay, 'Pizza']);
+    expect(template.tags).toContainEqual(['r', relay]);
+    const parsed = parseGroupList({ ...template, pubkey: other });
+    expect(parsed?.entries).toEqual([
+      { groupId: 'pizza', relayUrl: relay, name: 'Pizza' },
+      { groupId: 'tea', relayUrl: 'wss://other.example.com/' },
+    ]);
+    expect(parsed?.relays).toEqual([relay, 'wss://other.example.com/']);
+    const bad = parseGroupList({
+      kind: 10009, created_at: 1, content: '',
+      tags: [['group', 'pizza', 'wss://relay.bchnostr.com'], ['group', 'ok', 'wss://groups.example.com']],
+    });
+    expect(bad?.entries).toEqual([{ groupId: 'ok', relayUrl: relay }]);
+    expect(() => buildGroupListTemplate({ entries: [{ groupId: 'x', relayUrl: 'ws://bad' }] })).toThrow();
+  });
+
+  it('parses naddr group references with invite suffix and rejects wrong kinds/blocked relays', () => {
+    const ref = buildGroupReference({
+      groupId: 'pizza', relaySelfPubkey: relaySelf, relayUrl: 'wss://groups.example.com', invite: 'code-1',
+    });
+    expect(ref.startsWith('naddr1')).toBe(true);
+    expect(ref).toContain('?invite=code-1');
+    const parsed = parseGroupReference(ref);
+    expect(parsed).toMatchObject({
+      groupId: 'pizza',
+      relayUrl: relay,
+      relaySelfPubkey: relaySelf,
+      invite: 'code-1',
+    });
+    const base = ref.split('?')[0];
+    expect(parseGroupReference(base)).toMatchObject({ groupId: 'pizza', relayUrl: relay });
+    expect(parseGroupReference('naddr1broken')).toBeNull();
+    expect(parseGroupReference(`${base}?invite=bad+space`)).toBeNull();
+    expect(() => buildGroupReference({
+      groupId: 'pizza', relaySelfPubkey: relaySelf, relayUrl: 'wss://relay.bchnostr.com',
+    })).toThrow();
+  });
+
+  it('detects admin/friend kind 10009 entries pointing to a different relay', () => {
+    const adminList = buildGroupListTemplate({
+      entries: [{ groupId: 'pizza', relayUrl: 'wss://new.example.com', name: 'Pizza' }], createdAt: 100,
+    });
+    const friendList = buildGroupListTemplate({
+      entries: [
+        { groupId: 'pizza', relayUrl: 'wss://new.example.com' },
+        { groupId: 'other', relayUrl: 'wss://elsewhere.example.com' },
+      ],
+      createdAt: 200,
+    });
+    const sameList = buildGroupListTemplate({
+      entries: [{ groupId: 'pizza', relayUrl: relay }], createdAt: 300,
+    });
+    const warnings = detectGroupMigrationWarnings({
+      groupId: 'pizza',
+      currentRelayUrl: relay,
+      sources: [
+        { event: adminList, pubkey: relaySelf, role: 'admin' },
+        { event: friendList, pubkey: other, role: 'friend' },
+        { event: sameList, pubkey: hex('c'), role: 'friend' },
+        { event: { kind: 1, tags: [], content: '', created_at: 1 }, pubkey: hex('d'), role: 'friend' },
+      ],
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({
+      groupId: 'pizza',
+      currentRelayUrl: relay,
+      newRelayUrl: 'wss://new.example.com/',
+    });
+    expect(warnings[0].sources.map((s) => s.role)).toEqual(['admin', 'friend']);
+    expect(warnings[0].message).toContain('moved or been forked');
+  });
+});
+
+describe('NIP-29 relay OK error classification', () => {
+  it('surfaces duplicate, pending, closed, payment, auth and restricted errors', () => {
+    expect(classifyRelayOkError('duplicate: already a member')).toBe('duplicate');
+    expect(classifyRelayOkError('Your request is pending review')).toBe('pending');
+    expect(classifyRelayOkError('group is closed')).toBe('closed');
+    expect(classifyRelayOkError('payment required: 1000 sats')).toBe('payment');
+    expect(classifyRelayOkError('auth-required: authenticate')).toBe('auth');
+    expect(classifyRelayOkError('restricted: only members')).toBe('restricted');
+    expect(classifyRelayOkError('something odd')).toBe('other');
+  });
+});
+
+it('signed event sanity check is a real event shape', () => {
+  const sk = generateSecretKey();
+  const event: Event = finalizeEvent({ kind: 9, created_at: 1, tags: [['h', 'g']], content: 'ok' }, sk);
+  expect(validateNip29SignedEvent(event)).toBe(true);
+});

@@ -219,6 +219,7 @@ const TipManagerPage = lazy(() => import('./pages/TipManagerPage'));
 
 const MessagesPage = lazy(() => import('./pages/MessagesPage'));
 const GroupsPage = lazy(() => import('./pages/GroupsPage'));
+const RelayGroupsPage = lazy(() => import('./pages/RelayGroupsPage'));
 const ExchangePage = lazy(() => import('./pages/ExchangePage'));
 const SwapPage = lazy(() => import('./pages/SwapPage'));
 const LeaderboardPage = lazy(() => import('./pages/LeaderboardPage'));
@@ -621,6 +622,7 @@ export default function App() {
 
               <Route path="/messages" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><MessagesPage /></Suspense></ErrorBoundary>} />
               <Route path="/groups" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><GroupsPage /></Suspense></ErrorBoundary>} />
+              <Route path="/relay-groups" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><RelayGroupsPage /></Suspense></ErrorBoundary>} />
               <Route path="/exchange" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><ExchangePage /></Suspense></ErrorBoundary>} />
               <Route path="/swap" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><SwapPage /></Suspense></ErrorBoundary>} />
               <Route path="/ecosystem" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><EcosystemPage /></Suspense></ErrorBoundary>} />
