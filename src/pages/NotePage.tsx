@@ -36,6 +36,7 @@ import { useFollows } from '../hooks/useFollows';
 import { isOperatorPubkey } from '../lib/platform';
 import FlagButton from '../components/FlagButton';
 import { FLAG_KIND } from '../lib/communityFlag';
+import { useDeletedEventIds } from '../lib/eventDeletions';
 
 // ── Helper: extract the direct parent event ID from an event's tags ───────────
 
@@ -174,6 +175,7 @@ export default function NotePage() {
     enabled: !!noteId,
     allRelays: true,
   });
+  const deletedReplyIds = useDeletedEventIds(allRelated);
 
   // Build parent→children map using NIP-10 marker logic
   const { rootReplies, childrenOf } = useMemo(() => {
@@ -182,6 +184,7 @@ export default function NotePage() {
     }
     const seen = new Set<string>();
     const events = allRelated.filter(e => {
+      if (deletedReplyIds.has(e.id)) return false;
       if (seen.has(e.id)) return false;
       seen.add(e.id);
       // Filter out edited versions of TOP-LEVEL posts that ended up here
@@ -231,7 +234,7 @@ export default function NotePage() {
     rootReplies.sort((a, b) => a.created_at - b.created_at);
     childrenOf.forEach(arr => arr.sort((a, b) => a.created_at - b.created_at));
     return { rootReplies, childrenOf };
-  }, [allRelated, noteId]);
+  }, [allRelated, noteId, deletedReplyIds]);
 
   // ── Spam-collapse for top-level replies ──────────────────────────
   // Comment threads were the one place with no spam filtering, so the
