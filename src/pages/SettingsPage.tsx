@@ -38,6 +38,8 @@ import {
   refreshDirectory, getDirectoryNames, buildDirectoryJson,
 } from '../lib/nip05verify';
 import Nip05StatusSection from '../components/Nip05Status';
+import NsiteManifestSection from '../components/NsiteManifestSection';
+import RelayLiveness from '../components/RelayLiveness';
 import {
   auditClaims, describeVerdict, isSuspicious, type AuditResult,
 } from '../lib/paymentAudit';
@@ -49,6 +51,14 @@ import {
   cacheSharedTurnConfig, hasLocalTurnOverride, TURN_CONFIG_D_TAG,
   getCachedSharedTurnConfig as getCachedSharedTurn,
 } from '../lib/rooms';
+import {
+  buildProfileMetadata,
+  normalizeWebsiteInput,
+  parseBirthday,
+  type Birthday,
+} from '../lib/nip24';
+import ProfileStatusEditor from '../components/ProfileStatusEditor';
+import LinkedAccountsEditor from '../components/LinkedAccountsEditor';
 
 const VALID_TABS = ['profile', 'security', 'wallet', 'relays', 'media', 'muted', 'appearance', 'admin'] as const;
 type SettingsTab = typeof VALID_TABS[number];
@@ -131,7 +141,7 @@ export default function SettingsPage() {
         {activeTab === 'security' && <SecuritySettings user={user} />}
         {activeTab === 'relays' && <RelaySettings />}
         {activeTab === 'wallet' && <WalletSettings />}
-        {activeTab === 'media' && <MediaSettings />}
+        {activeTab === 'media' && <MediaSettings userPubkey={user.pubkey} />}
         {activeTab === 'muted' && (
           <>
             <MutedUsersSettings />
@@ -151,9 +161,15 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
   const { address: kind30078Address } = useBCHAddress(user.pubkey);
   const { address: existingCommunityWallet, split: existingSplit } = useCommunityWallet(user.pubkey);
   const [name, setName] = useState(user.name || '');
+  const [displayName, setDisplayName] = useState(user.display_name || '');
   const [about, setAbout] = useState(user.about || '');
   const [picture, setPicture] = useState(user.picture || '');
   const [banner, setBanner] = useState(user.banner || '');
+  const [website, setWebsite] = useState(user.website || '');
+  const [bot, setBot] = useState(!!user.bot);
+  const [birthdayYear, setBirthdayYear] = useState(user.birthday?.year ? String(user.birthday.year) : '');
+  const [birthdayMonth, setBirthdayMonth] = useState(user.birthday?.month ? String(user.birthday.month) : '');
+  const [birthdayDay, setBirthdayDay] = useState(user.birthday?.day ? String(user.birthday.day) : '');
   const [nip05, setNip05] = useState(user.nip05 || '');
   const [lud16, setLud16] = useState(user.lud16 || '');
   const [bchAddress, setBchAddress] = useState(user.bchAddress || '');
@@ -255,8 +271,10 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
   // initial stale cache hit AND the fresh relay response can populate fields.
   useEffect(() => {
     if (!relayProfile) return;
-    if (!touchedRef.current.has('name') && !name && (relayProfile.display_name || relayProfile.name))
-      setName(relayProfile.display_name || relayProfile.name);
+    if (!touchedRef.current.has('name') && !name && relayProfile.name)
+      setName(relayProfile.name);
+    if (!touchedRef.current.has('displayName') && !displayName && relayProfile.display_name)
+      setDisplayName(relayProfile.display_name);
     if (!touchedRef.current.has('about') && !about && relayProfile.about)
       setAbout(relayProfile.about);
     if (!touchedRef.current.has('picture') && !picture && relayProfile.picture)
@@ -269,27 +287,53 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
       setLud16(relayProfile.lud16);
     if (!touchedRef.current.has('bchAddress') && !bchAddress && relayProfile.bch_address)
       setBchAddress(relayProfile.bch_address.replace(/^bitcoincash:/i, ''));
-  }, [relayProfile, name, about, picture, banner, nip05, lud16, bchAddress]);
+    if (!touchedRef.current.has('website') && !website && relayProfile.website)
+      setWebsite(relayProfile.website);
+    if (!touchedRef.current.has('bot') && relayProfile.bot === true)
+      setBot(true);
+    if (!touchedRef.current.has('birthday') && !birthdayYear && !birthdayMonth && !birthdayDay && relayProfile.birthday) {
+      if (relayProfile.birthday.year) setBirthdayYear(String(relayProfile.birthday.year));
+      if (relayProfile.birthday.month) setBirthdayMonth(String(relayProfile.birthday.month));
+      if (relayProfile.birthday.day) setBirthdayDay(String(relayProfile.birthday.day));
+    }
+  }, [relayProfile, name, displayName, about, picture, banner, nip05, lud16, bchAddress, website, birthdayYear, birthdayMonth, birthdayDay]);
 
   // Also sync if user object itself gets hydrated (e.g. from background relay fetch)
   useEffect(() => {
     if (!touchedRef.current.has('name') && !name && user.name) setName(user.name);
+    if (!touchedRef.current.has('displayName') && !displayName && user.display_name) setDisplayName(user.display_name);
     if (!touchedRef.current.has('about') && !about && user.about) setAbout(user.about);
     if (!touchedRef.current.has('picture') && !picture && user.picture) setPicture(user.picture);
     if (!touchedRef.current.has('banner') && !banner && user.banner) setBanner(user.banner);
     if (!touchedRef.current.has('nip05') && !nip05 && user.nip05) setNip05(user.nip05);
     if (!touchedRef.current.has('lud16') && !lud16 && user.lud16) setLud16(user.lud16);
     if (!touchedRef.current.has('bchAddress') && !bchAddress && user.bchAddress) setBchAddress(user.bchAddress.replace(/^bitcoincash:/i, ''));
-  }, [user.name, user.about, user.picture, user.banner, user.nip05, user.lud16, user.bchAddress]);
+    if (!touchedRef.current.has('website') && !website && user.website) setWebsite(user.website);
+    if (!touchedRef.current.has('bot') && user.bot === true) setBot(true);
+    if (!touchedRef.current.has('birthday') && !birthdayYear && !birthdayMonth && !birthdayDay && user.birthday) {
+      if (user.birthday.year) setBirthdayYear(String(user.birthday.year));
+      if (user.birthday.month) setBirthdayMonth(String(user.birthday.month));
+      if (user.birthday.day) setBirthdayDay(String(user.birthday.day));
+    }
+  }, [
+    user.name, user.display_name, user.about, user.picture, user.banner, user.nip05,
+    user.lud16, user.bchAddress, user.website, user.bot, user.birthday,
+    name, displayName, about, picture, banner, nip05, lud16, bchAddress, website,
+    birthdayYear, birthdayMonth, birthdayDay,
+  ]);
 
   const [bchError, setBchError] = useState('');
   const [nip05Error, setNip05Error] = useState('');
+  const [websiteError, setWebsiteError] = useState('');
+  const [birthdayError, setBirthdayError] = useState('');
   const [saveError, setSaveError] = useState('');
 
   const handleSave = async () => {
     setBchError('');
     setCommunityWalletError('');
     setNip05Error('');
+    setWebsiteError('');
+    setBirthdayError('');
     setSaveError('');
 
     // Block users from manually typing a NEW @bchnostr.com name — those must
@@ -363,6 +407,44 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
       normalizedCW = normalized;
     }
 
+    const normalizedWebsite = normalizeWebsiteInput(website);
+    if (normalizedWebsite === null) {
+      setWebsiteError('Enter a valid http(s) website address (for example https://example.com).');
+      return;
+    }
+
+    const birthdayInputs = {
+      year: birthdayYear.trim(),
+      month: birthdayMonth.trim(),
+      day: birthdayDay.trim(),
+    };
+    let birthdayValue: Birthday | null = null;
+    if (birthdayInputs.year || birthdayInputs.month || birthdayInputs.day) {
+      if (birthdayInputs.year && !/^\d{4}$/.test(birthdayInputs.year)) {
+        setBirthdayError('Birthday year must be a four-digit year.');
+        return;
+      }
+      if (birthdayInputs.month && !/^\d{1,2}$/.test(birthdayInputs.month)) {
+        setBirthdayError('Birthday month must be between 1 and 12.');
+        return;
+      }
+      if (birthdayInputs.day && !/^\d{1,2}$/.test(birthdayInputs.day)) {
+        setBirthdayError('Birthday day must be between 1 and 31.');
+        return;
+      }
+      const candidate: Birthday = {
+        ...(birthdayInputs.year ? { year: Number(birthdayInputs.year) } : {}),
+        ...(birthdayInputs.month ? { month: Number(birthdayInputs.month) } : {}),
+        ...(birthdayInputs.day ? { day: Number(birthdayInputs.day) } : {}),
+      };
+      const parsedBirthday = parseBirthday(candidate);
+      if (!parsedBirthday) {
+        setBirthdayError('Enter a valid birthday (month 1-12, day valid for the month, year 1900 or later).');
+        return;
+      }
+      birthdayValue = parsedBirthday;
+    }
+
     setSaving(true);
     try {
       // Store the bare payload in the kind 0 profile (without bitcoincash: prefix)
@@ -387,22 +469,24 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
         const prev = existingProfile[key];
         return typeof prev === 'string' ? prev : '';
       };
-      const profile: Record<string, unknown> = {
-        ...existingProfile,
-        name: keepIfBlank('name', name),
+      const trimmedName = name.trim();
+      const trimmedDisplayName = displayName.trim();
+      const previousName = typeof existingProfile.name === 'string' ? existingProfile.name.trim() : '';
+      // NIP-24: name should always be set; mirror display_name when name is blank.
+      const profileName = trimmedName || previousName || trimmedDisplayName;
+      const profile = buildProfileMetadata(existingProfile, {
+        name: profileName,
+        display_name: trimmedDisplayName,
         about,
         picture,
         banner,
+        website: normalizedWebsite,
+        bot,
+        birthday: birthdayValue,
         nip05: keepIfBlank('nip05', nip05),
         lud16,
         bch_address: bareAddr,
-      };
-      // If the user has a display_name and cleared/never set `name`, mirror it
-      // so BCHNostr (which reads display_name || name) and name-only clients
-      // both resolve to something.
-      if (!profile.name && typeof existingProfile.display_name === 'string' && existingProfile.display_name.trim()) {
-        profile.name = existingProfile.display_name;
-      }
+      });
       await publish({
         kind: 0,
         content: JSON.stringify(profile),
@@ -520,12 +604,30 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
       // BCH Podcasts page). Settings neither publishes nor retires a show —
       // the professional-profile toggle has nothing to do with podcasts.
 
-      updateProfile({ name, about, picture, banner, nip05, lud16, bchAddress: bareAddr });
+      updateProfile({
+        name: profileName,
+        display_name: trimmedDisplayName,
+        about,
+        picture,
+        banner,
+        website: normalizedWebsite,
+        bot,
+        birthday: birthdayValue,
+        nip05,
+        lud16,
+        bchAddress: bareAddr,
+      });
       // Clear caches so new data shows up immediately
       invalidateProfileCache(user.pubkey);
       invalidateBCHAddressCache(user.pubkey);
       invalidateCommunityWalletCache(user.pubkey);
-      // Update the display field to show the clean version
+      // Update the display fields to show the clean values
+      setName(profileName);
+      setDisplayName(trimmedDisplayName);
+      setWebsite(normalizedWebsite);
+      setBirthdayYear(birthdayValue?.year ? String(birthdayValue.year) : '');
+      setBirthdayMonth(birthdayValue?.month ? String(birthdayValue.month) : '');
+      setBirthdayDay(birthdayValue?.day ? String(birthdayValue.day) : '');
       if (bareAddr) setBchAddress(bareAddr);
       if (normalizedCW) setCommunityWallet(normalizedCW.replace('bitcoincash:', ''));
       setSaved(true);
@@ -832,8 +934,27 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
 
       <div className="space-y-3">
         <div>
+          <label className="text-xs font-medium text-muted-foreground">Name</label>
+          <input
+            value={name}
+            onChange={e => { touchedRef.current.add('name'); setName(e.target.value); }}
+            maxLength={100}
+            placeholder="alice"
+            className="w-full bg-muted rounded-lg px-3 py-2 text-sm mt-1 focus:outline-none focus:ring-1 focus:ring-primary"
+          />
+          <p className="text-[10px] text-muted-foreground mt-0.5">
+            Short handle used by other Nostr clients. Defaults to your display name if left blank.
+          </p>
+        </div>
+        <div>
           <label className="text-xs font-medium text-muted-foreground">Display Name</label>
-          <input value={name} onChange={e => { touchedRef.current.add('name'); setName(e.target.value); }} className="w-full bg-muted rounded-lg px-3 py-2 text-sm mt-1 focus:outline-none focus:ring-1 focus:ring-primary" />
+          <input
+            value={displayName}
+            onChange={e => { touchedRef.current.add('displayName'); setDisplayName(e.target.value); }}
+            maxLength={100}
+            placeholder="Alice BCH"
+            className="w-full bg-muted rounded-lg px-3 py-2 text-sm mt-1 focus:outline-none focus:ring-1 focus:ring-primary"
+          />
         </div>
         <div>
           <label className="text-xs font-medium text-muted-foreground">About</label>
@@ -841,6 +962,67 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
         </div>
         <ImageUploadField label="Profile Picture" value={picture} onChange={(url) => { touchedRef.current.add('picture'); setPicture(url); }} preview="avatar" />
         <ImageUploadField label="Banner" value={banner} onChange={(url) => { touchedRef.current.add('banner'); setBanner(url); }} preview="banner" />
+        <div>
+          <label className="text-xs font-medium text-muted-foreground">Website</label>
+          <input
+            value={website}
+            onChange={e => { touchedRef.current.add('website'); setWebsite(e.target.value); setWebsiteError(''); }}
+            maxLength={2048}
+            placeholder="https://example.com"
+            className={`w-full bg-muted rounded-lg px-3 py-2 text-sm mt-1 focus:outline-none focus:ring-1 ${websiteError ? 'focus:ring-red-500 ring-1 ring-red-500/50' : 'focus:ring-primary'}`}
+          />
+          {websiteError && <p className="text-[10px] text-red-500 mt-0.5">{websiteError}</p>}
+        </div>
+        <label className="flex items-start gap-2 text-xs text-foreground">
+          <input
+            type="checkbox"
+            checked={bot}
+            onChange={e => { touchedRef.current.add('bot'); setBot(e.target.checked); }}
+            className="mt-0.5 accent-primary"
+          />
+          <span>
+            <span className="font-medium">Bot account</span>
+            <span className="block text-[10px] text-muted-foreground">
+              Marks this profile as automated or run by a bot.
+            </span>
+          </span>
+        </label>
+        <div>
+          <label className="text-xs font-medium text-muted-foreground">Birthday</label>
+          <div className="grid grid-cols-3 gap-2 mt-1">
+            <input
+              value={birthdayYear}
+              onChange={e => { touchedRef.current.add('birthday'); setBirthdayYear(e.target.value); setBirthdayError(''); }}
+              inputMode="numeric"
+              maxLength={4}
+              placeholder="Year"
+              aria-label="Birthday year"
+              className="w-full bg-muted rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+            />
+            <input
+              value={birthdayMonth}
+              onChange={e => { touchedRef.current.add('birthday'); setBirthdayMonth(e.target.value); setBirthdayError(''); }}
+              inputMode="numeric"
+              maxLength={2}
+              placeholder="Month"
+              aria-label="Birthday month"
+              className="w-full bg-muted rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+            />
+            <input
+              value={birthdayDay}
+              onChange={e => { touchedRef.current.add('birthday'); setBirthdayDay(e.target.value); setBirthdayError(''); }}
+              inputMode="numeric"
+              maxLength={2}
+              placeholder="Day"
+              aria-label="Birthday day"
+              className="w-full bg-muted rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+            />
+          </div>
+          <p className="text-[10px] text-muted-foreground mt-0.5">
+            Optional. Leave any part blank to hide it; clear all three to remove your birthday.
+          </p>
+          {birthdayError && <p className="text-[10px] text-red-500 mt-0.5">{birthdayError}</p>}
+        </div>
         {nip05Error && (
           <p className="text-xs text-red-500 -mt-1">{nip05Error}</p>
         )}
@@ -1000,6 +1182,11 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
         {saved ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
         {saved ? 'Saved!' : saving ? 'Saving...' : 'Save Profile'}
       </button>
+
+      <div className="space-y-3 pt-2">
+        <ProfileStatusEditor pubkey={user.pubkey} />
+        <LinkedAccountsEditor pubkey={user.pubkey} />
+      </div>
 
       {/* Your Keys */}
       <YourKeys pubkey={user.pubkey} loginMethod={user.loginMethod} />
@@ -2781,6 +2968,7 @@ function RelaySettings() {
                   )}
                 </>
               )}
+              <RelayLiveness relayUrl={relay.url} />
             </div>
           )}
           </React.Fragment>
@@ -5138,7 +5326,7 @@ function ManualVerificationSettings() {
   );
 }
 
-function MediaSettings() {
+function MediaSettings({ userPubkey }: { userPubkey: string }) {
   return (
     <div className="space-y-6">
       {/* Upload limits info */}
@@ -5264,6 +5452,8 @@ function MediaSettings() {
           ))}
         </div>
       </div>
+
+      <NsiteManifestSection pubkey={userPubkey} />
     </div>
   );
 }

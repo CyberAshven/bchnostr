@@ -12,6 +12,7 @@ import {
   createWizardConnectNip06Signer,
 } from '../lib/wizardconnect/nip06';
 import { fetchProfile } from './useNostrQuery';
+import { mergeHydratedProfile, parseProfileMetadata, type Birthday } from '../lib/nip24';
 
 // When the user switches INTO a business Page, we stash the personal login
 // here so "switch back" can restore it without re-authenticating.
@@ -25,10 +26,14 @@ interface OwnerStash {
 export interface NostrUser {
   pubkey: string;
   name?: string;
+  display_name?: string;
   picture?: string;
   about?: string;
   nip05?: string;
   banner?: string;
+  website?: string;
+  bot?: boolean;
+  birthday?: Birthday | null;
   lud16?: string;
   bchAddress?: string;
   loginMethod?: 'extension' | 'nsec' | 'bunker' | 'wizardconnect' | 'business';
@@ -36,6 +41,29 @@ export interface NostrUser {
   isBusiness?: boolean;
   /** For a business Page, the personal pubkey that operates it. */
   ownerPubkey?: string;
+}
+
+/** Read and sanitize the cached local profile for a pubkey. */
+function readStoredUserProfile(pubkey: string): Partial<NostrUser> {
+  try {
+    const stored = localStorage.getItem('bchnostr:profile:' + pubkey);
+    if (!stored) return {};
+    const raw: unknown = JSON.parse(stored);
+    const parsed = parseProfileMetadata(raw);
+    if (!parsed) return {};
+    const profile = parsed as Partial<NostrUser>;
+    // parseProfileMetadata drops malformed/null birthdays; keep the explicit
+    // null clear marker so late hydration cannot restore an old birthday.
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const record = raw as Record<string, unknown>;
+      if (Object.prototype.hasOwnProperty.call(record, 'birthday') && record.birthday === null) {
+        profile.birthday = null;
+      }
+    }
+    return profile;
+  } catch {
+    return {};
+  }
 }
 
 export function useCurrentUser() {
@@ -51,41 +79,45 @@ export function useCurrentUser() {
   // Fetches the profile from Nostr relays and merges it into the
   // user state + localStorage cache. This ensures nsec users (and
   // first-time extension users) see their name/picture/bio.
-  const hydrateFromRelay = useCallback((pubkey: string, loginMethod: 'extension' | 'nsec') => {
+  const hydrateFromRelay = useCallback((pubkey: string, _loginMethod: 'extension' | 'nsec') => {
     fetchProfile(pubkey).then((relayProfile) => {
       if (!relayProfile) return;
-      const merged: Partial<NostrUser> = {};
-      if (relayProfile.name || relayProfile.display_name)
-        merged.name = relayProfile.display_name || relayProfile.name;
-      if (relayProfile.picture) merged.picture = relayProfile.picture;
-      if (relayProfile.about) merged.about = relayProfile.about;
-      if (relayProfile.banner) merged.banner = relayProfile.banner;
-      if (relayProfile.nip05) merged.nip05 = relayProfile.nip05;
-      if (relayProfile.lud16) merged.lud16 = relayProfile.lud16;
-      // Also read bch_address from kind 0 profile if present
-      if (relayProfile.bch_address) merged.bchAddress = relayProfile.bch_address;
-
-      if (Object.keys(merged).length === 0) return;
-
-      // Merge into local cache — relay data fills blanks, local data wins for non-empty fields
-      const existing = (() => {
-        try { return JSON.parse(localStorage.getItem('bchnostr:profile:' + pubkey) || '{}'); } catch { return {}; }
-      })();
-      const updated = { ...merged, ...existing };
+      // Merge into local cache — relay data fills blanks, local data wins for
+      // non-empty fields, legacy display_name-as-name caches migrate back to
+      // the relay's short name, and cleared birthdays stay cleared.
+      const existing = readStoredUserProfile(pubkey);
+      const updated = mergeHydratedProfile(relayProfile, existing);
+      if (Object.keys(updated).length === 0) return;
       localStorage.setItem('bchnostr:profile:' + pubkey, JSON.stringify(updated));
 
-      // Update React state — only fill in fields not already set
+      const previousName = typeof existing.name === 'string' ? existing.name : undefined;
+      const previousNameTrimmed = previousName?.trim();
+      const migratedName = previousName
+        && typeof updated.name === 'string'
+        && updated.name !== previousName
+        ? updated.name
+        : undefined;
+
+      // Update React state — fill blanks, apply the name migration when the
+      // user has not already changed the name in this session.
       setUser(prev => {
         if (!prev || prev.pubkey !== pubkey) return prev;
+        const name = migratedName && previousNameTrimmed && prev.name?.trim() === previousNameTrimmed
+          ? migratedName
+          : (prev.name || updated.name);
         return {
           ...prev,
-          name: prev.name || merged.name,
-          picture: prev.picture || merged.picture,
-          about: prev.about || merged.about,
-          banner: prev.banner || merged.banner,
-          nip05: prev.nip05 || merged.nip05,
-          lud16: prev.lud16 || merged.lud16,
-          bchAddress: prev.bchAddress || merged.bchAddress,
+          name,
+          display_name: prev.display_name ?? updated.display_name,
+          picture: prev.picture || updated.picture,
+          about: prev.about || updated.about,
+          banner: updated.banner,
+          nip05: prev.nip05 || updated.nip05,
+          lud16: prev.lud16 || updated.lud16,
+          bchAddress: prev.bchAddress || updated.bchAddress,
+          website: updated.website,
+          bot: prev.bot ?? updated.bot,
+          birthday: prev.birthday ?? updated.birthday,
         };
       });
     }).catch(() => {});
@@ -299,8 +331,7 @@ export function useCurrentUser() {
     // app-signer lock is released before we install it.
     releaseAppSigner();
     (window as any).nostr = makeAmberSigner(amberPubkey);
-    let profile: any = {};
-    try { const stored = localStorage.getItem('bchnostr:profile:' + amberPubkey); profile = stored ? JSON.parse(stored) : {}; } catch { profile = {}; }
+    const profile = readStoredUserProfile(amberPubkey);
     setUser({ pubkey: amberPubkey, ...profile, loginMethod: 'extension' });
     localStorage.setItem('bchnostr:current-user', amberPubkey);
     localStorage.setItem('bchnostr:login-method', 'extension');
@@ -315,8 +346,7 @@ export function useCurrentUser() {
 
     if (!savedPubkey) return;
 
-    let profile: any = {};
-    try { const stored = localStorage.getItem('bchnostr:profile:' + savedPubkey); profile = stored ? JSON.parse(stored) : {}; } catch { profile = {}; }
+    const profile = readStoredUserProfile(savedPubkey);
 
     if (savedMethod === 'business') {
       // Active identity is an app-held business Page. Install its signer
@@ -335,7 +365,7 @@ export function useCurrentUser() {
           isBusiness: true,
           ownerPubkey: identity.ownerPubkey,
         });
-        if (!profile.name && !profile.picture) hydrateFromRelay(savedPubkey, 'nsec');
+        hydrateFromRelay(savedPubkey, 'nsec');
       } else {
         // Lost the key — return to the stashed personal session if we can.
         let stash: OwnerStash | null = null;
@@ -367,7 +397,7 @@ export function useCurrentUser() {
           const secretKey = decodeNsec(nsec);
           installNsecSigner(secretKey);
           setUser({ pubkey: savedPubkey, ...profile, loginMethod: 'nsec' });
-          if (!profile.name && !profile.picture) hydrateFromRelay(savedPubkey, 'nsec');
+          hydrateFromRelay(savedPubkey, 'nsec');
         } catch {
           clearStoredNsec();
           localStorage.removeItem('bchnostr:current-user');
@@ -379,7 +409,7 @@ export function useCurrentUser() {
       if (config) {
         installBunkerSigner(config);
         setUser({ pubkey: savedPubkey, ...profile, loginMethod: 'bunker' });
-        if (!profile.name && !profile.picture) hydrateFromRelay(savedPubkey, 'extension');
+        hydrateFromRelay(savedPubkey, 'extension');
       } else {
         localStorage.removeItem('bchnostr:current-user');
         localStorage.removeItem('bchnostr:login-method');
@@ -406,12 +436,12 @@ export function useCurrentUser() {
         }
         installAppSigner(createWizardConnectNip06Signer(wizardConnectNip06));
         setUser({ pubkey: savedPubkey, ...profile, loginMethod: 'wizardconnect' });
-        if (!profile.name && !profile.picture) hydrateFromRelay(savedPubkey, 'extension');
+        hydrateFromRelay(savedPubkey, 'extension');
       })();
       return () => { cancelled = true; };
     } else {
       setUser({ pubkey: savedPubkey, ...profile, loginMethod: 'extension' });
-      if (!profile.name && !profile.picture) hydrateFromRelay(savedPubkey, 'extension');
+      hydrateFromRelay(savedPubkey, 'extension');
     }
   }, []);
 
@@ -420,15 +450,11 @@ export function useCurrentUser() {
     const nsec = await unlockNsec(pin); // throws on wrong PIN
     const secretKey = decodeNsec(nsec);
     const pubkey = installNsecSigner(secretKey);
-    let profile: any = {};
-    try {
-      const stored = localStorage.getItem('bchnostr:profile:' + pubkey);
-      profile = stored ? JSON.parse(stored) : {};
-    } catch { profile = {}; }
+    const profile = readStoredUserProfile(pubkey);
     setUser({ pubkey, ...profile, loginMethod: 'nsec' });
     setNsecLocked(false);
     setLockedPubkey(null);
-    if (!profile.name && !profile.picture) hydrateFromRelay(pubkey, 'nsec');
+    hydrateFromRelay(pubkey, 'nsec');
   }, [hydrateFromRelay]);
 
   const updateProfile = useCallback((profile: Partial<NostrUser>) => {

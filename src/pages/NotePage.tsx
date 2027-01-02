@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Heart, MessageCircle, Send, MoreHorizontal, Smile, Film, Image, X, Loader2, Languages, CornerDownRight, AlertCircle, Repeat2 } from 'lucide-react';
-import { useNostrEvent, useNostrQuery, useNostrProfile } from '../hooks/useNostrQuery';
+import { useNostrEvent, useNostrQuery, useNostrProfile, useUserStatus } from '../hooks/useNostrQuery';
 import { useDisplayName } from '../hooks/useNip05Verified';
 import { useNostrPublish } from '../hooks/useNostrPublish';
 import { useAppContext } from '../hooks/useAppContext';
@@ -15,6 +15,10 @@ import HighlightCard from '../components/HighlightCard';
 import { pictureGalleryContent } from '../lib/nip68';
 import BCHTipButton from '../components/BCHTipButton';
 import UserBadges from '../components/UserBadges';
+import UserStatusPill from '../components/UserStatusPill';
+import BotBadge from '../components/BotBadge';
+import BridgedBadge from '../components/BridgedBadge';
+import { isBotProfile } from '../lib/nip24';
 import EmojiPicker from '../components/EmojiPicker';
 import GifPicker from '../components/GifPicker';
 import MentionTextarea, { type MentionTextareaRef } from '../components/MentionTextarea';
@@ -23,6 +27,7 @@ import { mightNeedTranslation, translateText, getLanguageName, type TranslationR
 import { timeAgo } from '../lib/utils';
 import { nip19 } from 'nostr-tools';
 import { COMMUNITY_POST_KIND, COMMUNITY_DEFINITION_KIND, communityATag } from '../lib/communities';
+import { getCommentParentIds, isNip22ReplyTargetEvent, buildReplyToEventTemplate } from '../lib/nip22';
 import { scoreReply } from '../lib/spamScore';
 import { getCachedProfile } from '../hooks/useNostrQuery';
 import { firstSeenCache } from '../components/UserBadges';
@@ -33,8 +38,10 @@ import { FLAG_KIND } from '../lib/communityFlag';
 
 // ── Helper: extract the direct parent event ID from an event's tags ───────────
 
-function getParentEventId(event: { tags: string[][] } | null): string | null {
+function getParentEventId(event: { tags: string[][]; kind?: number } | null): string | null {
   if (!event) return null;
+  const nip22 = getCommentParentIds(event);
+  if (nip22?.parentEventId) return nip22.parentEventId;
   const quotedIds = new Set(event.tags.filter(t => t[0] === 'q').map(t => t[1]));
   const eTags = event.tags.filter(t => t[0] === 'e' && !quotedIds.has(t[1]) && t[3] !== 'edit');
   if (eTags.length === 0) return null;
@@ -138,6 +145,9 @@ export default function NotePage() {
   // not just direct children. NIP-10: look for a 'root' e-tag on the current event.
   const threadRootId = useMemo(() => {
     if (!event) return noteId;
+    const nip22 = getCommentParentIds(event);
+    if (nip22?.rootEventId) return nip22.rootEventId;
+    if (nip22?.parentEventId) return nip22.parentEventId;
     const rootTag = event.tags.find((t: string[]) => t[0] === 'e' && t[3] === 'root');
     return rootTag ? rootTag[1] : noteId;
   }, [event, noteId]);
@@ -154,7 +164,11 @@ export default function NotePage() {
   const { events: allRelated, loading: repliesLoading, refetch } = useNostrQuery({
     filters: noteId ? [
       { kinds: [1, COMMUNITY_POST_KIND], '#e': [noteId], limit: 500 },
-      ...(threadRootId && threadRootId !== noteId ? [{ kinds: [1, COMMUNITY_POST_KIND], '#e': [threadRootId], limit: 500 }] : []),
+      { kinds: [COMMUNITY_POST_KIND], '#E': [noteId], limit: 500 },
+      ...(threadRootId && threadRootId !== noteId ? [
+        { kinds: [1, COMMUNITY_POST_KIND], '#e': [threadRootId], limit: 500 },
+        { kinds: [COMMUNITY_POST_KIND], '#E': [threadRootId], limit: 500 },
+      ] : []),
     ] : [],
     enabled: !!noteId,
     allRelays: true,
@@ -186,6 +200,8 @@ export default function NotePage() {
     });
 
     function directParentId(ev: any): string | null {
+      const nip22 = getCommentParentIds(ev);
+      if (nip22?.parentEventId) return nip22.parentEventId;
       const quotedIds = new Set(ev.tags.filter((t: string[]) => t[0] === 'q').map((t: string[]) => t[1]));
       // Exclude edit-reference e-tags — they aren't parent references
       const eTags = ev.tags.filter((t: string[]) => t[0] === 'e' && !quotedIds.has(t[1]) && t[3] !== 'edit');
@@ -313,45 +329,54 @@ export default function NotePage() {
       const communityDTag = communityParts ? communityParts.slice(2).join(':') : '';
       const asCommunityComment = !!(isCommunityPost && communityCreator && communityDTag);
 
-      // NIP-10: if the event we're replying to is itself a reply, include root tag
-      const rootId = threadRootId || event.id;
-      if (rootId !== event.id) {
-        tags.push(['e', rootId, '', 'root']);
-      }
-      tags.push(['e', event.id, '', 'reply']);
-      tags.push(['p', event.pubkey]);
-
-      if (asCommunityComment) {
-        // NIP-72 community reference tags (mirrors buildCommunityReplyTags)
-        const aTag = communityATag(communityCreator, communityDTag);
-        tags.push(['A', aTag]);
-        tags.push(['a', aTag]);
-        tags.push(['K', String(COMMUNITY_DEFINITION_KIND)]);
-        tags.push(['k', String(event.kind)]);
-      }
-
       // Add p-tags for mentioned users
+      const mentionTags: string[][] = [];
       const seenPubkeys = new Set([event.pubkey]);
       mentionedPubkeys.forEach(m => {
         if (!seenPubkeys.has(m.pubkey)) {
-          tags.push(['p', m.pubkey]);
+          mentionTags.push(['p', m.pubkey]);
           seenPubkeys.add(m.pubkey);
         }
       });
-      attachments.forEach(att => {
-        if (att.type === 'video') {
-          tags.push(['imeta', `url ${att.url}`, 'm video/mp4']);
-        } else {
-          tags.push(['imeta', `url ${att.url}`]);
-        }
-      });
+      const attachmentTags: string[][] = attachments.map(att => att.type === 'video'
+        ? ['imeta', `url ${att.url}`, 'm video/mp4']
+        : ['imeta', `url ${att.url}`]);
 
-      await publish({
-        kind: asCommunityComment ? COMMUNITY_POST_KIND : 1,
-        content: fullContent,
-        tags,
-        created_at: Math.floor(Date.now() / 1000),
-      });
+      // NIP-22: forum threads (kind 11), git roots and valid kind 1111
+      // comment threads publish kind 1111 replies; kind 1 and invalid
+      // kind 1111 targets fall back to NIP-10.
+      if (!asCommunityComment && isNip22ReplyTargetEvent(event)) {
+        await publish(buildReplyToEventTemplate(event, fullContent, {
+          extraTags: [...mentionTags, ...attachmentTags],
+          createdAt: Math.floor(Date.now() / 1000),
+        }));
+      } else {
+        // NIP-10: if the event we're replying to is itself a reply, include root tag
+        const rootId = threadRootId || event.id;
+        if (rootId !== event.id) {
+          tags.push(['e', rootId, '', 'root']);
+        }
+        tags.push(['e', event.id, '', 'reply']);
+        tags.push(['p', event.pubkey]);
+
+        if (asCommunityComment) {
+          // NIP-72 community reference tags (mirrors buildCommunityReplyTags)
+          const aTag = communityATag(communityCreator, communityDTag);
+          tags.push(['A', aTag]);
+          tags.push(['a', aTag]);
+          tags.push(['K', String(COMMUNITY_DEFINITION_KIND)]);
+          tags.push(['k', String(event.kind)]);
+        }
+
+        tags.push(...mentionTags, ...attachmentTags);
+
+        await publish({
+          kind: asCommunityComment ? COMMUNITY_POST_KIND : 1,
+          content: fullContent,
+          tags,
+          created_at: Math.floor(Date.now() / 1000),
+        });
+      }
       setReplyText('');
       setAttachments([]);
       setMentionedPubkeys([]);
@@ -413,7 +438,7 @@ export default function NotePage() {
                   <img src={user.picture} alt="" className="w-9 h-9 rounded-full object-cover shrink-0 mt-0.5" />
                 ) : (
                   <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center shrink-0 mt-0.5">
-                    <span className="text-xs font-bold text-primary/60">{(user.name || '?')[0].toUpperCase()}</span>
+                    <span className="text-xs font-bold text-primary/60">{(user.display_name || user.name || '?')[0].toUpperCase()}</span>
                   </div>
                 )}
                 <div className="flex-1 min-w-0">
@@ -691,6 +716,7 @@ function ReplyThread({
   const { user, setShowLoginDialog } = useAppContext();
   const { publish } = useNostrPublish();
   const { profile } = useNostrProfile(event.pubkey);
+  const { status: userStatus } = useUserStatus(event.pubkey);
 
   const [localLiked, setLocalLiked] = useState(false);
   const [replying, setReplying] = useState(false);
@@ -829,42 +855,47 @@ function ReplyThread({
       )?.[1] as string | undefined;
       const asCommunityComment = !!parentCommunityATag;
 
-      // NIP-10: include root tag for nested replies
-      if (threadRootId && threadRootId !== event.id) {
-        tags.push(['e', threadRootId, '', 'root']);
-      }
-      tags.push(['e', event.id, '', 'reply']);
-      tags.push(['p', event.pubkey]);
-
-      if (asCommunityComment && parentCommunityATag) {
-        tags.push(['A', parentCommunityATag]);
-        tags.push(['a', parentCommunityATag]);
-        tags.push(['K', String(COMMUNITY_DEFINITION_KIND)]);
-        tags.push(['k', String(event.kind)]);
-      }
-
-      // Add p-tags for mentioned users
+      const mentionTags: string[][] = [];
       const seenPks = new Set([event.pubkey]);
       replyMentionedPubkeys.forEach(m => {
         if (!seenPks.has(m.pubkey)) {
-          tags.push(['p', m.pubkey]);
+          mentionTags.push(['p', m.pubkey]);
           seenPks.add(m.pubkey);
         }
       });
-      attachments.forEach(att => {
-        if (att.type === 'video') {
-          tags.push(['imeta', `url ${att.url}`, 'm video/mp4']);
-        } else {
-          tags.push(['imeta', `url ${att.url}`]);
-        }
-      });
+      const attachmentTags: string[][] = attachments.map(att => att.type === 'video'
+        ? ['imeta', `url ${att.url}`, 'm video/mp4']
+        : ['imeta', `url ${att.url}`]);
 
-      await publish({
-        kind: asCommunityComment ? COMMUNITY_POST_KIND : 1,
-        content: fullContent,
-        tags,
-        created_at: Math.floor(Date.now() / 1000),
-      });
+      if (!asCommunityComment && isNip22ReplyTargetEvent(event)) {
+        await publish(buildReplyToEventTemplate(event, fullContent, {
+          extraTags: [...mentionTags, ...attachmentTags],
+          createdAt: Math.floor(Date.now() / 1000),
+        }));
+      } else {
+        // NIP-10: include root tag for nested replies
+        if (threadRootId && threadRootId !== event.id) {
+          tags.push(['e', threadRootId, '', 'root']);
+        }
+        tags.push(['e', event.id, '', 'reply']);
+        tags.push(['p', event.pubkey]);
+
+        if (asCommunityComment && parentCommunityATag) {
+          tags.push(['A', parentCommunityATag]);
+          tags.push(['a', parentCommunityATag]);
+          tags.push(['K', String(COMMUNITY_DEFINITION_KIND)]);
+          tags.push(['k', String(event.kind)]);
+        }
+
+        tags.push(...mentionTags, ...attachmentTags);
+
+        await publish({
+          kind: asCommunityComment ? COMMUNITY_POST_KIND : 1,
+          content: fullContent,
+          tags,
+          created_at: Math.floor(Date.now() / 1000),
+        });
+      }
       setReplyText('');
       setAttachments([]);
       setReplyMentionedPubkeys([]);
@@ -901,7 +932,10 @@ function ReplyThread({
             <Link to={`/profile/${event.pubkey}`} className="font-semibold text-sm hover:underline leading-none">
               {displayName}
             </Link>
+            {isBotProfile(profile) && <BotBadge />}
             <UserBadges pubkey={event.pubkey} size="sm" />
+            <UserStatusPill status={userStatus} compact />
+            <BridgedBadge tags={event.tags} />
             <span className="text-xs text-muted-foreground ml-auto shrink-0">{timeAgo(event.created_at)}</span>
             <button
               onClick={() => setShowMenu(v => !v)}
@@ -938,9 +972,9 @@ function ReplyThread({
             ) : event.kind === 9802 ? (
               <HighlightCard content={event.content} tags={event.tags} />
             ) : event.kind === 20 ? (
-              <NoteContent content={pictureGalleryContent(event) ?? event.content} tags={event.tags} kind={event.kind} collapsible collapseHeight={560} />
+              <NoteContent content={pictureGalleryContent(event) ?? event.content} tags={event.tags} kind={event.kind} authorPubkey={event.pubkey} collapsible collapseHeight={560} />
             ) : (
-              <NoteContent content={event.content} tags={event.tags} kind={event.kind} collapsible collapseHeight={560} />
+              <NoteContent content={event.content} tags={event.tags} kind={event.kind} authorPubkey={event.pubkey} collapsible collapseHeight={560} />
             )}
           </ContentWarningGate>
 
@@ -1062,7 +1096,7 @@ function ReplyThread({
                 <img src={user.picture} alt="" className="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5" />
               ) : (
                 <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center shrink-0 mt-0.5">
-                  <span className="text-[10px] font-bold text-primary/60">{(user?.name || '?')[0]?.toUpperCase()}</span>
+                  <span className="text-[10px] font-bold text-primary/60">{(user?.display_name || user?.name || '?')[0]?.toUpperCase()}</span>
                 </div>
               )}
               <div className="flex-1 min-w-0 rounded-2xl border border-border bg-muted/30 px-3 py-2">

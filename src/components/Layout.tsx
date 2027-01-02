@@ -21,7 +21,8 @@ import {
    Home, Compass, Search, Settings, Radio, Activity,
    Store, Briefcase, MessageCircle, MessageSquarePlus, Award, Target,
    Mic2, Bell, Menu, X, Moon, Sun, LogIn, LogOut, User, Users, ChevronDown, Wallet, HelpCircle, Droplets, ArrowLeftRight, Bookmark, Info, ShoppingBag, BarChart3, ExternalLink, PenLine, Gift, CalendarClock, Clock, Trash2, CheckCircle, AlertTriangle, RotateCw, Image as ImageIcon, Music, Film, Crown, BadgeCheck, Heart, Zap, Repeat2, AtSign, CheckCheck, SlidersHorizontal, BellRing, Star, Coins,
-   Play, Pause, SkipForward, Disc3, Loader2, Podcast, Video, Feather, Globe, ShieldAlert, Lock,
+   Play, Pause, SkipForward, Disc3, Loader2, Podcast, Video, Feather, Globe, ShieldAlert, Lock, Hash,
+   BookOpen, GitBranch, Terminal,
 } from 'lucide-react';
 import { useRadioPlayer } from '../contexts/RadioPlayerContext';
 import { formatDuration } from '../lib/radio';
@@ -56,6 +57,7 @@ const NAV_ITEMS: NavItem[] = [
 
   { divider: true, sectionLabel: 'Community' },
   { path: '/communities', label: 'Community Spaces', icon: Users },
+  { path: '/relay-groups', label: 'Relay Groups', icon: Hash },
   { path: '/events', label: 'Events', icon: CalendarClock },
   { path: '/rooms', label: 'BCH Rooms', icon: Mic2 },
   { path: '/live', label: 'BCH Live', icon: Radio },
@@ -64,6 +66,12 @@ const NAV_ITEMS: NavItem[] = [
   { path: '/videos', label: 'BCH Video', icon: Video },
   { path: '/clips', label: 'Cash Clips', icon: Film },
   { path: '/games', label: 'BCH Games', icon: Crown },
+
+  { divider: true, sectionLabel: 'Create & Build' },
+  { path: '/forums', label: 'Forums', icon: MessageSquarePlus },
+  { path: '/wiki', label: 'BCH Wiki', icon: BookOpen },
+  { path: '/git', label: 'BCH Git', icon: GitBranch },
+  { path: '/commands', label: 'Slash Commands', icon: Terminal },
 
   { divider: true, sectionLabel: 'Commerce' },
   { path: '/ecosystem', label: 'BCH Ecosystem', icon: Globe },
@@ -609,7 +617,7 @@ function SidebarContent({ user, login, logout, location, price, change24h, theme
             )}
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <p className="font-bold text-base truncate">{user.name || 'Anonymous'}</p>
+                <p className="font-bold text-base truncate">{user.display_name || user.name || 'Anonymous'}</p>
                 {user.isBusiness && (
                   <span className="shrink-0 text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-primary/15 text-primary">
                     Business

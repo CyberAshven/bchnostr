@@ -453,7 +453,7 @@ function PostOfferModal({ bchPriceUSD, onClose, onPosted, publish, user }: {
           source: `${window.location.origin}/exchange?offer=${encodeURIComponent(dTag)}`,
           network: 'mainnet',
           layer: 'onchain',
-          makerName: user.name || user.pubkey.slice(0, 8),
+          makerName: user.display_name || user.name || user.pubkey.slice(0, 8),
           expiresAt: nowSec + 7 * 86400,
           expiration: nowSec + 8 * 86400,
           platform: 'BCHNostr',

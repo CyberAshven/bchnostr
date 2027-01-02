@@ -1,11 +1,18 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
-import { type Filter, type Event } from 'nostr-tools';
+import { verifyEvent, type Filter, type Event } from 'nostr-tools';
 import { getReadRelays, getLocalEvents, isRelayAllowed } from './useNostrPublish';
 import { getMaxRelays } from '../lib/platform';
 import { recordEvents, getCachedMatching } from '../lib/eventCache';
 import { recordForCoordination } from '../lib/coordinationDetector';
 import { answerRelayAuth } from '../lib/relayAuth';
 import { parseEoseMessage } from '../lib/nip67';
+import { parseProfileMetadata, PROFILE_STICKY_FIELDS } from '../lib/nip24';
+import {
+  STATUS_KIND,
+  parseUserStatus,
+  resolveActiveDisplayStatus,
+  type UserStatus,
+} from '../lib/nip38';
 
 // ══════════════════════════════════════════════════════════════════
 //  LOCAL EVENT MATCHING — merge locally published events into queries
@@ -92,7 +99,7 @@ function deduplicateEvents(events: Event[]): Event[] {
       replaceableEventIds.add(ev.id);
       const existing = replaceableNewest.get(key);
       if (!existing || ev.created_at > existing.created_at ||
-          (ev.created_at === existing.created_at && ev.id > existing.id)) {
+          (ev.created_at === existing.created_at && ev.id < existing.id)) {
         replaceableNewest.set(key, ev);
       }
     } else if (isParamReplaceableKind(ev.kind)) {
@@ -101,7 +108,7 @@ function deduplicateEvents(events: Event[]): Event[] {
       replaceableEventIds.add(ev.id);
       const existing = replaceableNewest.get(key);
       if (!existing || ev.created_at > existing.created_at ||
-          (ev.created_at === existing.created_at && ev.id > existing.id)) {
+          (ev.created_at === existing.created_at && ev.id < existing.id)) {
         replaceableNewest.set(key, ev);
       }
     }
@@ -152,14 +159,31 @@ function routeMessage(_url: string, raw: string, ws?: WebSocket) {
       });
       return;
     }
-    // Sanitize EVENT payloads — ensure tags is always an array.
-    // Malformed relay events with missing/null tags would crash every
-    // .tags.find() / .tags.filter() call downstream.
-    if (data[0] === 'EVENT' && data[2]) {
-      const ev = data[2];
-      if (!ev.id || typeof ev.id !== 'string') return; // Skip broken events
-      if (!Array.isArray(ev.tags)) ev.tags = [];
-      if (typeof ev.content !== 'string') ev.content = '';
+    // Verify EVENT payloads before dispatch. Trust decisions downstream
+    // (NIP-34 statuses, NIP-54 merge accept reactions, NIP-39 claims) rely
+    // on event.pubkey, so unsigned or forged relay events must never reach
+    // handlers. Also reject malformed field types that would crash handlers.
+    if (data[0] === 'EVENT') {
+      if (typeof data[1] !== 'string' || !data[2] || typeof data[2] !== 'object') return;
+      const ev = data[2] as Event;
+      if (
+        typeof ev.id !== 'string'
+        || typeof ev.pubkey !== 'string'
+        || typeof ev.sig !== 'string'
+        || typeof ev.created_at !== 'number'
+        || typeof ev.kind !== 'number'
+        || !Array.isArray(ev.tags)
+        || typeof ev.content !== 'string'
+      ) {
+        return;
+      }
+      let valid = false;
+      try {
+        valid = verifyEvent(ev);
+      } catch {
+        valid = false;
+      }
+      if (!valid) return;
     }
     subHandlers.get(data[1])?.(data);
   } catch {}
@@ -627,8 +651,12 @@ function loadStoredProfiles(): Map<string, any> {
   try {
     const raw = localStorage.getItem(PROFILE_STORE_KEY);
     if (!raw) return new Map();
-    const obj = JSON.parse(raw) as Record<string, any>;
-    return new Map(Object.entries(obj));
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    return new Map(Object.entries(obj).map(([pubkey, value]) => {
+      if (value === null) return [pubkey, null] as const;
+      const parsed = parseProfileMetadata(value);
+      return [pubkey, parsed ?? value] as const;
+    }));
   } catch {
     return new Map();
   }
@@ -655,8 +683,6 @@ function saveProfileToStore(pubkey: string, profile: any) {
 // Identity fields that are expensive to lose: a newer kind 0 that blanks
 // or omits them should not erase a previously-known good value, because
 // some clients re-publish partial profiles. `next` is mutated in place.
-const PROFILE_STICKY_FIELDS = ['name', 'display_name', 'nip05', 'picture'] as const;
-
 function mergeProfileIdentityFields(next: any, prev: any): void {
   if (!prev || typeof prev !== 'object') return;
   for (const field of PROFILE_STICKY_FIELDS) {
@@ -695,7 +721,8 @@ function flushProfileBatch() {
         const existing = profileCache.get(event.pubkey);
         if (existing && existing._ts && existing._ts > event.created_at) return;
 
-        const parsed = JSON.parse(event.content);
+        const parsed = parseProfileMetadata(event.content);
+        if (!parsed) return;
         parsed._ts = event.created_at;
         parsed._savedAt = Date.now();
         // Some clients re-publish a kind 0 that blanks fields they don't
@@ -850,6 +877,292 @@ export function useNostrProfile(pubkey: string | undefined) {
   }, [pubkey]);
 
   return { profile, loading: profile === null && !!pubkey };
+}
+
+// ══════════════════════════════════════════════════════════════════
+//  USER STATUS CACHE — NIP-38 kind 30315, batched across cards
+//
+//  PostCard renders once per feed item, so a per-card relay subscription
+//  would open dozens of REQs for the same handful of authors. Requests are
+//  debounced into one REQ per relay, served from a localStorage-backed
+//  cache, and subscribers are notified when fresh events arrive.
+// ══════════════════════════════════════════════════════════════════
+
+const STATUS_STORE_KEY = 'bchnostr:statuses';
+const STATUS_STALE_MS = 5 * 60 * 1000;
+const STATUS_MAX_STORED = 300;
+
+interface StatusCacheEntry {
+  byType: Map<string, UserStatus>;
+  savedAt: number;
+}
+
+function loadStoredStatuses(): Map<string, StatusCacheEntry> {
+  const result = new Map<string, StatusCacheEntry>();
+  try {
+    const raw = localStorage.getItem(STATUS_STORE_KEY);
+    if (!raw) return result;
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    for (const [pubkey, value] of Object.entries(obj)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const record = value as { byType?: unknown; savedAt?: unknown };
+      const byType = new Map<string, UserStatus>();
+      if (record.byType && typeof record.byType === 'object' && !Array.isArray(record.byType)) {
+        for (const [type, status] of Object.entries(record.byType as Record<string, unknown>)) {
+          if (!status || typeof status !== 'object' || Array.isArray(status)) continue;
+          const entry = status as Record<string, unknown>;
+          if (typeof entry.content !== 'string' || typeof entry.createdAt !== 'number') continue;
+          const emojiTags: string[][] = Array.isArray(entry.emojiTags)
+            ? entry.emojiTags.filter(
+                (tag): tag is string[] => Array.isArray(tag) && tag.every((cell) => typeof cell === 'string'),
+              )
+            : [];
+          byType.set(type, {
+            type: typeof entry.type === 'string' ? entry.type : type,
+            content: entry.content,
+            ...(typeof entry.url === 'string' ? { url: entry.url } : {}),
+            ...(typeof entry.expiration === 'number' ? { expiration: entry.expiration } : {}),
+            emojiTags,
+            createdAt: entry.createdAt,
+            ...(typeof entry.eventId === 'string' ? { eventId: entry.eventId } : {}),
+            ...(typeof entry.pubkey === 'string' ? { pubkey: entry.pubkey } : {}),
+          });
+        }
+      }
+      result.set(pubkey, {
+        byType,
+        savedAt: typeof record.savedAt === 'number' ? record.savedAt : 0,
+      });
+    }
+  } catch {
+    /* ignore malformed storage */
+  }
+  return result;
+}
+
+const statusCache: Map<string, StatusCacheEntry> = loadStoredStatuses();
+const statusPending = new Set<string>();
+const statusBatchQueue: string[] = [];
+let statusBatchTimer: ReturnType<typeof setTimeout> | null = null;
+const statusSubscribers: Map<string, Set<() => void>> = new Map();
+
+function pruneStatusCache(): void {
+  if (statusCache.size <= STATUS_MAX_STORED) return;
+  const keep = new Set(
+    [...statusCache.entries()]
+      .sort((a, b) => b[1].savedAt - a[1].savedAt)
+      .slice(0, STATUS_MAX_STORED)
+      .map(([pubkey]) => pubkey),
+  );
+  for (const pubkey of statusCache.keys()) {
+    if (!keep.has(pubkey) && !statusSubscribers.has(pubkey)) statusCache.delete(pubkey);
+  }
+}
+
+function saveStatusStore(): void {
+  try {
+    pruneStatusCache();
+    const entries = [...statusCache.entries()]
+      .sort((a, b) => b[1].savedAt - a[1].savedAt)
+      .slice(0, STATUS_MAX_STORED);
+    const obj: Record<string, { savedAt: number; byType: Record<string, UserStatus> }> = {};
+    for (const [pubkey, entry] of entries) {
+      obj[pubkey] = { savedAt: entry.savedAt, byType: Object.fromEntries(entry.byType) };
+    }
+    localStorage.setItem(STATUS_STORE_KEY, JSON.stringify(obj));
+  } catch {
+    /* ignore quota errors */
+  }
+}
+
+function getOrCreateStatusEntry(pubkey: string): StatusCacheEntry {
+  let entry = statusCache.get(pubkey);
+  if (!entry) {
+    entry = { byType: new Map(), savedAt: 0 };
+    statusCache.set(pubkey, entry);
+    pruneStatusCache();
+  }
+  return entry;
+}
+
+function applyStatusEventToCache(pubkey: string, event: Event): void {
+  const parsed = parseUserStatus(event);
+  if (!parsed || parsed.pubkey !== pubkey) return;
+  const entry = getOrCreateStatusEntry(pubkey);
+  const existing = entry.byType.get(parsed.type);
+  let replace = !existing;
+  if (existing) {
+    if (parsed.createdAt !== existing.createdAt) {
+      replace = parsed.createdAt > existing.createdAt;
+    } else {
+      const parsedId = parsed.eventId ?? '';
+      const existingId = existing.eventId ?? '';
+      if (parsedId && existingId) replace = parsedId < existingId;
+      else if (parsedId && !existingId) replace = true;
+    }
+  }
+  if (replace) {
+    entry.byType.set(parsed.type, parsed);
+  }
+}
+
+function notifyStatusSubscribers(pubkey: string): void {
+  statusSubscribers.get(pubkey)?.forEach((callback) => {
+    try {
+      callback();
+    } catch {
+      /* ignore subscriber failures */
+    }
+  });
+}
+
+/** Synchronous cached active status for a pubkey (newest across d types). */
+export function getCachedUserStatus(pubkey: string): UserStatus | null {
+  const entry = statusCache.get(pubkey);
+  if (!entry) return null;
+  return resolveActiveDisplayStatus(entry.byType.values());
+}
+
+function flushStatusBatch(): void {
+  if (statusBatchQueue.length === 0) return;
+  const pubkeys = [...new Set(statusBatchQueue)];
+  statusBatchQueue.length = 0;
+
+  const subId = 's' + (_nextId++);
+  const relays = getReadRelays().slice(0, 3);
+  let finished = false;
+
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    const now = Date.now();
+    for (const pubkey of pubkeys) {
+      const entry = getOrCreateStatusEntry(pubkey);
+      entry.savedAt = now;
+      statusPending.delete(pubkey);
+    }
+    saveStatusStore();
+    for (const pubkey of pubkeys) notifyStatusSubscribers(pubkey);
+    setTimeout(() => closeSub(subId), 2000);
+  };
+
+  subHandlers.set(subId, (data: unknown) => {
+    if (!Array.isArray(data)) return;
+    if (data[0] === 'EVENT' && data[1] === subId) {
+      const event = data[2] as Event;
+      if (
+        event
+        && event.kind === STATUS_KIND
+        && typeof event.pubkey === 'string'
+        && pubkeys.includes(event.pubkey)
+      ) {
+        applyStatusEventToCache(event.pubkey, event);
+      }
+    } else if (data[0] === 'EOSE' && data[1] === subId) {
+      finish();
+    }
+  });
+
+  relays.forEach((url) => {
+    sendReq(url, subId, [{
+      kinds: [STATUS_KIND],
+      authors: pubkeys,
+      limit: Math.min(pubkeys.length * 8, 500),
+    }]);
+  });
+
+  setTimeout(() => {
+    const wasFinished = finished;
+    finish();
+    if (!wasFinished) closeSub(subId);
+  }, 2500);
+}
+
+function requestUserStatus(pubkey: string): void {
+  if (!pubkey) return;
+  for (const event of getLocalEvents()) {
+    if (event.kind === STATUS_KIND && event.pubkey === pubkey) {
+      applyStatusEventToCache(pubkey, event);
+    }
+  }
+  const entry = statusCache.get(pubkey);
+  if (entry && Date.now() - entry.savedAt < STATUS_STALE_MS) return;
+  if (statusPending.has(pubkey)) return;
+  statusPending.add(pubkey);
+  statusBatchQueue.push(pubkey);
+  if (!statusBatchTimer) {
+    statusBatchTimer = setTimeout(() => {
+      statusBatchTimer = null;
+      flushStatusBatch();
+    }, 20);
+  }
+}
+
+/** Subscribe to cache updates for one pubkey. Returns an unsubscribe function. */
+export function subscribeUserStatus(pubkey: string, callback: () => void): () => void {
+  if (!pubkey) return () => {};
+  let subscribers = statusSubscribers.get(pubkey);
+  if (!subscribers) {
+    subscribers = new Set();
+    statusSubscribers.set(pubkey, subscribers);
+  }
+  subscribers.add(callback);
+  return () => {
+    const current = statusSubscribers.get(pubkey);
+    if (!current) return;
+    current.delete(callback);
+    if (current.size === 0) statusSubscribers.delete(pubkey);
+  };
+}
+
+/** Update the cache immediately after publishing a kind 30315 event. */
+export function notifyUserStatusPublished(pubkey: string, event: Event): void {
+  applyStatusEventToCache(pubkey, event);
+  const entry = getOrCreateStatusEntry(pubkey);
+  entry.savedAt = Date.now();
+  saveStatusStore();
+  notifyStatusSubscribers(pubkey);
+}
+
+export function invalidateUserStatusCache(pubkey: string): void {
+  statusCache.delete(pubkey);
+  statusPending.delete(pubkey);
+  saveStatusStore();
+  notifyStatusSubscribers(pubkey);
+}
+
+export function useUserStatus(pubkey: string | undefined) {
+  const pubkeyValue = pubkey ?? '';
+  // The cache is an external store; a version bump re-renders on updates and
+  // the expiry timer re-renders once when the active status lapses.
+  const [, setVersion] = useState(0);
+  const [expiryTick, setExpiryTick] = useState(0);
+
+  useEffect(() => {
+    if (!pubkeyValue) return;
+    const unsubscribe = subscribeUserStatus(pubkeyValue, () => {
+      setVersion((version) => version + 1);
+    });
+    requestUserStatus(pubkeyValue);
+    return unsubscribe;
+  }, [pubkeyValue]);
+
+  const status = pubkeyValue ? getCachedUserStatus(pubkeyValue) : null;
+  const loading = !!pubkeyValue && !statusCache.has(pubkeyValue);
+
+  const expiration = status?.expiration;
+  useEffect(() => {
+    if (!pubkeyValue || expiration === undefined) return;
+    const delay = expiration * 1000 - Date.now();
+    if (delay <= 0) return;
+    const timer = setTimeout(
+      () => setExpiryTick((tick) => tick + 1),
+      Math.min(delay + 50, 2_147_483_000),
+    );
+    return () => clearTimeout(timer);
+  }, [pubkeyValue, expiration, expiryTick]);
+
+  return { status, loading };
 }
 
 // ══════════════════════════════════════════════════════════════════

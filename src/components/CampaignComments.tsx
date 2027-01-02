@@ -294,7 +294,7 @@ function CommentItem({
           </div>
           <div className="text-sm mt-0.5 break-words">
             <ContentWarningGate tags={comment.tags}>
-              <NoteContent content={comment.content} tags={comment.tags} />
+              <NoteContent content={comment.content} tags={comment.tags} kind={comment.kind} authorPubkey={comment.pubkey} />
             </ContentWarningGate>
           </div>
 

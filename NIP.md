@@ -18,7 +18,15 @@ standard kind.
 | 8 / 30009 | NIP-58 | Badge awards / badge definitions |
 | 14 | NIP-17 | Private DMs (also used for P2P trade chat) |
 | 1063 | NIP-94 | File metadata |
-| 1111 | NIP-22 | Community posts (comments) |
+| 11 | NIP-7D | Forum threads |
+| 1111 | NIP-22 | Comments (communities, forums, git roots, videos, podcasts, external ids) |
+| 818 | NIP-54 | Wiki merge requests |
+| 1617 / 1618 / 1619 / 1621 | NIP-34 | Git patches / pull requests / PR updates / issues |
+| 1630–1633 | NIP-34 | Git issue/patch/PR statuses (open, applied/merged/resolved, closed, draft) |
+| 30617 / 30618 | NIP-34 | Git repository announcement / repository state |
+| 10317 | NIP-34 | User grasp list |
+| 30818 / 30819 | NIP-54 | Wiki articles / redirects |
+| 31992 / 10992 | NIP-CD | Slash command definitions / installed command list |
 | 9 | NIP-C7 | Live chat messages (current standard) |
 | 1311 | NIP-53 | Legacy live chat messages (still read) |
 | 1808 | — | Music tracks (used for BCH Radio tracks) |
@@ -26,17 +34,24 @@ standard kind.
 | 4550 | NIP-72 | Community post approvals |
 | 5 | NIP-09 | Event deletion |
 | 9735 | NIP-57 | Zap receipts (also used for BCH pledges/subscriptions) |
+| 9 / 9000-9010 / 9021 / 9022 | NIP-29 | Relay group chat, moderation, join and leave |
+| 15128 / 35128 | NIP-5A | Root / named static website manifests |
+| 5128 | NIP-5A | Manifest snapshots |
 | 10000 | NIP-51 | Mute list |
 | 10002 | NIP-65 | Relay list metadata |
 | 10003 | NIP-51 | Bookmarks |
+| 10009 | NIP-51 | Simple relay groups list (NIP-29) |
+| 10166 | NIP-66 | Relay monitor announcements |
 | 10312 | NIP-53 | Room presence + raised hand (BCH Rooms) |
 | 30005 | NIP-51 | Video playlists (curation set, see BCH Video) |
 | 30023 | NIP-23 | Long-form articles (blog) |
 | 30078 | NIP-78 | Arbitrary app data (see below) |
+| 30166 | NIP-66 | Relay liveness discovery reports |
 | 30311 | NIP-53 | Live streaming events |
 | 30312 | NIP-53 | Meeting space (BCH Rooms) |
 | 34235 | NIP-71 | Addressable video events (see BCH Video) |
 | 34550 | NIP-72 | Community definitions |
+| 39701 | NIP-B0 | Web bookmarks |
 
 ## The `client` tag and the community feed
 
@@ -2146,19 +2161,24 @@ client implements in this repository.
 | NIP-18 | Yes | Kind 6 / 16 reposts. |
 | NIP-19 | Yes | `npub`, `nsec`, `note`, `nevent`, `nprofile`, `naddr` and cashaddr handling through nostr-tools. |
 | NIP-21 | Yes | `nostr:` URI references in note content. |
-| NIP-22 | Yes | Kind 1111 comments on communities, videos, podcasts and external ids. |
+| NIP-22 | Yes | Kind 1111 comments on communities, forums, git roots, videos, podcasts and external ids, via the shared `nip22.ts` builder/parser. |
 | NIP-23 | Yes | Kind 30023 long-form articles and drafts. |
+| NIP-24 | Yes | Extra kind 0 metadata (`display_name`, `website`, `banner`, `bot`, `birthday`) parsed, built and validated with deprecated `displayName`/`username` stripped; Settings edits the fields while preserving unknown fields, and profiles show the bot badge, safe website link and birthday (`nip24.ts`). |
 | NIP-25 | Yes | Kind 7 reactions. |
 | NIP-27 | Yes | `nostr:` mentions and event references in notes. |
+| NIP-29 | Yes | Relay-hosted groups on a separate `/relay-groups` surface: kind 39000-39005 metadata/admins/members/roles/pins trusted only from the NIP-11 self pubkey, kind 10009 lists, kind 9 chat with `h` and `previous` refs, join/leave 9021/9022, moderation 9000/9001/9002/9005/9007/9008/9009/9010, subgroup trees scoped per relay, membership from newest 9000 vs 9001, naddr+invite links, and admin/friend relay migration warnings (`nip29.ts`, `useRelayGroups.ts`, `RelayGroupsPage.tsx`). Uses one relay-pinned wss socket with signature checks, NIP-42 AUTH/resend and relay OK error surfacing; never converts NIP-72 or MLS data. |
 | NIP-30 | Yes | `emoji` tags parsed and `:shortcode:` replaced with custom emoji images in note content (`nip30.ts`). |
 | NIP-32 | Yes | Kind 1985 labels and NIP-32 content origin labels. |
 | NIP-36 | Yes | Content warning tag in post options, click-to-reveal gate on notes and sensitive preview markers (`nip36.ts`). |
 | NIP-37 | Yes | Kind 31234 draft wraps, kind 1234 checkpoints and kind 10013 private relay lists; composer can save an encrypted draft to relays (`nip37.ts`). |
+| NIP-38 | Yes | User statuses (kind 30315) with `d` types general/music/other, `r` links, expiration and NIP-30 emoji passthrough; status editor and clear in Settings, and batched cached status pills on profiles, feed cards and thread replies (`nip38.ts`, `ProfileStatusEditor.tsx`). |
+| NIP-39 | Yes | Kind 10011 linked accounts (`i` tags, extra cells and unknown tags preserved) for GitHub, Twitter, Mastodon, Telegram, Bluesky and Discord; proof URLs and verification text, bounded cached GitHub gist checks plus best-effort Bluesky/Mastodon checks, others shown unverified/unsupported; editor in Settings and display card on profiles (`nip39.ts`). |
 | NIP-40 | Yes | `expiration` tags for expiring ad/boost events. |
 | NIP-42 | Yes | Relay AUTH challenges (kind 22242) are signed and answered; auth-required publish and REQ flows resend after AUTH completes (`relayAuth.ts`, relay pool, publish sockets and MLS pool). |
 | NIP-44 | Yes | Versioned encrypted payloads through the active signer. |
 | NIP-45 | Yes | `COUNT` transport with approximate counts and HyperLogLog parsing, merging and offset helpers; follower totals use relay COUNT when available (`nip45.ts`, `nip45Client.ts`, `useNostrCount.ts`). |
 | NIP-46 | Yes | Bunker remote signer login and session signer. |
+| NIP-48 | Yes | `proxy` tag parser maps ActivityPub, web, AT Protocol (Bluesky post link) and RSS bridged sources to safe external links; compact bridged badge on post headers (`nip48.ts`). |
 | NIP-49 | Yes | `ncryptsec` export in Your Keys with NFKC password normalization and selectable scrypt cost 16–18 (`nip49.ts`). |
 | NIP-50 | Yes | Full-text profile and post search over NIP-50 relays. |
 | NIP-51 | Yes | Kind 10000 mute list, 10003 bookmarks, 30005 playlists. |
@@ -2169,9 +2189,11 @@ client implements in this repository.
 | NIP-57 | Partial | Kind 9735 receipts used for BCH tips/pledges; Lightning zaps are not offered. |
 | NIP-58 | Yes | Kind 8 / 30009 badge awards and definitions. |
 | NIP-59 | Yes | Gift wrap (kind 13 seal, 1059 wrap) for private messages, MLS welcomes and private MLS group events. |
+| NIP-5A | Yes | Nsites: kind 15128 root / 35128 named / 5128 snapshot manifests with strict path tags, aggregate hash, lineage/source/app/server validation, base36 canonical subdomain URLs and path resolution (`nip5A.ts`). Settings > Media shows the user's validated manifests read-only with link/copy; `scripts/nsite-manifest.mjs` builds manifest JSON from `dist/` and `.nsite/config.json`. Blobs are only referenced with hash verification helpers; no arbitrary blob fetch. |
 | NIP-62 | Yes | Kind 62 request to vanish in Security, with global `ALL_RELAYS` broadcast or selected relay targets and confirmation (`nip62.ts`). |
 | NIP-64 | Yes | Chess PGN events (kind 64) published from `/chess` and rendered by `ChessPgnCard` (`nip64.ts`). |
 | NIP-65 | Yes | Kind 10002 relay list read/write configuration. |
+| NIP-66 | Yes | Relay liveness: kind 30166 discovery and 10166 monitor announcements parsed with URL normalization, repeated N/R/t/k tags, RTT validation, optional NIP-11 content, per-monitor freshness, consensus/single-source warnings and mass-down guard (`nip66.ts`, `RelayLiveness.tsx`). Relay Settings shows monitor age/RTT/network/type/NIPs/requirements; absence never changes relay connectivity or enabled lists, and no untrusted relay URLs are contacted. |
 | NIP-67 | Yes | EOSE completeness hints (`finish`, `more`, `auth`) parsed in the relay query hook; `hasMore` is exposed and unknown hints are ignored (`nip67.ts`). |
 | NIP-68 | Yes | Picture-first kind 20 composer option with validated image MIME types and `imeta` tags (`nip68.ts`). |
 | NIP-69 | Yes | Exchange mirrors P2P orders as kind 38383 peer-to-peer order events (`nip69.ts`). |
@@ -2194,8 +2216,13 @@ client implements in this repository.
 | NIP-A0 | Yes | Voice messages (kind 1222 root, 1244 NIP-22 reply) in the composer, up to 60 seconds with a direct audio URL (`nipA0.ts`). |
 | NIP-A3 | Yes | Payment targets (kind 10133 `payto` tags) published on profile save alongside the app's existing address fields (`nipA3.ts`). |
 | NIP-A4 | Yes | Public messages (kind 24) composer option with recipient `p` tags and no `e` tags (`nipA4.ts`). |
+| NIP-B0 | Yes | Web bookmarks (kind 39701) in the Web tab of Bookmarks: `d` URI normalization stripping `https://` while keeping `http://`, title/description/published_at/`t` tags, safe href reconstruction, coordinate address helper and kind 5 deletion by coordinate (`nipB0.ts`, `useWebBookmarks.ts`). Only http(s) links are accepted; existing kind 10003 Posts tab is unchanged. |
 | NIP-B7 | Yes | Blossom uploads and blob URLs (BUD-02 kind 24242 auth). |
 | NIP-C0 | Yes | Code snippet events (kind 1337) composer option and `CodeSnippetCard` rendering of language, file and dependency metadata (`nipC0.ts`). |
+| NIP-7D | Yes | Forum threads use kind 11 with a bounded required `title` and flat NIP-22 kind 1111 replies (`/forums`, `ForumsPage.tsx`, `nip22.ts`). |
+| NIP-34 | Yes | Git repository announcements (30617), state/refs (30618), patches (1617, ≤ 60 KiB), PRs (1618), PR updates (1619), issues (1621), statuses (1630–1633 with author/maintainer and revision resolution), grasp lists (10317), and `nostr://` clone URL helpers (`/git`, `/git/:owner/:dTag`, `nip34.ts`). Replies use NIP-22 comments. |
+| NIP-54 | Yes | Wiki articles (30818, normalized `d`, title/summary, fork/defer markers), redirects (30819, loop-safe resolution), merge requests (818 with destination author ± reactions), and a safe React-only Djot subset renderer (`/wiki`, `/wiki/:dTag`, `/wiki/u/:pubkey/:dTag`, `nip54.ts`, `djot.ts`, `DjotContent.tsx`). |
+| NIP-CD | Yes | Slash command definitions (31992) with argument/scopes validation, installed list (10992), scope matching, index-0 invocation and typed argument parsing, cached hook, chips in `NoteContent`, directory/tester page (`/commands`, `nipCD.ts`, `useSlashCommands.ts`, `CommandsPage.tsx`). Parsing/display only; commands are never executed. |
 | NIP-C7 | Yes | Live chat publishes kind 9; replies quote the parent with a `q` tag and a `nostr:nevent` reference. Legacy kind 1311 messages stay readable (`streamCredentials.ts`, `LiveChatPanel.tsx`, `SuperChatModal.tsx`). |
 | NIP-F4 | Yes | Podcasts: kind 10154 show, kind 10064 authored shows, kind 54 episodes and kind 10054 favorites. Creator Studio mirrors show metadata and favorites, and discovery reads standard events alongside the legacy kind 30078 show (`nipF4.ts`, `usePodcast.ts`, `PodcastSetup.tsx`). |
 | NIP-EE / Marmot | Yes | Open and private MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events for open groups, gift-wrapped kind 445 rumors to each member for private groups (capped at 8 members), unsigned kind 9 payloads with the NIP-01 id (inbound kind 15 payloads are parsed), OPTN 0xF2F1 account-identity proof generation (raw-key signers) and peer verification, current Paytaca NIP-44 exporter kind 445 and Paytaca text credentials, plus the legacy Paytaca kind 30078 envelope (30117/30118/30119) and both `paytaca:mls-key-package` / `paytaca:mls-kp` key package forms as best effort (`src/lib/mls/engine.ts`, `identityProof.ts`). Marmot v2 adds the 0x8009 account-identity proof v2, hybrid 0x8011 ML-DSA-44 proof v3, 0x8014 MLKEM768-X25519 welcome-wrap keys, kind 442 HPKE post-quantum welcome rumour + NIP-59 wrap, 0x8004 routing component decode/encode, deterministic secondary suite slots and app-data-dictionary helpers. Engine selection uses 30443-only slots for v2, persists wrap keys, publishes/ingests kind 442 welcomes, requests the 0x8004 routing group context from `/groups`, and separates key-package, inbox and group relay pools (`marmotV2.ts`, `marmotV2.test.ts`, `marmotV2Engine.test.ts`). Interop vectors and local relay tests with OPTN and Paytaca code pass. NIP-EE is marked unrecommended in favor of the adopted Marmot profile. |
