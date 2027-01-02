@@ -2150,14 +2150,14 @@ client implements in this repository.
 | NIP-02 | Yes | Kind 3 follow lists. |
 | NIP-04 | Legacy | Old kind 4 direct messages stay readable in Messages and are marked old kind 4 (NIP-04); WebRTC room signals still use NIP-04. New private messages never send kind 4. |
 | NIP-05 | Yes | Local directory verification, signed live grants, directory-only badge (`nip05verify.ts`). Search also resolves decentralized names directly from the browser: Namecoin `.bit`, ENS `.eth` (`nostr` text record and ENSIP-9 coinType 1237), Unstoppable Domains TLDs via UNS ProxyReader, Handshake via `_nostr` and root TXT records, OpenNIC TLDs via DoH, Emercoin/EmerDNS zones via OpenNIC Tier2 DoH, and Solana Name Service `.sol` records via JSON-RPC (`src/lib/decentralizedNames.ts`, `src/lib/decentralized/dnsTxt.ts`, `opennic.ts`, `emercoin.ts`, `sns.ts`). |
-| NIP-06 | Yes | WizardConnect `nostr_nip06` derives at `m/44'/1237'/0'/0/0`; the key stays in the wallet. The local WizardConnect signer page (`test-wallet/`) exercises the extension in `npm run test:wizardconnect`: Chromium drives pairing, publish of the test note, and relay readback after reload. |
+| NIP-06 | Yes | WizardConnect `nostr_nip06` accepts `m/44'/1237'/<account>'/0/0` (account 0 default, non-zero accounts optional per wallet) and keeps the key in the wallet. WizardConnect also accepts `nostr_wallet_key` for a dedicated wallet key not derived from the BCH seed, preferred for privacy. `wallet_ready` sessions with non-empty xpub `paths` are rejected; `paths: []` is required. The local WizardConnect signer page (`test-wallet/`) exercises NIP-06, dedicated-key, account-index and xpub-rejection flows in `npm run test:wizardconnect`: Chromium drives pairing, publish of test notes, and relay readback after reload. |
 | NIP-07 | Yes | `window.nostr` signer interface for nsec, extensions and business identities. |
 | NIP-09 | Yes | Kind 5 deletion requests. |
 | NIP-10 | Yes | Reply/root `e` tags and thread views. |
 | NIP-11 | Yes | Relay Settings fetches NIP-11 documents and shows name, description, supported NIPs, limits, minimum PoW and terms (`nip11.ts`). |
 | NIP-13 | Yes | Opt-in composer difficulty (8–16 bits). Mining runs in a Web Worker with progress and a 2 second timeout; the publisher refuses an unmet target. Relay minimum PoW is shown from NIP-11 (`nip13.ts`, `powWorker.ts`). |
 | NIP-14 | Yes | Subject tag in post options, shown above note content and copied on inline replies (`nip14.ts`). |
-| NIP-17 | Yes | 1:1 private messages in Messages and Exchange trade chat: kind 14 rumor in NIP-59 seal/gift wrap, NIP-44 v2 encryption, kind 10050 DM relay list, and the Paytaca discovery relay; old kind 4 messages stay readable and are marked old kind. Interop vectors and a local relay exchange with OPTN Wallet and Paytaca NIP-17 code pass (`src/lib/nip17.ts`, `src/lib/nip17Relay.ts`). |
+| NIP-17 | Yes | 1:1 private messages in Messages and Exchange trade chat: kind 14 rumor in NIP-59 seal/gift wrap, NIP-44 v2 encryption, kind 10050 DM relay list, and the Paytaca discovery relay; old kind 4 messages stay readable and are marked old kind. Interop vectors and a local relay exchange with OPTN Wallet and Paytaca NIP-17 code pass (`src/lib/nip17.ts`, `src/lib/nip17Relay.ts`). NIP-4E draft compatibility (nostr-protocol/nips PR #1647 and NIP-17 PR #2361): sending resolves a recipient's kind 10044 `n` encryption key with 10-minute cache and falls back to the identity key; receiving accepts an `n` tag on the seal and uses it as the NIP-44 peer while authenticating the rumor against the seal signer; self copies stay on the identity key. Publishing kind 10044, 4454 and 4455 is intentionally deferred until the draft merges. |
 | NIP-18 | Yes | Kind 6 / 16 reposts. |
 | NIP-19 | Yes | `npub`, `nsec`, `note`, `nevent`, `nprofile`, `naddr` and cashaddr handling through nostr-tools. |
 | NIP-21 | Yes | `nostr:` URI references in note content. |
@@ -2243,9 +2243,12 @@ client implements in this repository.
   tests. `npm run test:rust` runs it with `rust/missions_math` (15 tests).
 - `npm run test:wizardconnect` is the committed browser test for NIP-06 login
   and publishing: it serves the app with Vite, runs a loopback TLS Nostr relay,
-  drives Chromium over CDP, connects the local WizardConnect signer page, signs
-  and publishes `Hello World from NIP-06 on BCHNostr using WizardConnect`, then
-  clears the local cache, reloads, and checks the note is rendered from the
-  relay.
+  drives Chromium over CDP, rejects an xpub-bearing `wallet_ready`, connects the
+  local WizardConnect signer page, signs and publishes
+  `Hello World from NIP-06 on BCHNostr using WizardConnect`, clears the local
+  cache, reloads, and checks the note is rendered from the relay. It then logs
+  in through isolated browser contexts with a dedicated wallet key and with
+  NIP-06 account 1, verifies stored identity metadata, signs and publishes a
+  note for each.
 
 Intentionally not implemented because they need Lightning or Bitcoin ecash, not BCH: NIP-47 Nostr Wallet Connect (Lightning), NIP-57 Lightning zaps (kind 9735 receipts are still used for BCH tips and pledges), NIP-60/61 Cashu wallets and nutzaps (Bitcoin ecash), NIP-75 zap goals (Lightning) and NIP-87 Cashu/Fedimint discovery (Bitcoin ecash). NIP-15 Nostr Marketplace is marked unrecommended by its own spec in favor of NIP-99, which is implemented; NIP-03 OpenTimestamps (BTC anchors) is not added.

@@ -24,15 +24,16 @@ const TEST_BCH_ADDRESS = 'qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a';
 const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const TEST_NIP06_PATH = "m/44'/1237'/0'/0/0";
 
-function deriveTestWallet() {
+function deriveTestWallet(nip06Path = TEST_NIP06_PATH) {
   const seed = mnemonicToSeedSync(TEST_MNEMONIC, '');
   const root = HDKey.fromMasterSeed(seed);
-  const child = root.derive(TEST_NIP06_PATH);
+  const child = root.derive(nip06Path);
   if (!child.privateKey) throw new Error('NIP-06 derivation failed');
   return { secretKey: child.privateKey, pubkey: getPublicKey(child.privateKey) };
 }
 
 const TEST_WALLET = deriveTestWallet();
+const TEST_WALLET_ACCOUNT_1 = deriveTestWallet("m/44'/1237'/1'/0/0");
 
 function log(...args) {
   console.log('[wizardconnect-e2e]', ...args);
@@ -478,8 +479,10 @@ async function launchChrome() {
   };
 }
 
-async function openPage(cdp, logs, name) {
-  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+async function openPage(cdp, logs, name, browserContextId) {
+  const targetParams = { url: 'about:blank' };
+  if (browserContextId) targetParams.browserContextId = browserContextId;
+  const { targetId } = await cdp.send('Target.createTarget', targetParams);
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   await cdp.send('Page.enable', {}, sessionId);
   await cdp.send('Runtime.enable', {}, sessionId);
@@ -658,6 +661,128 @@ async function waitForRelayEvent(relay, predicate, label, timeoutMs = 30000) {
 
 const hasTag = (event, name, value) => event.tags.some((tag) => tag[0] === name && (value === undefined || tag[1] === value));
 
+const pairingUriExpression = `(() => {
+  const code = [...document.querySelectorAll('code')]
+    .map((node) => (node.textContent || '').trim())
+    .find((text) => text.startsWith('wiz://'));
+  return code || null;
+})()`;
+
+async function runIsolatedWalletScenario(cdp, vite, relay, options) {
+  const { browserContextId } = await cdp.send('Target.createBrowserContext');
+  const appLogs = [];
+  const walletLogs = [];
+  try {
+    const app = await openPage(cdp, appLogs, `${options.name}-app`, browserContextId);
+    const wallet = await openPage(cdp, walletLogs, `${options.name}-wallet`, browserContextId);
+    await app.navigate(vite.baseUrl + '/');
+    await app.evaluate(`(() => {
+      localStorage.clear();
+      localStorage.setItem('nostr:app-config', JSON.stringify({
+        relayMetadata: { relays: [{ url: ${JSON.stringify(relay.url)}, read: true, write: true }] },
+      }));
+      location.reload();
+      return true;
+    })()`);
+    await waitFor(
+      () => app.evaluate('document.readyState === "complete" && !!document.querySelector("button")'),
+      `${options.name} app reload`,
+      60000,
+      200,
+    );
+    await app.evaluate(clickButtonExpression('Log In'));
+    await waitFor(
+      () => app.evaluate(`document.body.innerText.includes('Connect BCH Wallet')`),
+      `${options.name} WizardConnect panel`,
+      15000,
+    );
+    await app.evaluate(clickButtonExpression('Connect BCH Wallet'));
+    const pairingUri = await waitFor(
+      () => app.evaluate(pairingUriExpression),
+      `${options.name} pairing URI`,
+      15000,
+    );
+    await wallet.navigate(`${vite.baseUrl}/test-wallet/index.html${options.query}`);
+    const identity = await waitFor(
+      () => wallet.evaluate(`window.__nip06Wallet ? {
+        pubkey: window.__nip06Wallet.pubkey,
+        mode: window.__nip06Wallet.mode,
+        path: window.__nip06Wallet.path,
+        accountIndex: window.__nip06Wallet.accountIndex,
+      } : null`),
+      `${options.name} wallet page`,
+      30000,
+    );
+    if (identity.mode !== options.mode) {
+      throw new Error(`${options.name}: wallet mode ${identity.mode} != ${options.mode}`);
+    }
+    if (options.accountIndex !== undefined && identity.accountIndex !== options.accountIndex) {
+      throw new Error(`${options.name}: account ${identity.accountIndex} != ${options.accountIndex}`);
+    }
+    if (options.expectedPubkey && identity.pubkey !== options.expectedPubkey) {
+      throw new Error(`${options.name}: pubkey ${identity.pubkey} != ${options.expectedPubkey}`);
+    }
+    await wallet.evaluate(setTextareaExpression('#uri', pairingUri));
+    await wallet.evaluate(`document.getElementById('connect').click(); true`);
+    await waitFor(
+      () => wallet.evaluate(`!!(window.__nip06Wallet && window.__nip06Wallet.connected() && window.__nip06Wallet.readySent())`),
+      `${options.name} wallet_ready handshake`,
+      20000,
+    );
+    await waitFor(
+      () => app.evaluate(`(() => {
+        return localStorage.getItem('bchnostr:current-user') === ${JSON.stringify(identity.pubkey)}
+          && localStorage.getItem('bchnostr:login-method') === 'wizardconnect'
+          && !!localStorage.getItem('bchnostr:wizardconnect-nip06');
+      })()`),
+      `${options.name} login persistence`,
+      20000,
+    );
+    const stored = await app.evaluate(`JSON.parse(localStorage.getItem('bchnostr:wizardconnect-nip06') || 'null')`);
+    if (
+      !stored
+      || stored.pubkey !== identity.pubkey
+      || stored.identitySource !== options.mode
+      || stored.identityPath !== options.expectedPath
+    ) {
+      throw new Error(`${options.name}: unexpected stored session ${JSON.stringify(stored)}`);
+    }
+    if (Object.prototype.hasOwnProperty.call(stored, 'paths') || JSON.stringify(stored).includes('xpub')) {
+      throw new Error(`${options.name}: session storage contains xpub data`);
+    }
+    const composerTextarea = "textarea[placeholder=\"What's happening in BCH?\"]";
+    await waitFor(
+      () => app.evaluate(`!!document.querySelector(${JSON.stringify(composerTextarea)})`),
+      `${options.name} composer`,
+      30000,
+      200,
+    );
+    await sleep(500);
+    await app.evaluate(setTextareaExpression(composerTextarea, options.message));
+    await waitFor(
+      () => app.evaluate(`(() => {
+        const normalize = (value) => (value || '').replace(/\\s+/g, ' ').trim();
+        const button = [...document.querySelectorAll('button')].find((item) =>
+          normalize(item.textContent) === 'Post' && !item.disabled
+        );
+        return !!button;
+      })()`),
+      `${options.name} enabled Post button`,
+      10000,
+    );
+    await app.evaluate(clickButtonExpression('Post'));
+    await waitForRelayEvent(relay, (event) =>
+      event.kind === 1
+      && event.pubkey === identity.pubkey
+      && event.content === options.message, `${options.name} published note`);
+    log(`${options.name} login and signing verified as ${identity.pubkey.slice(0, 16)}…`);
+  } finally {
+    try {
+      await cdp.send('Target.disposeBrowserContext', { browserContextId });
+    } catch { /* ignore */ }
+  }
+}
+
 async function run() {
   const relay = await startRelay();
   let vite;
@@ -719,14 +844,47 @@ async function run() {
       15000,
     );
     await app.evaluate(clickButtonExpression('Connect BCH Wallet'));
-    const pairingUri = await waitFor(
-      () => app.evaluate(`(() => {
-        const code = [...document.querySelectorAll('code')]
-          .map((node) => (node.textContent || '').trim())
-          .find((text) => text.startsWith('wiz://'));
-        return code || null;
-      })()`),
+    const rejectedPairingUri = await waitFor(
+      () => app.evaluate(pairingUriExpression),
       'WizardConnect pairing URI',
+      15000,
+    );
+    if (!rejectedPairingUri.includes('lvh.me')) {
+      throw new Error(`pairing URI did not use loopback relay: ${rejectedPairingUri}`);
+    }
+
+    // A wallet that includes xpub paths with nostr_nip06 must be rejected.
+    await wallet.navigate(vite.baseUrl + '/test-wallet/index.html?xpub=1');
+    await waitFor(
+      () => wallet.evaluate(`window.__nip06Wallet ? window.__nip06Wallet.pubkey : null`),
+      'xpub test wallet page',
+      30000,
+    );
+    await wallet.evaluate(setTextareaExpression('#uri', rejectedPairingUri));
+    await wallet.evaluate(`document.getElementById('connect').click(); true`);
+    await waitFor(
+      () => wallet.evaluate(`!!(window.__nip06Wallet && window.__nip06Wallet.connected() && window.__nip06Wallet.readySent())`),
+      'xpub wallet_ready handshake',
+      20000,
+    );
+    await waitFor(
+      () => app.evaluate(`document.body.innerText.includes('sent xpub paths')`),
+      'xpub path rejection message',
+      15000,
+    );
+    const rejectedState = await app.evaluate(`({
+      currentUser: localStorage.getItem('bchnostr:current-user'),
+      session: localStorage.getItem('bchnostr:wizardconnect-nip06'),
+    })`);
+    if (rejectedState.currentUser || rejectedState.session) {
+      throw new Error('xpub session was not rejected cleanly: ' + JSON.stringify(rejectedState));
+    }
+    log('wallet_ready with xpub paths rejected');
+
+    await app.evaluate(clickButtonExpression('Try Again'));
+    const pairingUri = await waitFor(
+      () => app.evaluate(pairingUriExpression),
+      'replacement WizardConnect pairing URI',
       15000,
     );
     if (!pairingUri.includes('lvh.me')) {
@@ -1110,6 +1268,24 @@ async function run() {
     await waitForBodyText(app, 'Pizza Club', 'NIP-29 group metadata after reload');
     await waitForBodyText(app, 'Browser relay group message', 'NIP-29 message readback after reload');
     log('NIP-29 group discovery, NIP-42 AUTH, join and chat readback verified');
+
+    // ── Dedicated wallet key and non-zero NIP-06 account logins ──
+    await runIsolatedWalletScenario(cdp, vite, relay, {
+      name: 'dedicated',
+      query: '?mode=dedicated',
+      mode: 'dedicated',
+      expectedPath: null,
+      message: 'Hello from a dedicated wallet key on BCHNostr',
+    });
+    await runIsolatedWalletScenario(cdp, vite, relay, {
+      name: 'nip06-account-1',
+      query: '?mode=nip06&account=1',
+      mode: 'nip06',
+      accountIndex: 1,
+      expectedPath: "m/44'/1237'/1'/0/0",
+      expectedPubkey: TEST_WALLET_ACCOUNT_1.pubkey,
+      message: 'Hello from NIP-06 account 1 on BCHNostr',
+    });
 
     log('PASS ALL');
   } catch (error) {

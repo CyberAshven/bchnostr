@@ -21,7 +21,10 @@ import {
   createUnsignedKind14,
   NIP17_DISCOVERY_RELAYS,
   NIP17_DM_RELAY_LIST_KIND,
+  NIP17_ENCRYPTION_KEY_KIND,
+  parseKind10044EncryptionKey,
   parseKind10050,
+  type Nip17EncryptionKeyResolver,
 } from './nip17';
 import {
   createKind15FileRumor,
@@ -91,9 +94,15 @@ export function dmLookupRelays(extra: string[] = []): string[] {
 
 const DM_RELAY_CACHE_TTL_MS = 10 * 60 * 1000;
 const dmRelayCache = new Map<string, { ts: number; relays: string[] }>();
+const ENCRYPTION_KEY_CACHE_TTL_MS = 10 * 60 * 1000;
+const encryptionKeyCache = new Map<string, { ts: number; pubkey: string | null }>();
 
 export function clearDmRelayCache(): void {
   dmRelayCache.clear();
+}
+
+export function clearNip17EncryptionKeyCache(): void {
+  encryptionKeyCache.clear();
 }
 
 /** Fetch a pubkey's kind 10050 DM relays (cached for 10 minutes). */
@@ -124,6 +133,40 @@ export async function fetchDmRelays(pubkey: string): Promise<string[]> {
   }
   dmRelayCache.set(key, { ts: Date.now(), relays });
   return relays;
+}
+
+/**
+ * Fetch a pubkey's NIP-4E encryption key from its kind 10044 event (cached for
+ * 10 minutes, including misses). Returns null when absent or invalid so callers
+ * fall back to the identity key.
+ */
+export async function fetchNip17EncryptionKey(pubkey: string): Promise<string | null> {
+  const key = pubkey.toLowerCase();
+  const hit = encryptionKeyCache.get(key);
+  if (hit && Date.now() - hit.ts < ENCRYPTION_KEY_CACHE_TTL_MS) return hit.pubkey;
+
+  const lookup = dmLookupRelays();
+  let encryptionPubkey: string | null = null;
+  if (lookup.length > 0) {
+    try {
+      const evt = await getPool().get(
+        lookup,
+        { kinds: [NIP17_ENCRYPTION_KEY_KIND], authors: [key] },
+        queryAuthParams(4000),
+      );
+      if (evt) {
+        try {
+          encryptionPubkey = parseKind10044EncryptionKey(evt);
+        } catch {
+          /* invalid or forged encryption key list: ignore and use identity */
+        }
+      }
+    } catch {
+      /* unreachable relays: use the identity key */
+    }
+  }
+  encryptionKeyCache.set(key, { ts: Date.now(), pubkey: encryptionPubkey });
+  return encryptionPubkey;
 }
 
 function isDeliveryResult(result: PromiseSettledResult<string>): boolean {
@@ -173,6 +216,7 @@ export async function publishOwnDmRelayList(
 export interface PublishNip17RumorOptions {
   includeSelfCopy?: boolean;
   wrapTags?: string[][];
+  resolveEncryptionPubkey?: Nip17EncryptionKeyResolver;
 }
 
 /** Gift-wrap and publish an arbitrary rumor (kind 14/15 message, kind 7 reaction, kind 5 delete). */
@@ -186,7 +230,11 @@ export async function publishNip17Rumor(
   if (rumor.pubkey.toLowerCase() !== selfPubkey) {
     throw new Error('Rumor pubkey does not match the active signer');
   }
-  const wraps = await createNip17GiftWraps(rumor, signer, recipientPubKeys, options);
+  const wraps = await createNip17GiftWraps(rumor, signer, recipientPubKeys, {
+    includeSelfCopy: options.includeSelfCopy,
+    wrapTags: options.wrapTags,
+    resolveEncryptionPubkey: options.resolveEncryptionPubkey ?? ((pubkey) => fetchNip17EncryptionKey(pubkey)),
+  });
   const extraRelays = await dmRelaysForRecipients(recipientPubKeys, selfPubkey);
   const { accepted } = await publishNip17Events(wraps, extraRelays);
   return { wraps, accepted };

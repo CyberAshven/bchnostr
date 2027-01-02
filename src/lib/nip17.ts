@@ -6,11 +6,20 @@
 //   rumor — unsigned kind 14, pubkey = sender, p tag for every member other
 //           than the sender, optional subject / e (replyTo) / edit (editOf),
 //           id = canonical event hash
-//   seal  — kind 13 signed by the sender, tags [], created_at randomized in
-//           the past two days, content = NIP-44(sender -> recipient, rumor JSON)
+//   seal  — kind 13 signed by the sender, tags [] (plus ["n", senderEncryptionKey]
+//           when a NIP-4E sender uses an encryption key separate from the
+//           signing identity), created_at randomized in the past two days,
+//           content = NIP-44(senderEncryption -> recipientEncryption, rumor JSON)
 //   wrap  — kind 1059 signed by a throwaway key, created_at randomized in the
 //           past two days, tags [["p", recipient]] (+ ["self"] on the sender's
-//           copy), content = NIP-44(throwaway -> recipient, seal JSON)
+//           copy), content = NIP-44(throwaway -> recipientEncryption, seal JSON)
+//
+// NIP-4E compatibility (draft, nostr-protocol/nips PR #1647 and NIP-17 PR
+// #2361): kind 10044 events announce ["n", encryption-pubkey] for an identity.
+// Sending looks up a recipient's encryption key and falls back to the identity
+// key; receiving accepts an ["n", encryption-pubkey] tag in the seal while
+// still authenticating the rumor against the seal's signing identity. This
+// client does not publish kind 10044 or device-key events yet.
 //
 // The sender gets a copy addressed to themselves (nostr-tools wrapManyEvents
 // and Paytaca's wrapManyEventsForRoom) so sent history is recovered through
@@ -37,6 +46,7 @@ export const NIP17_FILE_KIND = 15;
 export const NIP17_REACTION_KIND = 7;
 export const NIP17_READ_RECEIPT_EMOJI = '👀';
 export const NIP17_DM_RELAY_LIST_KIND = 10050;
+export const NIP17_ENCRYPTION_KEY_KIND = 10044;
 export const NIP17_DISCOVERY_RELAYS: readonly string[] = ['wss://relay.paytaca.com'];
 
 const TWO_DAYS = 2 * 24 * 60 * 60;
@@ -244,6 +254,36 @@ function parseSeal(value: unknown): Event {
   return seal;
 }
 
+function singleEncryptionTag(tags: string[][], label: string): string | null {
+  const matches = tags.filter((tag) => tag[0] === 'n');
+  if (matches.length === 0) return null;
+  if (matches.length > 1) throw new Error(`${label} has multiple n tags`);
+  const value = matches[0][1];
+  if (typeof value !== 'string' || !HEX_PUBKEY_RE.test(value) || /^0+$/.test(value)) {
+    throw new Error(`${label} n tag is invalid`);
+  }
+  return value.toLowerCase();
+}
+
+/**
+ * Extract the NIP-4E encryption key from a kind-10044 event. Returns null when
+ * the valid event does not announce an encryption key.
+ */
+export function parseKind10044EncryptionKey(event: Event): string | null {
+  if (!event || event.kind !== NIP17_ENCRYPTION_KEY_KIND) {
+    throw new Error(`unexpected event kind ${String(event?.kind)}, expected ${NIP17_ENCRYPTION_KEY_KIND}`);
+  }
+  if (!isStringMatrix(event.tags)) throw new Error('encryption key list tags are invalid');
+  if (!verifyEvent(event)) throw new Error('encryption key list signature is invalid');
+  return singleEncryptionTag(event.tags, 'encryption key list');
+}
+
+/** Extract a NIP-4E sender encryption key from a seal, or null when absent. */
+export function parseSealEncryptionPubkey(seal: Pick<Event, 'tags'>): string | null {
+  if (!isStringMatrix(seal.tags)) throw new Error('seal tags are invalid');
+  return singleEncryptionTag(seal.tags, 'seal');
+}
+
 function parseRumor(value: unknown): Rumor {
   if (!isRecord(value)) throw new Error('rumor is not an event object');
   if (typeof value.kind !== 'number' || !Number.isFinite(value.kind)) {
@@ -297,6 +337,11 @@ async function createSeal(
   return signed;
 }
 
+/** Resolve a NIP-4E encryption pubkey for an identity, or null to use the identity. */
+export type Nip17EncryptionKeyResolver = (
+  identityPubkey: string,
+) => Promise<string | null | undefined> | string | null | undefined;
+
 export interface CreateNip17WrapsOptions {
   /** Add a copy addressed to the sender (default true, like OPTN/Paytaca). */
   includeSelfCopy?: boolean;
@@ -304,6 +349,11 @@ export interface CreateNip17WrapsOptions {
   includeSelfTag?: boolean;
   /** Extra outer wrap tags (e.g. ['nonotif', 'read-receipt']). */
   wrapTags?: string[][];
+  /**
+   * Optional NIP-4E resolver for a recipient's kind-10044 encryption key.
+   * Missing, invalid or failing lookups fall back to the identity key.
+   */
+  resolveEncryptionPubkey?: Nip17EncryptionKeyResolver;
 }
 
 /**
@@ -342,12 +392,30 @@ export async function createNip17GiftWraps(
     add(normalizePubkey(raw, 'recipient pubkey'));
   }
 
+  const resolveEncryptionPubkey = async (recipient: string): Promise<string> => {
+    // The self copy stays on the sender's identity key so a signer that does
+    // not hold a separate NIP-4E encryption key can still read its history.
+    if (recipient === senderPubkey || !options.resolveEncryptionPubkey) return recipient;
+    let resolved: unknown;
+    try {
+      resolved = await options.resolveEncryptionPubkey(recipient);
+    } catch {
+      return recipient;
+    }
+    if (typeof resolved !== 'string') return recipient;
+    const key = resolved.trim().toLowerCase();
+    if (!HEX_PUBKEY_RE.test(key) || /^0+$/.test(key)) return recipient;
+    return key;
+  };
+
   const wraps: Event[] = [];
   for (const recipient of ordered) {
-    const seal = await createSeal(rumor, senderPubkey, recipient, signer);
+    const encryptionPubkey = await resolveEncryptionPubkey(recipient);
+    const seal = await createSeal(rumor, senderPubkey, encryptionPubkey, signer);
     const ephemeralKey = generateSecretKey();
-    const wrapKey = nip44.v2.utils.getConversationKey(ephemeralKey, recipient);
+    const wrapKey = nip44.v2.utils.getConversationKey(ephemeralKey, encryptionPubkey);
     const content = nip44.v2.encrypt(JSON.stringify(seal), wrapKey);
+    // The public wrap p tag stays the recipient identity key (NIP-17 PR #2361).
     const tags: string[][] = [['p', recipient]];
     if (options.includeSelfTag !== false && recipient === senderPubkey) tags.push(['self']);
     if (Array.isArray(options.wrapTags)) {
@@ -374,12 +442,16 @@ export interface Nip44Decryptor {
 export interface UnwrappedNip17 {
   rumor: Rumor;
   sealPubkey: string;
+  /** NIP-44 peer key used to open the seal: `n` tag when present, else seal signer. */
+  sealEncryptionPubkey: string;
 }
 
 /**
  * Open a kind-1059 NIP-17 wrap addressed to the active signer.
  * Verifies the wrap signature, the seal signature, and that the inner rumor
  * sender is the seal signer (rejects a rumor claiming someone else's pubkey).
+ * Accepts a NIP-4E `n` tag on the seal and uses that encryption key as the
+ * NIP-44 peer while still authenticating the rumor against the seal signer.
  */
 export async function unwrapNip17Wrap(wrap: Event, signer: Nip44Decryptor): Promise<UnwrappedNip17> {
   if (!signer?.nip44?.decrypt) {
@@ -400,7 +472,9 @@ export async function unwrapNip17Wrap(wrap: Event, signer: Nip44Decryptor): Prom
   }
   const seal = parseSeal(sealValue);
 
-  const rumorJson = await signer.nip44.decrypt(seal.pubkey, seal.content);
+  const sealPubkey = seal.pubkey.toLowerCase();
+  const sealEncryptionPubkey = parseSealEncryptionPubkey(seal) ?? sealPubkey;
+  const rumorJson = await signer.nip44.decrypt(sealEncryptionPubkey, seal.content);
   let rumorValue: unknown;
   try {
     rumorValue = JSON.parse(rumorJson);
@@ -408,10 +482,10 @@ export async function unwrapNip17Wrap(wrap: Event, signer: Nip44Decryptor): Prom
     throw new Error('seal content is not valid JSON');
   }
   const rumor = parseRumor(rumorValue);
-  if (rumor.pubkey !== seal.pubkey.toLowerCase()) {
+  if (rumor.pubkey !== sealPubkey) {
     throw new Error(`rumor pubkey ${rumor.pubkey} does not match seal pubkey ${seal.pubkey}`);
   }
-  return { rumor, sealPubkey: seal.pubkey.toLowerCase() };
+  return { rumor, sealPubkey, sealEncryptionPubkey };
 }
 
 /** Unsigned kind-10050 DM relay list template (Paytaca/OPTN field names). */

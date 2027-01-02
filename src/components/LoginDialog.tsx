@@ -251,6 +251,9 @@ export default function LoginDialog() {
                     ? 'Use nsec.app or Aegis on iOS. Your keys stay in the signer — BCHNostr never sees them.'
                     : 'Connect a remote signer like nsec.app or Aegis. Your private key never touches this app.'}
                 </p>
+                <p className="text-[10px] text-muted-foreground">
+                  Recommended for a Nostr identity that is separate from your BCH wallet.
+                </p>
               </div>
 
               {/* App options */}

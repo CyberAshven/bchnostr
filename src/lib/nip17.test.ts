@@ -13,7 +13,7 @@ import {
 } from 'nostr-tools';
 import { hexToBytes } from '@noble/hashes/utils.js';
 import { createNsecSigner } from './nsecSigner';
-import type { Nip44Signer } from './giftwrap';
+import type { Nip44Signer, Rumor } from './giftwrap';
 import {
   buildKind10050Template,
   createDeletionRumor,
@@ -23,10 +23,13 @@ import {
   createReadReceiptRumor,
   createUnsignedKind14,
   nip17ConversationPeer,
+  NIP17_ENCRYPTION_KEY_KIND,
   NIP17_READ_RECEIPT_EMOJI,
   NIP17_REACTION_KIND,
   NIP17_DM_RELAY_LIST_KIND,
+  parseKind10044EncryptionKey,
   parseKind10050,
+  parseSealEncryptionPubkey,
   unwrapNip17Wrap,
 } from './nip17';
 import { nip17InteropFixture as fixture } from './nip17Interop.fixture';
@@ -468,6 +471,223 @@ describe('NIP-17 DM sending and validation', () => {
       content: '',
     }, aliceSk);
     expect(parseKind10050(mixed)).toEqual(['wss://relay.paytaca.com']);
+  });
+});
+
+function decoupledSigner(
+  identitySigner: Nip44Signer,
+  encryptionSecret: Uint8Array,
+): Nip44Signer {
+  return {
+    getPublicKey: () => identitySigner.getPublicKey(),
+    signEvent: (event) => identitySigner.signEvent(event),
+    nip44: {
+      encrypt: async (peer, plaintext) => {
+        const key = nip44.v2.utils.getConversationKey(encryptionSecret, peer);
+        return nip44.v2.encrypt(plaintext, key);
+      },
+      decrypt: async (peer, ciphertext) => {
+        const key = nip44.v2.utils.getConversationKey(encryptionSecret, peer);
+        return nip44.v2.decrypt(ciphertext, key);
+      },
+    },
+  };
+}
+
+async function decoupledSenderWrap(
+  rumor: Rumor,
+  senderIdentitySk: Uint8Array,
+  senderEncryptionSk: Uint8Array,
+  recipientPk: string,
+  sealTags: string[][],
+): Promise<Event> {
+  const sealed = nip44.v2.encrypt(
+    JSON.stringify(rumor),
+    nip44.v2.utils.getConversationKey(senderEncryptionSk, recipientPk),
+  );
+  const seal = finalizeEvent(
+    {
+      kind: 13,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: sealTags,
+      content: sealed,
+    },
+    senderIdentitySk,
+  );
+  const ephemeral = generateSecretKey();
+  return finalizeEvent(
+    {
+      kind: 1059,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [['p', recipientPk]],
+      content: nip44.v2.encrypt(
+        JSON.stringify(seal),
+        nip44.v2.utils.getConversationKey(ephemeral, recipientPk),
+      ),
+    },
+    ephemeral,
+  );
+}
+
+describe('NIP-4E decoupled encryption key compatibility', () => {
+  it('parses kind 10044 encryption keys and rejects malformed events', () => {
+    const encSk = generateSecretKey();
+    const encPk = getPublicKey(encSk);
+    const valid = finalizeEvent(
+      { kind: NIP17_ENCRYPTION_KEY_KIND, created_at: 1, tags: [['n', encPk]], content: '' },
+      aliceSk,
+    );
+    expect(parseKind10044EncryptionKey(valid)).toBe(encPk);
+
+    const empty = finalizeEvent(
+      { kind: NIP17_ENCRYPTION_KEY_KIND, created_at: 1, tags: [], content: '' },
+      aliceSk,
+    );
+    expect(parseKind10044EncryptionKey(empty)).toBeNull();
+
+    const invalidKey = finalizeEvent(
+      { kind: NIP17_ENCRYPTION_KEY_KIND, created_at: 1, tags: [['n', 'not-a-pubkey']], content: '' },
+      aliceSk,
+    );
+    expect(() => parseKind10044EncryptionKey(invalidKey)).toThrow(/n tag is invalid/i);
+
+    const duplicate = finalizeEvent(
+      { kind: NIP17_ENCRYPTION_KEY_KIND, created_at: 1, tags: [['n', encPk], ['n', encPk]], content: '' },
+      aliceSk,
+    );
+    expect(() => parseKind10044EncryptionKey(duplicate)).toThrow(/multiple n tags/i);
+
+    const wrongKind = finalizeEvent(
+      { kind: 10050, created_at: 1, tags: [['n', encPk]], content: '' },
+      aliceSk,
+    );
+    expect(() => parseKind10044EncryptionKey(wrongKind)).toThrow(/unexpected event kind/i);
+
+    const badSig = JSON.parse(JSON.stringify(valid)) as Event;
+    badSig.sig = '0'.repeat(128);
+    expect(() => parseKind10044EncryptionKey(badSig)).toThrow(/signature is invalid/i);
+  });
+
+  it('parses an optional seal encryption key tag', () => {
+    const encPk = getPublicKey(generateSecretKey());
+    expect(parseSealEncryptionPubkey({ tags: [] })).toBeNull();
+    expect(parseSealEncryptionPubkey({ tags: [['n', encPk.toUpperCase()]] })).toBe(encPk);
+    expect(() => parseSealEncryptionPubkey({ tags: [['n', 'bad']] })).toThrow(/n tag is invalid/i);
+    expect(() => parseSealEncryptionPubkey({ tags: [['n', encPk], ['n', encPk]] }))
+      .toThrow(/multiple n tags/i);
+  });
+
+  it('encrypts to a recipient kind-10044 encryption key and keeps the wrap p tag on the identity', async () => {
+    const bobEncSk = generateSecretKey();
+    const bobEncPk = getPublicKey(bobEncSk);
+    const bobDecoupled = decoupledSigner(bob, bobEncSk);
+    const rumor = createUnsignedKind14({
+      content: 'to a decoupled recipient',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+    });
+    const resolved: string[] = [];
+    const wraps = await createNip17GiftWraps(rumor, alice, [bobPk], {
+      resolveEncryptionPubkey: async (pubkey) => {
+        resolved.push(pubkey);
+        return pubkey === bobPk ? bobEncPk : null;
+      },
+    });
+    // The sender self copy is not resolved so the current signer can open it.
+    expect(resolved).toEqual([bobPk]);
+    const forBob = wraps.find((wrap) => wrap.tags.some((tag) => tag[0] === 'p' && tag[1] === bobPk));
+    expect(forBob).toBeDefined();
+    expect(forBob!.tags).toEqual([['p', bobPk]]);
+
+    const opened = await unwrapNip17Wrap(forBob!, bobDecoupled);
+    expect(opened.rumor).toEqual(rumor);
+    expect(opened.sealPubkey).toBe(alicePk);
+    expect(opened.sealEncryptionPubkey).toBe(alicePk);
+
+    // The recipient's identity key alone cannot open it.
+    await expect(unwrapNip17Wrap(forBob!, bob)).rejects.toThrow();
+
+    const forAlice = wraps.find((wrap) => wrap.tags.some((tag) => tag[0] === 'p' && tag[1] === alicePk));
+    expect((await unwrapNip17Wrap(forAlice!, alice)).rumor).toEqual(rumor);
+  });
+
+  it('falls back to the identity key when kind-10044 resolution is absent, invalid or fails', async () => {
+    const rumor = createUnsignedKind14({
+      content: 'normal identity fallback',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+    });
+    const resolvers: Array<() => Promise<string | null>> = [
+      async () => null,
+      async () => 'not-a-pubkey',
+      async () => '0'.repeat(64),
+      async () => { throw new Error('relay failed'); },
+    ];
+    for (const resolver of resolvers) {
+      const wraps = await createNip17GiftWraps(rumor, alice, [bobPk], {
+        resolveEncryptionPubkey: resolver,
+      });
+      const forBob = wraps.find((wrap) => wrap.tags.some((tag) => tag[0] === 'p' && tag[1] === bobPk));
+      const opened = await unwrapNip17Wrap(forBob!, bob);
+      expect(opened.rumor).toEqual(rumor);
+      expect(opened.sealEncryptionPubkey).toBe(alicePk);
+    }
+  });
+
+  it('opens a seal with a NIP-4E sender encryption key n tag', async () => {
+    const aliceEncSk = generateSecretKey();
+    const aliceEncPk = getPublicKey(aliceEncSk);
+    const rumor = createUnsignedKind14({
+      content: 'from a decoupled sender',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+    });
+    const wrap = await decoupledSenderWrap(rumor, aliceSk, aliceEncSk, bobPk, [['n', aliceEncPk]]);
+    const opened = await unwrapNip17Wrap(wrap, bob);
+    expect(opened.rumor).toEqual(rumor);
+    expect(opened.sealPubkey).toBe(alicePk);
+    expect(opened.sealEncryptionPubkey).toBe(aliceEncPk);
+
+    // Without the n tag the seal is encrypted to a key the identity peer cannot match.
+    const withoutTag = await decoupledSenderWrap(rumor, aliceSk, aliceEncSk, bobPk, []);
+    await expect(unwrapNip17Wrap(withoutTag, bob)).rejects.toThrow();
+  });
+
+  it('rejects malformed seal n tags and still authenticates the rumor against the seal signer', async () => {
+    const aliceEncSk = generateSecretKey();
+    const aliceEncPk = getPublicKey(aliceEncSk);
+    const rumor = createUnsignedKind14({
+      content: 'seal auth',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+    });
+    const malformed = await decoupledSenderWrap(rumor, aliceSk, aliceEncSk, bobPk, [['n', 'bad']]);
+    await expect(unwrapNip17Wrap(malformed, bob)).rejects.toThrow(/n tag is invalid/i);
+
+    const duplicate = await decoupledSenderWrap(
+      rumor,
+      aliceSk,
+      aliceEncSk,
+      bobPk,
+      [['n', aliceEncPk], ['n', aliceEncPk]],
+    );
+    await expect(unwrapNip17Wrap(duplicate, bob)).rejects.toThrow(/multiple n tags/i);
+
+    const otherSk = generateSecretKey();
+    const otherPk = getPublicKey(otherSk);
+    const forgedRumor = createUnsignedKind14({
+      content: 'forged sender',
+      senderPubKey: otherPk,
+      members: [otherPk, bobPk],
+    });
+    const forged = await decoupledSenderWrap(
+      forgedRumor,
+      aliceSk,
+      aliceEncSk,
+      bobPk,
+      [['n', aliceEncPk]],
+    );
+    await expect(unwrapNip17Wrap(forged, bob)).rejects.toThrow(/does not match seal pubkey/i);
   });
 });
 

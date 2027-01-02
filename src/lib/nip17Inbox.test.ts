@@ -581,4 +581,52 @@ describe('openDmInbox', () => {
     });
     expect(afterDelete.messages.map((m) => m.content)).toEqual(['from carol']);
   });
+
+  it('opens an inbox message from a sender using a NIP-4E decoupled encryption key', async () => {
+    const senderEncSk = generateSecretKey();
+    const senderEncPk = getPublicKey(senderEncSk);
+    const rumor = createUnsignedKind14({
+      content: 'decoupled incoming',
+      senderPubKey: alicePk,
+      members: [alicePk, bobPk],
+      createdAt: 1700000400,
+    });
+    const sealed = nip44.v2.encrypt(
+      JSON.stringify(rumor),
+      nip44.v2.utils.getConversationKey(senderEncSk, bobPk),
+    );
+    const seal = finalizeEvent(
+      { kind: 13, created_at: 1700000400, tags: [['n', senderEncPk]], content: sealed },
+      aliceSk,
+    );
+    const ephemeral = generateSecretKey();
+    const wrap = finalizeEvent(
+      {
+        kind: 1059,
+        created_at: 1700000400,
+        tags: [['p', bobPk]],
+        content: nip44.v2.encrypt(
+          JSON.stringify(seal),
+          nip44.v2.utils.getConversationKey(ephemeral, bobPk),
+        ),
+      },
+      ephemeral,
+    );
+    const result = await openDmInbox({
+      legacyEvents: [],
+      giftWrapEvents: [wrap],
+      myPubkey: bobPk,
+      signer: bob,
+      cache: emptyCache(),
+    });
+    expect(result.error).toBeNull();
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]).toMatchObject({
+      id: rumor.id,
+      from: alicePk,
+      peer: alicePk,
+      content: 'decoupled incoming',
+      decrypted: true,
+    });
+  });
 });

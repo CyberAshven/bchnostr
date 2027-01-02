@@ -1044,7 +1044,12 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
             <p className="text-[10px] text-red-500 mt-0.5">{bchError}</p>
           ) : (
             <p className="text-[10px] text-muted-foreground mt-0.5">
-              Your public BCH address for receiving tips — saved to Nostr so it works on any device
+              Your public BCH address for receiving tips, saved to Nostr so it works on any device. It is public, and posts or replies that use bChat compatibility tags also include it as a cashaddr tag.
+            </p>
+          )}
+          {user.loginMethod === 'wizardconnect' && (
+            <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-1">
+              WizardConnect can sign with a NIP-06 key derived from your BCH wallet seed. If this login uses NIP-06, publishing an address from the same wallet links your Nostr posts to your wallet activity. Use a dedicated wallet key, a separate signer, or an address from another wallet to keep them unlinked.
             </p>
           )}
         </div>

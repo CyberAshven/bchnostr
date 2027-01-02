@@ -57,6 +57,13 @@ export default function WizardConnectLogin({ onLogin }: Props) {
 
   const busy = state.status === 'pairing' || state.status === 'connecting' || state.status === 'reconnecting';
   const npub = state.pubkey ? nip19.npubEncode(state.pubkey) : null;
+  const identityLabel = state.identitySource === 'dedicated'
+    ? 'dedicated wallet key'
+    : state.identitySource === 'nip06'
+      ? state.accountIndex !== null && state.accountIndex !== 0
+        ? `NIP-06 identity (account ${state.accountIndex})`
+        : 'NIP-06 identity'
+      : 'wallet identity';
 
   return (
     <div className="space-y-4">
@@ -66,14 +73,15 @@ export default function WizardConnectLogin({ onLogin }: Props) {
         </div>
         <p className="text-sm font-bold">Sign in with your BCH wallet</p>
         <p className="text-xs text-muted-foreground">
-          Connect through WizardConnect and your wallet creates a Nostr identity from its own seed at the NIP-06 path. The private key stays inside the wallet.
+          Connect through WizardConnect and your wallet signs with a dedicated wallet key or a NIP-06 key derived from its seed. The private key stays inside the wallet.
         </p>
       </div>
 
       <div className="rounded-xl bg-muted/50 p-3 space-y-1 text-[11px] text-muted-foreground">
-        <p>Your wallet must advertise the <code className="bg-muted px-1 rounded">nostr_nip06</code> extension.</p>
+        <p>Your wallet must advertise <code className="bg-muted px-1 rounded">nostr_wallet_key</code> or <code className="bg-muted px-1 rounded">nostr_nip06</code> and send <code className="bg-muted px-1 rounded">paths: []</code>. A session with xpub paths is rejected.</p>
         <p>No nsec or xpub is stored in the browser. The pairing credentials stay local and the relay only carries encrypted messages.</p>
-        <p>The NIP-06 identity is tied to this wallet seed and does not move to another wallet.</p>
+        <p>A <code className="bg-muted px-1 rounded">nostr_nip06</code> identity is tied to the wallet seed. A dedicated wallet key, a nsec key or a bunker signer is the recommended choice when you want your Nostr identity separate from your BCH wallet.</p>
+        <p>Your public profile BCH address and bChat cashaddr tags link on-chain activity to this identity. Avoid reusing an address from the same wallet seed if you want them unlinked.</p>
       </div>
 
       {(state.status === 'idle' || state.status === 'disconnected') && (
@@ -125,7 +133,7 @@ export default function WizardConnectLogin({ onLogin }: Props) {
         <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-3 space-y-1 text-center">
           <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">Wallet connected</p>
           <p className="text-[11px] text-muted-foreground break-all font-mono">{npub}</p>
-          <p className="text-[11px] text-muted-foreground">Signing in with your NIP-06 identity...</p>
+          <p className="text-[11px] text-muted-foreground">Signing in with your {identityLabel}...</p>
         </div>
       )}
 
