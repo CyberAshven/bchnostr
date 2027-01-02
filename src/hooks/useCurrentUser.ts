@@ -422,13 +422,14 @@ export function useCurrentUser() {
         const restored = await wizardConnectNip06.restore();
         if (cancelled) return;
         if (!restored || restored.pubkey !== savedPubkey) {
+          const restoreError = wizardConnectNip06.getState().error;
           void wizardConnectNip06.cancelPairing();
           localStorage.removeItem('bchnostr:current-user');
           localStorage.removeItem('bchnostr:login-method');
           try {
             sessionStorage.setItem(
               'bchnostr:auth-notice',
-              'You were signed out because the saved BCH wallet pairing no longer matches the saved account. Pair the wallet again.',
+              restoreError || 'You were signed out because the saved BCH wallet pairing no longer matches the saved account. Pair the wallet again.',
             );
           } catch { /* ignore */ }
           setShowLoginDialog(true);

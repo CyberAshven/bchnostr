@@ -1049,7 +1049,7 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
           )}
           {user.loginMethod === 'wizardconnect' && (
             <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-1">
-              WizardConnect can sign with a NIP-06 key derived from your BCH wallet seed. If this login uses NIP-06, publishing an address from the same wallet links your Nostr posts to your wallet activity. Use a dedicated wallet key, a separate signer, or an address from another wallet to keep them unlinked.
+              WizardConnect can sign with a NIP-06 key or a CashAccount-bound key derived from your BCH wallet seed. Both are tied to the wallet seed, and a CashAccount-bound key is also publicly committed in the CashAccount Identity NFT. Publishing an address from the same wallet links your Nostr posts to your wallet activity. Use a dedicated wallet key, a separate signer, or an address from another wallet to keep them unlinked.
             </p>
           )}
         </div>

@@ -8,9 +8,11 @@ import {
 } from 'nostr-tools';
 import {
   NIP06_IDENTITY_PATH,
+  NOSTR_CASHACCOUNT_EXTENSION,
   NOSTR_NIP06_EXTENSION,
   NOSTR_WALLET_KEY_EXTENSION,
   parseNip06Path,
+  parseNostrCashAccountExtension,
   parseNostrNip06Extension,
   parseNostrWalletKeyExtension,
   resolveWalletNostrIdentity,
@@ -19,6 +21,13 @@ import {
 } from './nip06';
 
 const PUBKEY = '43185edecb675892824b1a37a57f3e407fbde2eda7201a3829b8cf4ba7c5b4f0';
+const CATEGORY = 'ab'.repeat(32);
+const CASHACCOUNT = {
+  network: 'mainnet',
+  category: CATEGORY,
+  rotation: 0,
+  pubkey: PUBKEY,
+};
 
 function walletReady(
   extension: unknown,
@@ -145,6 +154,7 @@ describe('WizardConnect nostr_nip06 extension parsing', () => {
       source: 'dedicated',
       path: null,
       accountIndex: null,
+      cashAccount: null,
     });
 
     const both = walletReady(
@@ -160,6 +170,7 @@ describe('WizardConnect nostr_nip06 extension parsing', () => {
       source: 'dedicated',
       path: null,
       accountIndex: null,
+      cashAccount: null,
     });
 
     const nip06 = resolveWalletNostrIdentity(walletReady({
@@ -171,6 +182,7 @@ describe('WizardConnect nostr_nip06 extension parsing', () => {
       source: 'nip06',
       path: "m/44'/1237'/3'/0/0",
       accountIndex: 3,
+      cashAccount: null,
     });
 
     // A dedicated key must not carry a seed derivation path.
@@ -184,6 +196,62 @@ describe('WizardConnect nostr_nip06 extension parsing', () => {
       'session',
       { [NOSTR_WALLET_KEY_EXTENSION]: { pubkey: '0'.repeat(64) } },
     ))).toBeNull();
+  });
+
+  it('parses a nostr_cashaccount extension and validates its binding fields', () => {
+    const msg = walletReady(
+      undefined,
+      'session',
+      { [NOSTR_CASHACCOUNT_EXTENSION]: CASHACCOUNT },
+    );
+    expect(parseNostrCashAccountExtension(msg)).toEqual(CASHACCOUNT);
+    expect(resolveWalletNostrIdentity(msg)).toEqual({
+      pubkey: PUBKEY,
+      source: 'cashaccount',
+      path: null,
+      accountIndex: null,
+      cashAccount: CASHACCOUNT,
+    });
+
+    // A dedicated key still wins for generic sign-in, while cashaccount wins over nip06.
+    const withDedicated = walletReady(
+      undefined,
+      'session',
+      {
+        [NOSTR_CASHACCOUNT_EXTENSION]: CASHACCOUNT,
+        [NOSTR_WALLET_KEY_EXTENSION]: { pubkey: PUBKEY },
+      },
+    );
+    expect(resolveWalletNostrIdentity(withDedicated)?.source).toBe('dedicated');
+    const withNip06 = walletReady(
+      undefined,
+      'session',
+      {
+        [NOSTR_CASHACCOUNT_EXTENSION]: CASHACCOUNT,
+        [NOSTR_NIP06_EXTENSION]: { pubkey: PUBKEY },
+      },
+    );
+    expect(resolveWalletNostrIdentity(withNip06)?.source).toBe('cashaccount');
+
+    for (const bad of [
+      { ...CASHACCOUNT, path: "m/44'/1237'/0'/0/0" },
+      { ...CASHACCOUNT, network: '' },
+      { ...CASHACCOUNT, network: 'bad network' },
+      { ...CASHACCOUNT, category: 'not-a-category' },
+      { ...CASHACCOUNT, category: '0'.repeat(64) },
+      { ...CASHACCOUNT, rotation: -1 },
+      { ...CASHACCOUNT, rotation: 1.5 },
+      { ...CASHACCOUNT, rotation: '0' },
+      { ...CASHACCOUNT, rotation: 0x80000000 },
+      { ...CASHACCOUNT, pubkey: '0'.repeat(64) },
+      { ...CASHACCOUNT, pubkey: 'not-a-key' },
+    ]) {
+      expect(parseNostrCashAccountExtension(walletReady(
+        undefined,
+        'session',
+        { [NOSTR_CASHACCOUNT_EXTENSION]: bad },
+      ))).toBeNull();
+    }
   });
 
   it('detects xpub paths in a wallet_ready session', () => {

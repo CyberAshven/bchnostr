@@ -43,13 +43,28 @@ import {
 } from '@wizardconnect/core';
 import { DappConnectionManager } from '@wizardconnect/dapp';
 import { verifyEvent, type Event, type UnsignedEvent } from 'nostr-tools';
+import {
+  CashAccountVerificationError,
+  NOSTR_CASHACCOUNT_EXTENSION,
+  migrateCashAccountLocalState,
+  parseCashAccountExtension,
+  parseStoredCashAccountSession,
+  resolveCashAccountBinding,
+  type CashAccountBinding,
+  type CashAccountExtension,
+  type CashAccountStorage,
+  type StoredCashAccountSession,
+} from '../cashaccount';
+
+export { NOSTR_CASHACCOUNT_EXTENSION };
+export type { CashAccountBinding, CashAccountExtension, StoredCashAccountSession };
 
 export const NOSTR_NIP06_EXTENSION = 'nostr_nip06';
 export const NOSTR_WALLET_KEY_EXTENSION = 'nostr_wallet_key';
 export const NIP06_IDENTITY_PATH = "m/44'/1237'/0'/0/0";
 export const NIP06_MAX_ACCOUNT = 0x7fffffff;
 export const WIZARD_XPUB_PATHS_ERROR = 'This wallet sent xpub paths with the Nostr login. For privacy, the wallet must send an empty paths list for Nostr sign-in, or use a separate wallet/key.';
-export const WIZARD_NO_NOSTR_EXTENSION_ERROR = 'This wallet does not advertise a supported Nostr signer extension (nostr_wallet_key or nostr_nip06). Update the wallet or use another sign-in method.';
+export const WIZARD_NO_NOSTR_EXTENSION_ERROR = 'This wallet does not advertise a supported Nostr signer extension (nostr_wallet_key, nostr_nip06 or nostr_cashaccount). Update the wallet or use another sign-in method.';
 
 const STORAGE_KEY = 'bchnostr:wizardconnect-nip06';
 const LEGACY_SESSION_KEY = 'wizardconnect-session';
@@ -62,12 +77,13 @@ export type WizardConnectStatus =
   | 'idle'
   | 'pairing'
   | 'connecting'
+  | 'verifying'
   | 'connected'
   | 'reconnecting'
   | 'disconnected'
   | 'error';
 
-export type WalletNostrIdentitySource = 'nip06' | 'dedicated';
+export type WalletNostrIdentitySource = 'nip06' | 'dedicated' | 'cashaccount';
 
 export interface WizardConnectNip06State {
   status: WizardConnectStatus;
@@ -79,6 +95,7 @@ export interface WizardConnectNip06State {
   identitySource: WalletNostrIdentitySource | null;
   identityPath: string | null;
   accountIndex: number | null;
+  cashAccount: StoredCashAccountSession | null;
   error: string | null;
 }
 
@@ -92,6 +109,7 @@ export interface StoredWizardConnectSession {
   pubkey: string;
   identitySource?: WalletNostrIdentitySource;
   identityPath?: string | null;
+  cashAccount?: StoredCashAccountSession;
   createdAt: number;
 }
 
@@ -109,6 +127,7 @@ export interface WalletNostrIdentity {
   source: WalletNostrIdentitySource;
   path: string | null;
   accountIndex: number | null;
+  cashAccount: CashAccountExtension | null;
 }
 
 export type WizardConnectRequestErrorCode =
@@ -116,7 +135,8 @@ export type WizardConnectRequestErrorCode =
   | 'not_connected'
   | 'reconnecting'
   | 'session_closed'
-  | 'wallet_error';
+  | 'wallet_error'
+  | 'binding_changed';
 
 export class WizardConnectRequestError extends Error {
   readonly code: WizardConnectRequestErrorCode;
@@ -209,16 +229,41 @@ export function parseNostrWalletKeyExtension(
   return { pubkey };
 }
 
+/** Read and validate a CashAccounts v2 bound key advertisement. */
+export function parseNostrCashAccountExtension(
+  msg: Pick<WalletReadyMessage, 'session' | 'extensions'>,
+): CashAccountExtension | null {
+  return parseCashAccountExtension(readExtensionValue(msg, NOSTR_CASHACCOUNT_EXTENSION));
+}
+
 /**
- * Resolve the wallet's Nostr identity. A dedicated wallet key wins when both
- * extensions are advertised because it is not tied to the BCH seed.
+ * Resolve the wallet's Nostr identity. A dedicated wallet key wins when it is
+ * advertised together with a seed-derived extension because it is not tied to
+ * the BCH seed. Otherwise a CashAccount-bound key wins over plain NIP-06,
+ * because it carries the stronger CashAccount identity binding.
  */
 export function resolveWalletNostrIdentity(
   msg: Pick<WalletReadyMessage, 'session' | 'extensions'>,
 ): WalletNostrIdentity | null {
   const dedicated = parseNostrWalletKeyExtension(msg);
   if (dedicated) {
-    return { pubkey: dedicated.pubkey, source: 'dedicated', path: null, accountIndex: null };
+    return {
+      pubkey: dedicated.pubkey,
+      source: 'dedicated',
+      path: null,
+      accountIndex: null,
+      cashAccount: null,
+    };
+  }
+  const cashAccount = parseNostrCashAccountExtension(msg);
+  if (cashAccount) {
+    return {
+      pubkey: cashAccount.pubkey,
+      source: 'cashaccount',
+      path: null,
+      accountIndex: null,
+      cashAccount,
+    };
   }
   const nip06 = parseNostrNip06Extension(msg);
   if (nip06) {
@@ -228,6 +273,7 @@ export function resolveWalletNostrIdentity(
       source: 'nip06',
       path: nip06.path,
       accountIndex: parsed?.accountIndex ?? null,
+      cashAccount: null,
     };
   }
   return null;
@@ -309,7 +355,7 @@ type ExistingCredentials = {
   secret: string;
   walletPublicKey: string;
 };
-type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+type StorageLike = CashAccountStorage;
 
 export interface WizardConnectSessionDeps {
   createManager: (dappName: string, dappIcon: string) => DappConnectionManager;
@@ -320,6 +366,7 @@ export interface WizardConnectSessionDeps {
   storage: StorageLike;
   iconUrl: () => string;
   now: () => number;
+  cashAccountResolver: (binding: CashAccountExtension) => Promise<CashAccountBinding>;
 }
 
 const memoryStorage = (): StorageLike => {
@@ -328,6 +375,8 @@ const memoryStorage = (): StorageLike => {
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => { values.set(key, value); },
     removeItem: (key) => { values.delete(key); },
+    get length() { return values.size; },
+    key: (index) => [...values.keys()][index] ?? null,
   };
 };
 
@@ -343,6 +392,7 @@ function configuredRelayUrls(): string[] | undefined {
 }
 
 function defaultDeps(): WizardConnectSessionDeps {
+  const storage: StorageLike = typeof localStorage !== 'undefined' ? localStorage : memoryStorage();
   return {
     createManager: (dappName, dappIcon) =>
       new DappConnectionManager(dappName, dappIcon, { session: false }),
@@ -354,10 +404,11 @@ function defaultDeps(): WizardConnectSessionDeps {
       };
       return initiateDappRelay(callback, relayOptions);
     },
-    storage: typeof localStorage !== 'undefined' ? localStorage : memoryStorage(),
+    storage,
     iconUrl: () =>
       typeof window === 'undefined' ? '' : `${window.location.origin}/icons/icon-512x512.png`,
     now: () => Date.now(),
+    cashAccountResolver: (binding) => resolveCashAccountBinding(binding, { storage }),
   };
 }
 
@@ -371,6 +422,7 @@ const INITIAL_STATE: WizardConnectNip06State = {
   identitySource: null,
   identityPath: null,
   accountIndex: null,
+  cashAccount: null,
   error: null,
 };
 
@@ -388,6 +440,7 @@ export class WizardConnectNip06Session {
   private identitySource: WalletNostrIdentitySource | null = null;
   private identityPath: string | null = null;
   private identityAccountIndex: number | null = null;
+  private identityCashAccount: StoredCashAccountSession | null = null;
   private expectedPubkey: string | null = null;
   private currentPairingKey: string | null = null;
   private walletReadySeen = false;
@@ -441,6 +494,7 @@ export class WizardConnectNip06Session {
       }
       let identitySource: WalletNostrIdentitySource;
       let identityPath: string | null;
+      let cashAccount: StoredCashAccountSession | undefined;
       if (parsed.identitySource === 'dedicated') {
         identitySource = 'dedicated';
         identityPath = null;
@@ -453,6 +507,12 @@ export class WizardConnectNip06Session {
           if (!parsedPath) return null;
           identityPath = parsedPath.path;
         }
+      } else if (parsed.identitySource === 'cashaccount') {
+        identitySource = 'cashaccount';
+        identityPath = null;
+        const storedCashAccount = parseStoredCashAccountSession(parsed.cashAccount, parsed.pubkey);
+        if (!storedCashAccount) return null;
+        cashAccount = storedCashAccount;
       } else {
         return null;
       }
@@ -465,6 +525,7 @@ export class WizardConnectNip06Session {
         pubkey: parsed.pubkey.toLowerCase(),
         identitySource,
         identityPath,
+        ...(cashAccount ? { cashAccount } : {}),
         createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : this.deps.now(),
       };
     } catch {
@@ -553,6 +614,7 @@ export class WizardConnectNip06Session {
     this.identitySource = null;
     this.identityPath = null;
     this.identityAccountIndex = null;
+    this.identityCashAccount = null;
     this.currentPairingKey = null;
     this.isRestoredSession = false;
     try {
@@ -567,6 +629,7 @@ export class WizardConnectNip06Session {
         identitySource: null,
         identityPath: null,
         accountIndex: null,
+        cashAccount: null,
         error: null,
       });
     } catch (e) {
@@ -585,6 +648,7 @@ export class WizardConnectNip06Session {
       this.expectedPubkey === stored.pubkey &&
       this.identityPubkey === stored.pubkey &&
       (this.state.status === 'connecting' ||
+        this.state.status === 'verifying' ||
         this.state.status === 'connected' ||
         this.state.status === 'reconnecting')
     );
@@ -624,15 +688,80 @@ export class WizardConnectNip06Session {
     this.expectedPubkey = stored.pubkey;
     this.identityPubkey = stored.pubkey;
     this.identitySource = stored.identitySource ?? 'nip06';
-    this.identityPath = stored.identityPath === undefined ? NIP06_IDENTITY_PATH : stored.identityPath;
+    this.identityPath = this.identitySource === 'cashaccount'
+      ? null
+      : (stored.identityPath === undefined ? NIP06_IDENTITY_PATH : stored.identityPath);
     this.identityAccountIndex = this.identityPath
       ? parseNip06Path(this.identityPath)?.accountIndex ?? null
       : null;
+    this.identityCashAccount = this.identitySource === 'cashaccount'
+      ? stored.cashAccount ?? null
+      : null;
     this.currentPairingKey = null;
+
+    let cashAccount = this.identityCashAccount;
+    if (this.identitySource === 'cashaccount') {
+      if (!cashAccount) {
+        this.clearStoredSession();
+        this.setState({
+          ...INITIAL_STATE,
+          status: 'error',
+          walletName: stored.walletName ?? null,
+          walletIcon: stored.walletIcon ?? null,
+          pubkey: stored.pubkey,
+          identitySource: 'cashaccount',
+          error: 'The saved CashAccount binding metadata is missing. Pair the wallet again.',
+        });
+        return null;
+      }
+      try {
+        const verified = await this.deps.cashAccountResolver(cashAccount);
+        if (gen !== this.generation) return null;
+        cashAccount = {
+          network: verified.network,
+          category: verified.category,
+          rotation: verified.rotation,
+          pubkey: verified.pubkey,
+          identifier: verified.identifier,
+          txid: verified.txid,
+          spend: verified.spend,
+          retiredBindings: verified.retiredBindings,
+        };
+        this.identityCashAccount = cashAccount;
+        migrateCashAccountLocalState(this.deps.storage, verified, this.deps.now());
+        this.writeStoredSession({
+          ...stored,
+          identitySource: 'cashaccount',
+          identityPath: null,
+          cashAccount,
+        });
+      } catch (e) {
+        if (gen !== this.generation) return null;
+        const message = e instanceof Error ? e.message : 'Could not verify the CashAccount binding.';
+        if (e instanceof CashAccountVerificationError
+          && (e.code === 'binding_changed' || e.code === 'not_found' || e.code === 'not_confirmed')) {
+          this.clearStoredSession();
+        }
+        this.identityPubkey = stored.pubkey;
+        this.setState({
+          ...INITIAL_STATE,
+          status: 'error',
+          walletName: stored.walletName ?? null,
+          walletIcon: stored.walletIcon ?? null,
+          pubkey: stored.pubkey,
+          identitySource: 'cashaccount',
+          cashAccount,
+          error: message,
+        });
+        return null;
+      }
+    }
+
     const identityState = {
       identitySource: this.identitySource,
       identityPath: this.identityPath,
       accountIndex: this.identityAccountIndex,
+      cashAccount,
     };
     try {
       this.startRelay({
@@ -654,9 +783,8 @@ export class WizardConnectNip06Session {
     } catch (e) {
       this.identityPubkey = stored.pubkey;
       this.setState({
+        ...INITIAL_STATE,
         status: 'error',
-        uri: null,
-        qrUri: null,
         walletName: stored.walletName ?? null,
         walletIcon: stored.walletIcon ?? null,
         pubkey: stored.pubkey,
@@ -682,10 +810,96 @@ export class WizardConnectNip06Session {
       this.fail('The wallet returned a different Nostr identity than the saved login.');
       return;
     }
+    if (identity.source === 'cashaccount' && identity.cashAccount) {
+      const manager = this.manager;
+      const gen = this.generation;
+      this.identityPubkey = identity.pubkey;
+      this.identitySource = identity.source;
+      this.identityPath = null;
+      this.identityAccountIndex = null;
+      this.identityCashAccount = null;
+      this.setState({
+        status: 'verifying',
+        uri: null,
+        qrUri: null,
+        walletName: msg.wallet_name || this.manager?.walletName || 'BCH Wallet',
+        walletIcon: msg.wallet_icon || this.manager?.walletIcon || null,
+        pubkey: identity.pubkey,
+        identitySource: 'cashaccount',
+        identityPath: null,
+        accountIndex: null,
+        cashAccount: null,
+        error: null,
+      });
+      void this.verifyCashAccountWalletReady(msg, relay, manager, gen, identity.cashAccount);
+      return;
+    }
+    this.applyWalletReady(msg, relay, identity, null);
+  }
+
+  private async verifyCashAccountWalletReady(
+    msg: WalletReadyMessage,
+    relay: DappRelayResult,
+    manager: DappConnectionManager,
+    gen: number,
+    extension: CashAccountExtension,
+  ): Promise<void> {
+    let verified: CashAccountBinding;
+    try {
+      verified = await this.deps.cashAccountResolver(extension);
+    } catch (e) {
+      if (this.manager !== manager || this.relay !== relay || this.generation !== gen) return;
+      const message = e instanceof Error ? e.message : 'Could not verify the CashAccount binding.';
+      if (e instanceof CashAccountVerificationError
+        && (e.code === 'binding_changed' || e.code === 'not_found' || e.code === 'not_confirmed')) {
+        this.clearStoredSession();
+      }
+      this.clearIdentity();
+      this.fail(message);
+      return;
+    }
+    if (this.manager !== manager || this.relay !== relay || this.generation !== gen) return;
+    if (this.expectedPubkey && verified.pubkey !== this.expectedPubkey) {
+      this.clearIdentity();
+      this.fail('The CashAccount resolver returned a different Nostr key than the saved login.');
+      return;
+    }
+    const resolved: StoredCashAccountSession = {
+      network: verified.network,
+      category: verified.category,
+      rotation: verified.rotation,
+      pubkey: verified.pubkey,
+      identifier: verified.identifier,
+      txid: verified.txid,
+      spend: verified.spend,
+      retiredBindings: verified.retiredBindings,
+    };
+    try {
+      migrateCashAccountLocalState(this.deps.storage, verified, this.deps.now());
+    } catch {
+      // Migration is best effort; the verified signer still works if storage is unavailable.
+    }
+    this.applyWalletReady(msg, relay, {
+      pubkey: resolved.pubkey,
+      source: 'cashaccount',
+      path: null,
+      accountIndex: null,
+      cashAccount: extension,
+    }, resolved);
+  }
+
+  private applyWalletReady(
+    msg: WalletReadyMessage,
+    relay: DappRelayResult,
+    identity: WalletNostrIdentity,
+    cashAccount: StoredCashAccountSession | null,
+  ): void {
+    if (this.manager === null || this.relay !== relay) return;
     this.identityPubkey = identity.pubkey;
     this.identitySource = identity.source;
     this.identityPath = identity.path;
     this.identityAccountIndex = identity.accountIndex;
+    this.identityCashAccount = cashAccount;
     const walletPublicKey = typeof msg.public_key === 'string'
       ? msg.public_key.toLowerCase()
       : '';
@@ -704,6 +918,7 @@ export class WizardConnectNip06Session {
         pubkey: identity.pubkey,
         identitySource: identity.source,
         identityPath: identity.path,
+        ...(cashAccount ? { cashAccount } : {}),
         createdAt: this.deps.now(),
       });
     }
@@ -717,8 +932,17 @@ export class WizardConnectNip06Session {
       identitySource: identity.source,
       identityPath: identity.path,
       accountIndex: identity.accountIndex,
+      cashAccount,
       error: null,
     });
+  }
+
+  private clearIdentity(): void {
+    this.identityPubkey = null;
+    this.identitySource = null;
+    this.identityPath = null;
+    this.identityAccountIndex = null;
+    this.identityCashAccount = null;
   }
 
   private fail(message: string): void {
@@ -728,6 +952,7 @@ export class WizardConnectNip06Session {
     const identitySource = this.identitySource;
     const identityPath = this.identityPath;
     const accountIndex = this.identityAccountIndex;
+    const cashAccount = this.identityCashAccount;
     this.rejectAll(new WizardConnectRequestError(message, 'wallet_error'));
     this.teardown();
     this.setState({
@@ -739,6 +964,7 @@ export class WizardConnectNip06Session {
       identitySource,
       identityPath,
       accountIndex,
+      cashAccount,
       error: message,
     });
   }
@@ -750,6 +976,7 @@ export class WizardConnectNip06Session {
     const identitySource = this.identitySource;
     const identityPath = this.identityPath;
     const accountIndex = this.identityAccountIndex;
+    const cashAccount = this.identityCashAccount;
     this.rejectAll(new WizardConnectRequestError(message, 'session_closed'));
     this.teardown();
     if (identity) {
@@ -762,11 +989,38 @@ export class WizardConnectNip06Session {
         identitySource,
         identityPath,
         accountIndex,
+        cashAccount,
         error: message,
       });
     } else {
       this.setState({ ...INITIAL_STATE, status: 'error', error: message });
     }
+  }
+
+  private handleBindingChanged(message: string): void {
+    const walletName = this.state.walletName;
+    const walletIcon = this.state.walletIcon;
+    const pubkey = this.identityPubkey;
+    const identitySource = this.identitySource;
+    const identityPath = this.identityPath;
+    const accountIndex = this.identityAccountIndex;
+    const cashAccount = this.identityCashAccount;
+    this.clearIdentity();
+    this.clearStoredSession();
+    this.rejectAll(new WizardConnectRequestError(message, 'binding_changed'));
+    this.teardown();
+    this.setState({
+      ...INITIAL_STATE,
+      status: 'error',
+      walletName,
+      walletIcon,
+      pubkey,
+      identitySource,
+      identityPath,
+      accountIndex,
+      cashAccount,
+      error: message,
+    });
   }
 
   private handleMessage = (msg: ProtocolMessage): void => {
@@ -779,8 +1033,14 @@ export class WizardConnectNip06Session {
     this.pending.delete(key);
     clearTimeout(waiter.timer);
     const error = (msg as { error?: unknown }).error;
+    const errorCode = (msg as { errorCode?: unknown }).errorCode;
     if (typeof error === 'string' && error) {
-      waiter.reject(new WizardConnectRequestError(error, 'wallet_error'));
+      if (errorCode === 'binding_changed') {
+        waiter.reject(new WizardConnectRequestError(error, 'binding_changed'));
+        this.handleBindingChanged(error);
+      } else {
+        waiter.reject(new WizardConnectRequestError(error, 'wallet_error'));
+      }
     } else {
       waiter.resolve(msg);
     }
@@ -830,6 +1090,7 @@ export class WizardConnectNip06Session {
     this.identitySource = null;
     this.identityPath = null;
     this.identityAccountIndex = null;
+    this.identityCashAccount = null;
     this.expectedPubkey = null;
     this.currentPairingKey = null;
     this.isRestoredSession = false;
@@ -868,6 +1129,7 @@ export class WizardConnectNip06Session {
     this.identitySource = null;
     this.identityPath = null;
     this.identityAccountIndex = null;
+    this.identityCashAccount = null;
     this.expectedPubkey = null;
     this.isRestoredSession = false;
     this.restorePromise = null;
@@ -969,7 +1231,9 @@ export class WizardConnectNip06Session {
     };
     const userPrompt = this.identitySource === 'dedicated'
       ? 'Sign Nostr event with your wallet identity'
-      : 'Sign Nostr event with your NIP-06 identity';
+      : this.identitySource === 'cashaccount'
+        ? 'Sign Nostr event with your CashAccount identity'
+        : 'Sign Nostr event with your NIP-06 identity';
     return this.request<Event>(
       'nostr_sign_event_request',
       'nostr_sign_event_response',
