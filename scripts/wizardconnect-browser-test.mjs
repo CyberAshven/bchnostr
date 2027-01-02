@@ -14,10 +14,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { verifyEvent } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools';
+import { HDKey } from '@scure/bip32';
+import { mnemonicToSeedSync } from '@scure/bip39';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_MESSAGE = 'Hello World from NIP-06 on BCHNostr using WizardConnect';
+const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+const TEST_NIP06_PATH = "m/44'/1237'/0'/0/0";
+
+function deriveTestWallet() {
+  const seed = mnemonicToSeedSync(TEST_MNEMONIC, '');
+  const root = HDKey.fromMasterSeed(seed);
+  const child = root.derive(TEST_NIP06_PATH);
+  if (!child.privateKey) throw new Error('NIP-06 derivation failed');
+  return { secretKey: child.privateKey, pubkey: getPublicKey(child.privateKey) };
+}
+
+const TEST_WALLET = deriveTestWallet();
 
 function log(...args) {
   console.log('[wizardconnect-e2e]', ...args);
@@ -87,13 +101,111 @@ async function startRelay() {
   const tlsDir = mkdtempSync(path.join(os.tmpdir(), 'bchnostr-wiz-tls-'));
   const { keyPath, certPath } = generateCert(tlsDir);
   const port = await freePort();
+  const url = `wss://lvh.me:${port}`;
+  const normalizedRelayUrl = new URL(url).toString();
+  const relaySecret = generateSecretKey();
+  const relayPubkey = getPublicKey(relaySecret);
+  const relayInfo = {
+    name: 'BCHNostr Loopback Relay',
+    description: 'Local loopback relay for the WizardConnect browser test',
+    self: relayPubkey,
+    supported_nips: [1, 9, 11, 29, 42],
+    limitation: {
+      max_message_length: 262144,
+      max_subscriptions: 100,
+      max_filters: 20,
+      max_limit: 1000,
+      max_event_tags: 300,
+      max_content_length: 65536,
+    },
+  };
   const server = createHttpsServer({
     key: readFileSync(keyPath),
     cert: readFileSync(certPath),
+  }, (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Accept, Content-Type');
+    res.setHeader('Content-Type', 'application/nostr+json');
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    res.statusCode = 200;
+    res.end(JSON.stringify(relayInfo));
   });
   const wss = new WebSocketServer({ server });
   const events = [];
   const ids = new Set();
+  const authEvents = [];
+  const addEvent = (event) => {
+    if (ids.has(event.id)) return;
+    ids.add(event.id);
+    events.push(event);
+  };
+
+  // Seed events for the batch 3 browser checks: NIP-48 bridged note,
+  // NIP-5A named site manifest, NIP-66 liveness reports, and NIP-29 group
+  // metadata/admin records signed by the relay key.
+  const now = Math.floor(Date.now() / 1000);
+  const bridgedAuthorSecret = generateSecretKey();
+  addEvent(finalizeEvent({
+    kind: 1,
+    created_at: now,
+    tags: [
+      ['proxy', 'https://activitypub.example/users/alice/status/1', 'activitypub'],
+      ['t', 'bchnostr'],
+      ['client', 'BCHNostr'],
+    ],
+    content: 'Bridged note for browser test',
+  }, bridgedAuthorSecret));
+  addEvent(finalizeEvent({
+    kind: 35128,
+    created_at: now,
+    tags: [
+      ['d', 'browser-site'],
+      ['path', '/index.html', '186ea5fd14e88fd1ac49351759e7ab906fa94892002b60bf7f5a428f28ca1c99'],
+      ['title', 'Browser Nsite'],
+      ['description', 'Nsite manifest for the local signer browser test'],
+      ['server', 'https://blossom.primal.net'],
+    ],
+    content: '',
+  }, TEST_WALLET.secretKey));
+  const monitorSecrets = [generateSecretKey(), generateSecretKey()];
+  for (let i = 0; i < monitorSecrets.length; i += 1) {
+    const secret = monitorSecrets[i];
+    addEvent(finalizeEvent({
+      kind: 10166,
+      created_at: now,
+      tags: [['frequency', '3600'], ['c', 'open']],
+      content: '',
+    }, secret));
+    addEvent(finalizeEvent({
+      kind: 30166,
+      created_at: now,
+      tags: [
+        ['d', normalizedRelayUrl],
+        ['n', 'clearnet'],
+        ['T', 'General'],
+        ['N', '1'],
+        ['rtt-open', String(100 + i * 100)],
+        ['rtt-read', '80'],
+      ],
+      content: '',
+    }, secret));
+  }
+  addEvent(finalizeEvent({
+    kind: 39000,
+    created_at: now,
+    tags: [['d', 'pizza'], ['name', 'Pizza Club'], ['about', 'Loopback NIP-29 test group']],
+    content: '',
+  }, relaySecret));
+  addEvent(finalizeEvent({
+    kind: 39001,
+    created_at: now,
+    tags: [['d', 'pizza'], ['p', TEST_WALLET.pubkey, 'admin']],
+    content: '',
+  }, relaySecret));
 
   const send = (ws, message) => {
     if (ws.readyState === 1) {
@@ -109,6 +221,25 @@ async function startRelay() {
       try { message = JSON.parse(raw.toString()); } catch { return; }
       if (!Array.isArray(message)) return;
       const [type] = message;
+      if (type === 'AUTH') {
+        const event = message[1];
+        if (!event || event.kind !== 22242 || !verifyEvent(event)) {
+          send(ws, ['OK', event?.id || '', false, 'invalid: bad auth event']);
+          return;
+        }
+        const challenge = event.tags.find((tag) => tag[0] === 'challenge')?.[1];
+        const relayTag = event.tags.find((tag) => tag[0] === 'relay')?.[1];
+        const relayMatches = typeof relayTag === 'string'
+          && relayTag.replace(/\/$/, '') === url.replace(/\/$/, '');
+        if (challenge && challenge === ws.__challenge && relayMatches) {
+          ws.__authed = true;
+          authEvents.push(event);
+          send(ws, ['OK', event.id, true, '']);
+        } else {
+          send(ws, ['OK', event.id, false, 'invalid: challenge or relay mismatch']);
+        }
+        return;
+      }
       if (type === 'EVENT') {
         const event = message[1];
         if (!event || typeof event.id !== 'string' || !verifyEvent(event)) {
@@ -131,6 +262,11 @@ async function startRelay() {
       }
       if (type === 'REQ') {
         const subId = String(message[1]);
+        if (subId.startsWith('rg') && !ws.__challengeSent) {
+          ws.__challengeSent = true;
+          ws.__challenge = `challenge-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          send(ws, ['AUTH', ws.__challenge]);
+        }
         const filters = message.slice(2).filter((f) => f && typeof f === 'object' && !Array.isArray(f));
         subs.set(subId, { id: subId, filters });
         const seen = new Set();
@@ -158,10 +294,12 @@ async function startRelay() {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);
   });
-  const url = `wss://lvh.me:${port}`;
   return {
     url,
+    relayPubkey,
+    normalizedRelayUrl,
     events,
+    authEvents,
     async close() {
       for (const client of wss.clients) {
         try { client.terminate(); } catch { /* ignore */ }
@@ -374,9 +512,10 @@ async function openPage(cdp, logs, name) {
     },
     async navigate(url) {
       await cdp.send('Page.navigate', { url }, sessionId);
+      await sleep(350);
       await waitFor(
-        () => page.evaluate('document.readyState === "complete"'),
-        `${name} page load`,
+        () => page.evaluate(`location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`),
+        `${name} page load (${url})`,
         60000,
         150,
       );
@@ -413,6 +552,88 @@ const setTextareaExpression = (selector, value) => `(() => {
   element.dispatchEvent(new Event('input', { bubbles: true }));
   return element.value;
 })()`;
+
+const setSelectorValueExpression = (selector, value) => `(() => {
+  const element = document.querySelector(${JSON.stringify(selector)});
+  if (!element) throw new Error('Field not found: ' + ${JSON.stringify(selector)});
+  const proto = element instanceof HTMLTextAreaElement
+    ? HTMLTextAreaElement.prototype
+    : element instanceof HTMLSelectElement
+      ? HTMLSelectElement.prototype
+      : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+  setter.call(element, ${JSON.stringify(value)});
+  element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+  return element.value;
+})()`;
+
+const setFieldByPlaceholderExpression = (placeholder, value) => `(() => {
+  const element = [...document.querySelectorAll('input, textarea')]
+    .find((item) => item.placeholder === ${JSON.stringify(placeholder)});
+  if (!element) {
+    const found = [...document.querySelectorAll('input, textarea')].map((item) => item.placeholder).filter(Boolean);
+    throw new Error('Field not found by placeholder: ${placeholder}. Found: ' + found.join(' | '));
+  }
+  const proto = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+  setter.call(element, ${JSON.stringify(value)});
+  element.dispatchEvent(new Event('input', { bubbles: true }));
+  return element.value;
+})()`;
+
+const clickSelectorExpression = (selector) => `(() => {
+  const element = document.querySelector(${JSON.stringify(selector)});
+  if (!element) throw new Error('Element not found: ' + ${JSON.stringify(selector)});
+  if (element.disabled) throw new Error('Element is disabled: ' + ${JSON.stringify(selector)});
+  element.click();
+  return true;
+})()`;
+
+const checkLabelCheckboxExpression = (text) => `(() => {
+  const label = [...document.querySelectorAll('label')]
+    .find((item) => (item.textContent || '').includes(${JSON.stringify(text)}));
+  if (!label) throw new Error('Label not found: ' + ${JSON.stringify(text)});
+  const input = label.querySelector('input[type="checkbox"]');
+  if (!input) throw new Error('Checkbox not found in label: ' + ${JSON.stringify(text)});
+  if (!input.checked) input.click();
+  return input.checked;
+})()`;
+
+async function gotoLoggedIn(app, url, label) {
+  await app.navigate(url);
+  await waitFor(
+    () => app.evaluate(`(() => {
+      const loggedIn = ![...document.querySelectorAll('button')]
+        .some((button) => (button.textContent || '').trim() === 'Log In');
+      return document.readyState === 'complete' && loggedIn;
+    })()`),
+    `${label} (logged-in shell)`,
+    30000,
+    150,
+  );
+}
+
+async function waitForBodyText(app, text, label, timeoutMs = 30000) {
+  await waitFor(
+    () => app.evaluate(`document.body.innerText.includes(${JSON.stringify(text)})`),
+    label,
+    timeoutMs,
+    150,
+  );
+}
+
+async function waitForRelayEvent(relay, predicate, label, timeoutMs = 30000) {
+  return waitFor(
+    () => relay.events.find((event) => {
+      try { return predicate(event); } catch { return false; }
+    }),
+    label,
+    timeoutMs,
+    120,
+  );
+}
+
+const hasTag = (event, name, value) => event.tags.some((tag) => tag[0] === name && (value === undefined || tag[1] === value));
 
 async function run() {
   const relay = await startRelay();
@@ -499,6 +720,9 @@ async function run() {
       'local NIP-06 wallet page',
       30000,
     );
+    if (walletIdentity.pubkey !== TEST_WALLET.pubkey) {
+      throw new Error(`local signer identity mismatch: ${walletIdentity.pubkey} != ${TEST_WALLET.pubkey}`);
+    }
     await wallet.evaluate(setTextareaExpression('#uri', pairingUri));
     await wallet.evaluate(`document.getElementById('connect').click(); true`);
     await waitFor(
@@ -573,8 +797,294 @@ async function run() {
       250,
     );
     log('note rendered on the feed after reload from relay');
+    await waitForBodyText(app, 'Bridged · ActivityPub', 'NIP-48 bridged badge');
+    log('NIP-48 bridged badge rendered');
 
-    log('PASS');
+    // ── NIP-24 profile fields, NIP-38 status and NIP-39 linked accounts ──
+    await gotoLoggedIn(app, vite.baseUrl + '/settings?tab=profile', 'Profile settings');
+    await waitFor(() => app.evaluate(`!!document.querySelector('input[placeholder="alice"]')`), 'profile name field');
+    await app.evaluate(setFieldByPlaceholderExpression('alice', 'browseralice'));
+    await app.evaluate(setFieldByPlaceholderExpression('Alice BCH', 'Browser Alice'));
+    await app.evaluate(setFieldByPlaceholderExpression('https://example.com', 'https://browser.example.com'));
+    await app.evaluate(checkLabelCheckboxExpression('Bot account'));
+    await app.evaluate(setSelectorValueExpression('input[aria-label="Birthday year"]', '1990'));
+    await app.evaluate(setSelectorValueExpression('input[aria-label="Birthday month"]', '5'));
+    await app.evaluate(setSelectorValueExpression('input[aria-label="Birthday day"]', '14'));
+    await app.evaluate(clickButtonExpression('Save Profile'));
+    const profileEvent = await waitForRelayEvent(relay, (event) => {
+      if (event.kind !== 0 || event.pubkey !== TEST_WALLET.pubkey) return false;
+      try {
+        const profile = JSON.parse(event.content);
+        return profile.name === 'browseralice'
+          && profile.display_name === 'Browser Alice'
+          && profile.bot === true
+          && typeof profile.website === 'string'
+          && profile.website.includes('browser.example.com')
+          && profile.birthday
+          && profile.birthday.year === 1990
+          && profile.birthday.month === 5
+          && profile.birthday.day === 14;
+      } catch {
+        return false;
+      }
+    }, 'NIP-24 kind 0 profile event');
+    log(`saved profile kind ${profileEvent.kind}`);
+    await waitForBodyText(app, 'Saved!', 'profile save completion', 15000);
+
+    await app.evaluate(setFieldByPlaceholderExpression('Working on a BCH project...', 'Shipping BCHNostr browser test'));
+    await app.evaluate(clickButtonExpression('Set status'));
+    const statusEvent = await waitForRelayEvent(relay, (event) => event.kind === 30315
+      && event.pubkey === TEST_WALLET.pubkey
+      && event.content === 'Shipping BCHNostr browser test'
+      && hasTag(event, 'd', 'general'), 'NIP-38 status event');
+    log(`saved status kind ${statusEvent.kind}`);
+
+    await app.evaluate(clickButtonExpression('Add account'));
+    await waitFor(() => app.evaluate(`!!document.querySelector('input[placeholder="GitHub username"]')`), 'linked account identity field');
+    await app.evaluate(setFieldByPlaceholderExpression('GitHub username', 'bchtest'));
+    await app.evaluate(setFieldByPlaceholderExpression('Gist ID', 'a'.repeat(32)));
+    await app.evaluate(clickButtonExpression('Save linked accounts'));
+    const linkedEvent = await waitForRelayEvent(relay, (event) => event.kind === 10011
+      && event.pubkey === TEST_WALLET.pubkey
+      && event.tags.some((tag) => tag[0] === 'i' && tag[1] === 'github:bchtest' && tag[2] === 'a'.repeat(32)), 'NIP-39 kind 10011 linked accounts event');
+    log(`saved linked accounts kind ${linkedEvent.kind}`);
+
+    await gotoLoggedIn(app, `${vite.baseUrl}/profile/${TEST_WALLET.pubkey}`, 'Profile page');
+    await waitForBodyText(app, 'Browser Alice', 'profile display name');
+    await waitForBodyText(app, 'May 14, 1990', 'NIP-24 birthday');
+    await waitForBodyText(app, 'Shipping BCHNostr browser test', 'NIP-38 status pill');
+    await waitForBodyText(app, 'GitHub · bchtest', 'NIP-39 linked account card');
+    const profileChecks = await app.evaluate(`(() => {
+      const text = document.body.innerText;
+      return {
+        bot: text.includes('Bot'),
+        website: text.includes('browser.example.com'),
+        verifiedBadge: [...document.querySelectorAll('span')].some((el) => (el.textContent || '').trim() === 'Verified'),
+      };
+    })()`);
+    if (!profileChecks.bot || !profileChecks.website) {
+      throw new Error('Profile page missing NIP-24 fields: ' + JSON.stringify(profileChecks));
+    }
+    if (profileChecks.verifiedBadge) {
+      throw new Error('NIP-39 claim rendered as verified without a proof check');
+    }
+    log('profile, status and linked account readback verified');
+
+    // ── NIP-7D forum thread + NIP-22 reply ──
+    await gotoLoggedIn(app, vite.baseUrl + '/forums', 'Forums page');
+    await waitFor(() => app.evaluate(`(() => {
+      const normalize = (value) => (value || '').replace(/\\s+/g, ' ').trim();
+      return [...document.querySelectorAll('button')].some((button) => normalize(button.textContent) === 'New thread');
+    })()`), 'New thread button', 20000);
+    await app.evaluate(clickButtonExpression('New thread'));
+    await waitFor(() => app.evaluate(`!!document.querySelector('#forum-title')`), 'forum thread form');
+    await app.evaluate(setSelectorValueExpression('#forum-title', 'Browser Test Thread'));
+    await app.evaluate(setSelectorValueExpression('#forum-content', 'This is a browser test forum thread on BCHNostr.'));
+    await app.evaluate(clickButtonExpression('Publish thread'));
+    const threadEvent = await waitForRelayEvent(relay, (event) => event.kind === 11
+      && event.pubkey === TEST_WALLET.pubkey
+      && event.content.includes('browser test forum thread')
+      && hasTag(event, 'title', 'Browser Test Thread'), 'NIP-7D forum thread event');
+    await waitForBodyText(app, 'Browser Test Thread', 'forum thread rendered');
+    await gotoLoggedIn(app, `${vite.baseUrl}/note/${threadEvent.id}`, 'Forum thread page');
+    await waitFor(() => app.evaluate(`!![...document.querySelectorAll('textarea')].find((el) => el.placeholder === 'Post your reply…')`), 'forum reply textarea');
+    await app.evaluate(setFieldByPlaceholderExpression('Post your reply…', 'Forum reply from local signer'));
+    await app.evaluate(clickButtonExpression('Reply'));
+    await waitForRelayEvent(relay, (event) => event.kind === 1111
+      && event.pubkey === TEST_WALLET.pubkey
+      && event.content === 'Forum reply from local signer'
+      && hasTag(event, 'K', '11')
+      && event.tags.some((tag) => tag[0] === 'E' && tag[1] === threadEvent.id), 'NIP-22 forum reply event');
+    await waitForBodyText(app, 'Forum reply from local signer', 'forum reply rendered');
+    log('NIP-7D thread and NIP-22 reply verified');
+
+    // ── NIP-54 wiki article + redirect ──
+    await gotoLoggedIn(app, vite.baseUrl + '/wiki', 'Wiki page');
+    await waitForBodyText(app, 'BCH Wiki', 'Wiki heading');
+    await app.evaluate(clickButtonExpression('Article'));
+    await waitFor(() => app.evaluate(`!!document.querySelector('#wiki-title')`), 'wiki article form');
+    await app.evaluate(setSelectorValueExpression('#wiki-title', 'Browser Wiki'));
+    await app.evaluate(setSelectorValueExpression('#wiki-d', 'browser-wiki'));
+    await app.evaluate(setSelectorValueExpression('#wiki-summary', 'Wiki summary from browser test'));
+    await app.evaluate(setSelectorValueExpression('#wiki-content', '**Browser** wiki content with [link](https://example.com).'));
+    await app.evaluate(clickButtonExpression('Publish article'));
+    const wikiEvent = await waitForRelayEvent(relay, (event) => event.kind === 30818
+      && event.pubkey === TEST_WALLET.pubkey
+      && hasTag(event, 'd', 'browser-wiki')
+      && hasTag(event, 'title', 'Browser Wiki'), 'NIP-54 wiki article event');
+    await gotoLoggedIn(app, `${vite.baseUrl}/wiki/browser-wiki`, 'Wiki article page');
+    await waitForBodyText(app, 'Browser wiki content', 'wiki article content');
+    const wikiStrong = await app.evaluate(`[...document.querySelectorAll('strong')].some((el) => (el.textContent || '').trim() === 'Browser')`);
+    if (!wikiStrong) throw new Error('Wiki Djot strong rendering missing');
+    await gotoLoggedIn(app, vite.baseUrl + '/wiki', 'Wiki page for redirect');
+    await app.evaluate(clickButtonExpression('Redirect'));
+    await waitFor(() => app.evaluate(`!!document.querySelector('#wiki-redirect-d')`), 'wiki redirect form');
+    await app.evaluate(setSelectorValueExpression('#wiki-redirect-d', 'browser-wiki-redirect'));
+    await waitFor(() => app.evaluate(`[...document.querySelectorAll('#wiki-target option')].some((el) => el.value === 'browser-wiki')`), 'wiki target option');
+    await app.evaluate(setSelectorValueExpression('#wiki-target', 'browser-wiki'));
+    await app.evaluate(clickButtonExpression('Publish redirect'));
+    await waitForRelayEvent(relay, (event) => event.kind === 30819
+      && event.pubkey === TEST_WALLET.pubkey
+      && hasTag(event, 'd', 'browser-wiki-redirect'), 'NIP-54 wiki redirect event');
+    await gotoLoggedIn(app, `${vite.baseUrl}/wiki/browser-wiki-redirect`, 'Wiki redirect page');
+    await waitForBodyText(app, 'Browser wiki content', 'wiki redirect resolved content');
+    log(`NIP-54 article ${wikiEvent.id.slice(0, 8)} and redirect verified`);
+
+    // ── NIP-34 repo announcement + issue + status ──
+    await gotoLoggedIn(app, vite.baseUrl + '/git', 'Git page');
+    await waitForBodyText(app, 'BCH Git', 'Git heading');
+    await app.evaluate(clickButtonExpression('Announce repo'));
+    await waitFor(() => app.evaluate(`!!document.querySelector('#git-d')`), 'git repo form');
+    await app.evaluate(setSelectorValueExpression('#git-d', 'browser-repo'));
+    await app.evaluate(setSelectorValueExpression('#git-name', 'Browser Repo'));
+    await app.evaluate(setSelectorValueExpression('#git-desc', 'Repo from browser test'));
+    await app.evaluate(setSelectorValueExpression('#git-clone', 'https://example.com/browser-repo.git'));
+    await app.evaluate(setSelectorValueExpression('#git-web', 'https://example.com/browser-repo'));
+    await app.evaluate(setSelectorValueExpression('#git-relays', relay.url));
+    await app.evaluate(setSelectorValueExpression('#git-topics', 'browser,test'));
+    await app.evaluate(clickButtonExpression('Announce repository'));
+    const repoEvent = await waitForRelayEvent(relay, (event) => event.kind === 30617
+      && event.pubkey === TEST_WALLET.pubkey
+      && hasTag(event, 'd', 'browser-repo')
+      && hasTag(event, 'name', 'Browser Repo'), 'NIP-34 repo event');
+    await waitForBodyText(app, 'Browser Repo', 'git repo rendered');
+    await gotoLoggedIn(app, `${vite.baseUrl}/git/${TEST_WALLET.pubkey}/browser-repo`, 'Git repo page');
+    await waitForBodyText(app, 'Repo from browser test', 'git repo page loaded');
+    await app.evaluate(clickButtonExpression('Issue'));
+    await waitFor(() => app.evaluate(`!![...document.querySelectorAll('input')].find((el) => el.placeholder === 'Subject')`), 'git issue form');
+    await app.evaluate(setFieldByPlaceholderExpression('Subject', 'Browser Issue'));
+    await app.evaluate(setFieldByPlaceholderExpression('Describe the issue…', 'Issue body from browser test'));
+    await app.evaluate(clickButtonExpression('Publish issue'));
+    const issueEvent = await waitForRelayEvent(relay, (event) => event.kind === 1621
+      && event.pubkey === TEST_WALLET.pubkey
+      && event.content === 'Issue body from browser test'
+      && hasTag(event, 'subject', 'Browser Issue'), 'NIP-34 issue event');
+    await waitForBodyText(app, 'Browser Issue', 'git issue rendered');
+    await waitFor(() => app.evaluate(`!!document.querySelector('select[aria-label="Set status"]')`), 'git status selector');
+    await app.evaluate(setSelectorValueExpression('select[aria-label="Set status"]', '1631'));
+    await waitForRelayEvent(relay, (event) => event.kind === 1631
+      && event.pubkey === TEST_WALLET.pubkey
+      && event.tags.some((tag) => tag[0] === 'e' && tag[1] === issueEvent.id), 'NIP-34 status event');
+    await waitForBodyText(app, 'Resolved', 'git issue resolved status');
+    log(`NIP-34 repo ${repoEvent.id.slice(0, 8)}, issue and status verified`);
+
+    // ── NIP-CD slash command definition, install and tester ──
+    await gotoLoggedIn(app, vite.baseUrl + '/commands', 'Commands page');
+    await waitForBodyText(app, 'Slash Commands', 'Commands heading');
+    await app.evaluate(clickButtonExpression('Publish'));
+    await waitFor(() => app.evaluate(`!!document.querySelector('#cmd-d')`), 'command publish form');
+    await app.evaluate(setSelectorValueExpression('#cmd-d', 'browser-ping'));
+    await app.evaluate(setSelectorValueExpression('#cmd-trigger', 'ping'));
+    await app.evaluate(setSelectorValueExpression('#cmd-title', 'Browser Ping'));
+    await app.evaluate(setSelectorValueExpression('#cmd-desc', 'Pings from browser test'));
+    await app.evaluate(setFieldByPlaceholderExpression('name', 'target'));
+    await app.evaluate(setFieldByPlaceholderExpression('label', 'Target'));
+    await app.evaluate(clickButtonExpression('Publish definition'));
+    await waitForRelayEvent(relay, (event) => event.kind === 31992
+      && event.pubkey === TEST_WALLET.pubkey
+      && hasTag(event, 'd', 'browser-ping')
+      && hasTag(event, 'command', 'ping'), 'NIP-CD command event');
+    await waitForBodyText(app, 'Browser Ping', 'command definition rendered');
+    await app.evaluate(clickButtonExpression('Install'));
+    await waitForRelayEvent(relay, (event) => event.kind === 10992
+      && event.pubkey === TEST_WALLET.pubkey
+      && event.tags.some((tag) => tag[0] === 'a' && tag[1] === `31992:${TEST_WALLET.pubkey}:browser-ping`), 'NIP-CD installed list event');
+    await app.evaluate(setFieldByPlaceholderExpression('/ban@nostr:npub1... nostr:npub1... repeatedly spamming links', '/ping hello'));
+    await waitFor(() => app.evaluate(`(() => {
+      const el = document.querySelector('[data-testid="slash-invocation"]');
+      return !!el && el.textContent.includes('/ping') && el.textContent.includes('hello');
+    })()`), 'slash invocation tester chip');
+    log('NIP-CD definition, install list and invocation chip verified');
+
+    // ── NIP-B0 web bookmark add + delete ──
+    await gotoLoggedIn(app, vite.baseUrl + '/bookmarks', 'Bookmarks page');
+    await waitFor(() => app.evaluate(`(() => {
+      const normalize = (value) => (value || '').replace(/\\s+/g, ' ').trim();
+      return [...document.querySelectorAll('button')].some((button) => normalize(button.textContent) === 'Web');
+    })()`), 'Bookmarks Web tab button', 20000);
+    await app.evaluate(clickButtonExpression('Web'));
+    await waitFor(() => app.evaluate(`!![...document.querySelectorAll('input')].find((el) => el.placeholder && el.placeholder.startsWith('https://example.com/page'))`), 'bookmark URL field');
+    await app.evaluate(setFieldByPlaceholderExpression('https://example.com/page (http:// kept as-is)', 'https://browser.example.com/bookmark'));
+    await app.evaluate(setFieldByPlaceholderExpression('Title (optional)', 'Browser Bookmark'));
+    await app.evaluate(setFieldByPlaceholderExpression('Description (optional)', 'Saved from local signer'));
+    await app.evaluate(setFieldByPlaceholderExpression('Topics / tags (comma separated, optional)', 'browser, test'));
+    await app.evaluate(clickButtonExpression('Add bookmark'));
+    const bookmarkEvent = await waitForRelayEvent(relay, (event) => event.kind === 39701
+      && event.pubkey === TEST_WALLET.pubkey
+      && hasTag(event, 'd', 'browser.example.com/bookmark')
+      && hasTag(event, 'title', 'Browser Bookmark'), 'NIP-B0 bookmark event');
+    await waitForBodyText(app, 'Browser Bookmark', 'bookmark rendered');
+    await app.evaluate('window.confirm = () => true; true');
+    await app.evaluate(clickSelectorExpression('button[title="Delete web bookmark"]'));
+    await waitForRelayEvent(relay, (event) => event.kind === 5
+      && event.pubkey === TEST_WALLET.pubkey
+      && event.tags.some((tag) => tag[0] === 'a' && tag[1] === `39701:${TEST_WALLET.pubkey}:browser.example.com/bookmark`), 'NIP-B0 bookmark deletion event');
+    await waitFor(() => app.evaluate(`!document.body.innerText.includes('Browser Bookmark')`), 'bookmark deleted from UI');
+    log(`NIP-B0 bookmark ${bookmarkEvent.id.slice(0, 8)} add and delete verified`);
+
+    // ── NIP-5A settings manifests ──
+    await gotoLoggedIn(app, vite.baseUrl + '/settings?tab=media', 'Settings media');
+    await waitForBodyText(app, 'Nsites (NIP-5A)', 'NIP-5A section');
+    await waitForBodyText(app, 'Browser Nsite', 'seed NIP-5A manifest');
+    const nsiteLink = await app.evaluate(`(() => {
+      const link = [...document.querySelectorAll('a')]
+        .find((el) => (el.getAttribute('aria-label') || '').includes('Browser Nsite'));
+      return link ? link.getAttribute('href') : null;
+    })()`);
+    if (!nsiteLink || !nsiteLink.includes('nsite.lol')) {
+      throw new Error(`NIP-5A manifest link missing: ${nsiteLink}`);
+    }
+    log('NIP-5A manifest display verified');
+
+    // ── NIP-66 relay liveness panel ──
+    await gotoLoggedIn(app, vite.baseUrl + '/settings?tab=relays', 'Settings relays');
+    await waitForBodyText(app, relay.url, 'configured relay row');
+    await waitFor(() => app.evaluate(`!!document.querySelector('button[title="Relay information (NIP-11)"]')`), 'relay info button');
+    await app.evaluate(clickSelectorExpression('button[title="Relay information (NIP-11)"]'));
+    await waitForBodyText(app, 'RELAY LIVENESS (NIP-66)', 'NIP-66 liveness panel');
+    await waitForBodyText(app, 'Consensus from 2 fresh monitors', 'NIP-66 consensus');
+    await waitForBodyText(app, 'Median RTT: open 150 ms', 'NIP-66 median RTT');
+    log('NIP-66 liveness consensus verified');
+
+    // ── NIP-29 relay groups, NIP-42 AUTH, join and chat ──
+    await gotoLoggedIn(app, vite.baseUrl + '/relay-groups', 'Relay groups page');
+    await waitForBodyText(app, 'Relay Groups', 'Relay groups heading');
+    await waitForBodyText(app, 'Pizza Club', 'NIP-29 group metadata');
+    await waitFor(() => app.evaluate(`!!document.querySelector('textarea[placeholder="Write a message to this group..."]')`), 'NIP-29 group composer');
+    await waitFor(() => relay.authEvents.length > 0, 'NIP-42 AUTH event on relay', 15000);
+    const authEvent = relay.authEvents[0];
+    if (authEvent.kind !== 22242 || authEvent.pubkey !== TEST_WALLET.pubkey || !verifyEvent(authEvent)) {
+      throw new Error('NIP-42 AUTH event invalid');
+    }
+    await waitForBodyText(app, 'Admin moderation', 'NIP-29 admin panel');
+    await waitFor(() => app.evaluate(`(() => {
+      const button = [...document.querySelectorAll('button')]
+        .find((el) => (el.textContent || '').replace(/\\s+/g, ' ').trim() === 'Request to join (9021)');
+      return !!button && !button.disabled;
+    })()`), 'NIP-29 join button');
+    await app.evaluate(clickButtonExpression('Request to join (9021)'));
+    await waitForRelayEvent(relay, (event) => event.kind === 9021
+      && event.pubkey === TEST_WALLET.pubkey
+      && hasTag(event, 'h', 'pizza'), 'NIP-29 join request event');
+    await waitForBodyText(app, 'Relay accepted the event', 'NIP-29 join accepted');
+    await app.evaluate(setFieldByPlaceholderExpression('Write a message to this group...', 'Browser relay group message'));
+    await waitFor(() => app.evaluate(`(() => {
+      const button = [...document.querySelectorAll('button')]
+        .find((el) => (el.textContent || '').replace(/\\s+/g, ' ').trim() === 'Send');
+      return !!button && !button.disabled;
+    })()`), 'NIP-29 send button');
+    await app.evaluate(clickButtonExpression('Send'));
+    await waitForRelayEvent(relay, (event) => event.kind === 9
+      && event.pubkey === TEST_WALLET.pubkey
+      && event.content === 'Browser relay group message'
+      && hasTag(event, 'h', 'pizza'), 'NIP-29 group message event');
+    await waitForBodyText(app, 'Browser relay group message', 'NIP-29 message rendered');
+    await gotoLoggedIn(app, vite.baseUrl + '/relay-groups', 'Relay groups reload');
+    await waitForBodyText(app, 'Pizza Club', 'NIP-29 group metadata after reload');
+    await waitForBodyText(app, 'Browser relay group message', 'NIP-29 message readback after reload');
+    log('NIP-29 group discovery, NIP-42 AUTH, join and chat readback verified');
+
+    log('PASS ALL');
   } catch (error) {
     log('FAILED:', error instanceof Error ? error.message : String(error));
     if (appLogs.length > 0) {

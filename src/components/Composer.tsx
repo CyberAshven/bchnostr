@@ -23,6 +23,7 @@ import { buildVoiceEventTemplate, VOICE_MAX_DURATION_SECONDS } from '../lib/nipA
 import { buildPictureEventTemplate, PICTURE_MIME_TYPES, type PictureMimeType } from '../lib/nip68';
 import { buildCodeSnippetTemplate, defaultSnippetExtension } from '../lib/nipC0';
 import { buildPublicMessageTemplate } from '../lib/nipA4';
+import { addBchatCompatTag } from '../lib/bchat';
 
 interface ComposerProps {
   replyTo?: {
@@ -32,6 +33,7 @@ interface ComposerProps {
     rootId?: string;
     rootPubkey?: string;
     rootKind?: number;
+    tags?: string[][];
   };
   onPublished?: () => void;
   placeholder?: string;
@@ -943,6 +945,7 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
         // de-duping against tags already added (e.g. #bchnostr).
         if (!tags.some(t => t[0] === 't' && t[1] === tag)) tags.push(['t', tag]);
       }
+      addBchatCompatTag(tags, content, replyTo?.tags);
       attachments.forEach(att => {
         if (att.type === 'video') tags.push(['imeta', `url ${att.url}`, 'm video/mp4']);
         else if (att.type === 'audio') {
@@ -1185,6 +1188,7 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
           tags.push(['t', tag]);
         }
       }
+      addBchatCompatTag(tags, postContent, replyTo?.tags);
 
       // Add media tags (imeta is the proper Nostr way — don't duplicate in content)
       attachments.forEach(att => {
