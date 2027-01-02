@@ -111,11 +111,11 @@ export function useCurrentUser() {
           display_name: prev.display_name ?? updated.display_name,
           picture: prev.picture || updated.picture,
           about: prev.about || updated.about,
-          banner: prev.banner || updated.banner,
+          banner: updated.banner,
           nip05: prev.nip05 || updated.nip05,
           lud16: prev.lud16 || updated.lud16,
           bchAddress: prev.bchAddress || updated.bchAddress,
-          website: prev.website ?? updated.website,
+          website: updated.website,
           bot: prev.bot ?? updated.bot,
           birthday: prev.birthday ?? updated.birthday,
         };

@@ -650,10 +650,10 @@ export default function ProfilePage() {
       ? user.display_name.trim()
       : bestRelayProfile?.display_name,
     picture: user.picture?.trim() || bestRelayProfile?.picture,
-    banner: user.banner?.trim() || bestRelayProfile?.banner,
+    banner: user.banner?.trim() ?? '',
     about: user.about?.trim() || bestRelayProfile?.about,
     nip05: user.nip05?.trim() || bestRelayProfile?.nip05,
-    website: user.website !== undefined ? user.website.trim() : bestRelayProfile?.website,
+    website: user.website?.trim() ?? '',
     bot: user.bot !== undefined ? user.bot : bestRelayProfile?.bot,
     birthday: user.birthday !== undefined ? user.birthday : bestRelayProfile?.birthday,
   } : bestRelayProfile;

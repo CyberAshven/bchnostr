@@ -344,6 +344,17 @@ export function mergeHydratedProfile(
     }
   }
 
+  // Optional deletable fields are relay-authoritative: if the fresh relay
+  // profile omits them, do not restore an older cached value.
+  for (const key of ['website', 'banner'] as const) {
+    const relayValue = relayFields[key];
+    if (typeof relayValue === 'string' && relayValue.trim() !== '') {
+      updated[key] = relayValue;
+    } else {
+      delete updated[key];
+    }
+  }
+
   const cachedName = typeof cachedFields.name === 'string' ? cachedFields.name.trim() : '';
   const cachedDisplay = typeof cachedFields.display_name === 'string' ? cachedFields.display_name.trim() : '';
   const relayName = typeof relayFields.name === 'string' ? relayFields.name.trim() : '';

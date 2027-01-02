@@ -953,8 +953,8 @@ describe('batch 3 review regressions', () => {
       ['web', 123],
       ['clone', null],
     ] as unknown as string[][];
-    let parsed: ReturnType<typeof parseRepoAnnouncement> = null;
-    expect(() => { parsed = parseRepoAnnouncement({ kind: 30617, pubkey, tags: malformed, content: '', created_at: 1 }); }).not.toThrow();
+    expect(() => parseRepoAnnouncement({ kind: 30617, pubkey, tags: malformed, content: '', created_at: 1 })).not.toThrow();
+    const parsed = parseRepoAnnouncement({ kind: 30617, pubkey, tags: malformed, content: '', created_at: 1 });
     expect(parsed?.name).toHaveLength(200);
     expect(parsed?.description).toHaveLength(2000);
     expect(parsed?.maintainers).toHaveLength(GIT_MAX_MAINTAINERS);

@@ -990,13 +990,18 @@ function applyStatusEventToCache(pubkey: string, event: Event): void {
   if (!parsed || parsed.pubkey !== pubkey) return;
   const entry = getOrCreateStatusEntry(pubkey);
   const existing = entry.byType.get(parsed.type);
-  if (
-    !existing
-    || parsed.createdAt > existing.createdAt
-    || (parsed.createdAt === existing.createdAt
-      && existing.eventId !== undefined
-      && (parsed.eventId ?? '') < existing.eventId)
-  ) {
+  let replace = !existing;
+  if (existing) {
+    if (parsed.createdAt !== existing.createdAt) {
+      replace = parsed.createdAt > existing.createdAt;
+    } else {
+      const parsedId = parsed.eventId ?? '';
+      const existingId = existing.eventId ?? '';
+      if (parsedId && existingId) replace = parsedId < existingId;
+      else if (parsedId && !existingId) replace = true;
+    }
+  }
+  if (replace) {
     entry.byType.set(parsed.type, parsed);
   }
 }
@@ -1131,7 +1136,7 @@ export function useUserStatus(pubkey: string | undefined) {
   // The cache is an external store; a version bump re-renders on updates and
   // the expiry timer re-renders once when the active status lapses.
   const [, setVersion] = useState(0);
-  const [, setExpiryTick] = useState(0);
+  const [expiryTick, setExpiryTick] = useState(0);
 
   useEffect(() => {
     if (!pubkeyValue) return;

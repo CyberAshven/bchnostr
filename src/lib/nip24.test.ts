@@ -249,6 +249,30 @@ describe('NIP-24 hydration cache merge', () => {
       .toEqual({ year: 1990, month: 5, day: 14 });
   });
 
+  it('treats website and banner as relay-authoritative so remote deletions survive', () => {
+    const cleared = mergeHydratedProfile(
+      { name: 'alice' },
+      {
+        name: 'alice',
+        website: 'https://old.example.com',
+        banner: 'https://old.example.com/banner.png',
+      },
+    );
+    expect(cleared).not.toHaveProperty('website');
+    expect(cleared).not.toHaveProperty('banner');
+
+    const refreshed = mergeHydratedProfile(
+      { name: 'alice', website: 'https://new.example.com' },
+      {
+        name: 'alice',
+        website: 'https://old.example.com',
+        banner: 'https://old.example.com/banner.png',
+      },
+    );
+    expect(refreshed.website).toBe('https://new.example.com/');
+    expect(refreshed).not.toHaveProperty('banner');
+  });
+
   it('returns an empty merge when the relay profile has no usable fields', () => {
     expect(mergeHydratedProfile({ custom: true }, { name: 'cached' })).toEqual({});
     expect(mergeHydratedProfile('{bad', { name: 'cached' })).toEqual({});
