@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { getEventHash, SimplePool, verifyEvent, type UnsignedEvent, type Event } from 'nostr-tools';
 import { answerRelayAuth } from '../lib/relayAuth';
-import { isRelayAllowed } from '../lib/relayPolicy';
+import { isLocalOnlyRelayList, isRelayAllowed } from '../lib/relayPolicy';
 import { MAX_BROWSER_POW_DIFFICULTY, mineEventPow, readNonceTag } from '../lib/nip13';
 
 // ── Client identification tag (NIP-89) ─────────────────────────────
@@ -171,7 +171,11 @@ async function fetchRecipientInboxRelays(pubkeys: string[], seedRelays: string[]
       .filter((pubkey) => /^[0-9a-f]{64}$/.test(pubkey)),
   )];
   if (authors.length === 0) return [];
-  const seed = [...new Set([...seedRelays, 'wss://purplepag.es'].filter((url) => isRelayAllowed(url)))];
+  const localOnly = isLocalOnlyRelayList(seedRelays);
+  const seed = [...new Set([
+    ...seedRelays,
+    ...(localOnly ? [] : ['wss://purplepag.es']),
+  ].filter((url) => isRelayAllowed(url)))];
   const pool = new SimplePool();
   try {
     const events = await pool.querySync(
@@ -291,25 +295,31 @@ export function useNostrPublish() {
       ? [...new Set(options.relays.filter((url) => isRelayAllowed(url)))]
       : [];
     const baseRelays = customRelays.length > 0 ? customRelays : getRelays();
-    const CONTACT_PRIORITY_RELAYS = ['wss://purplepag.es'];
-    const REPLY_PROPAGATION_RELAYS = [
-      'wss://nos.lol',
-      'wss://relay.primal.net',
-      'wss://relay.nostr.net',
-    ];
+    const localOnlyRelays = isLocalOnlyRelayList(baseRelays);
+    const CONTACT_PRIORITY_RELAYS = localOnlyRelays ? [] : ['wss://purplepag.es'];
+    const REPLY_PROPAGATION_RELAYS = localOnlyRelays
+      ? []
+      : [
+          'wss://nos.lol',
+          'wss://relay.primal.net',
+          'wss://relay.nostr.net',
+        ];
     const isReply = signed.kind === 1 && signed.tags?.some((t: string[]) => t[0] === 'e');
     const mentionsOthers =
       signed.kind === 1 &&
       signed.tags?.some((t: string[]) => t[0] === 'p' && typeof t[1] === 'string');
     // NIP-09 says deletion requests should be broadcast to other relays that
     // may have the target. NIP-41 draft kind 1010 edits use an e tag that
-    // receiving clients query, so they also need wide relay reach.
+    // receiving clients query, so they also need wide relay reach. Local-only
+    // configurations never add hardcoded public relays.
     const needsWideReach = isReply || mentionsOthers || signed.kind === 5 || signed.kind === 1010;
-    const COMMUNITY_PROPAGATION_RELAYS = [
-      'wss://nos.lol',
-      'wss://relay.primal.net',
-      'wss://relay.nostr.net',
-    ];
+    const COMMUNITY_PROPAGATION_RELAYS = localOnlyRelays
+      ? []
+      : [
+          'wss://nos.lol',
+          'wss://relay.primal.net',
+          'wss://relay.nostr.net',
+        ];
     const isCommunityEvent = signed.kind === 1111 || signed.kind === 34550 || signed.kind === 4550;
     const recipientInboxRelays = signed.kind === 24
       ? await fetchRecipientInboxRelays(
