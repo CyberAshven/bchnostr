@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Heart, MessageCircle, Send, MoreHorizontal, Smile, Film, Image, X, Loader2, Languages, CornerDownRight, AlertCircle, Repeat2 } from 'lucide-react';
-import { useNostrEvent, useNostrQuery, useNostrProfile } from '../hooks/useNostrQuery';
+import { useNostrEvent, useNostrQuery, useNostrProfile, useUserStatus } from '../hooks/useNostrQuery';
 import { useDisplayName } from '../hooks/useNip05Verified';
 import { useNostrPublish } from '../hooks/useNostrPublish';
 import { useAppContext } from '../hooks/useAppContext';
@@ -15,6 +15,10 @@ import HighlightCard from '../components/HighlightCard';
 import { pictureGalleryContent } from '../lib/nip68';
 import BCHTipButton from '../components/BCHTipButton';
 import UserBadges from '../components/UserBadges';
+import UserStatusPill from '../components/UserStatusPill';
+import BotBadge from '../components/BotBadge';
+import BridgedBadge from '../components/BridgedBadge';
+import { isBotProfile } from '../lib/nip24';
 import EmojiPicker from '../components/EmojiPicker';
 import GifPicker from '../components/GifPicker';
 import MentionTextarea, { type MentionTextareaRef } from '../components/MentionTextarea';
@@ -433,7 +437,7 @@ export default function NotePage() {
                   <img src={user.picture} alt="" className="w-9 h-9 rounded-full object-cover shrink-0 mt-0.5" />
                 ) : (
                   <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center shrink-0 mt-0.5">
-                    <span className="text-xs font-bold text-primary/60">{(user.name || '?')[0].toUpperCase()}</span>
+                    <span className="text-xs font-bold text-primary/60">{(user.display_name || user.name || '?')[0].toUpperCase()}</span>
                   </div>
                 )}
                 <div className="flex-1 min-w-0">
@@ -711,6 +715,7 @@ function ReplyThread({
   const { user, setShowLoginDialog } = useAppContext();
   const { publish } = useNostrPublish();
   const { profile } = useNostrProfile(event.pubkey);
+  const { status: userStatus } = useUserStatus(event.pubkey);
 
   const [localLiked, setLocalLiked] = useState(false);
   const [replying, setReplying] = useState(false);
@@ -926,7 +931,10 @@ function ReplyThread({
             <Link to={`/profile/${event.pubkey}`} className="font-semibold text-sm hover:underline leading-none">
               {displayName}
             </Link>
+            {isBotProfile(profile) && <BotBadge />}
             <UserBadges pubkey={event.pubkey} size="sm" />
+            <UserStatusPill status={userStatus} compact />
+            <BridgedBadge tags={event.tags} />
             <span className="text-xs text-muted-foreground ml-auto shrink-0">{timeAgo(event.created_at)}</span>
             <button
               onClick={() => setShowMenu(v => !v)}
@@ -1087,7 +1095,7 @@ function ReplyThread({
                 <img src={user.picture} alt="" className="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5" />
               ) : (
                 <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center shrink-0 mt-0.5">
-                  <span className="text-[10px] font-bold text-primary/60">{(user?.name || '?')[0]?.toUpperCase()}</span>
+                  <span className="text-[10px] font-bold text-primary/60">{(user?.display_name || user?.name || '?')[0]?.toUpperCase()}</span>
                 </div>
               )}
               <div className="flex-1 min-w-0 rounded-2xl border border-border bg-muted/30 px-3 py-2">

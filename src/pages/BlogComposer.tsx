@@ -729,7 +729,7 @@ export default function BlogComposer() {
       // Business Page announces as itself.
       if (announce && !editDecoded) {
         const url = inkArticleUrl(naddr);
-        const authorName = user.name || 'a BCH writer';
+        const authorName = user.display_name || user.name || 'a BCH writer';
         const plain = markdownContent.replace(/[#*_[\]`>!()-]/g, ' ').replace(/\s+/g, ' ').trim();
         const blurb = (summary.trim() || plain.slice(0, 140)).replace(/\s+/g, ' ');
         publish({

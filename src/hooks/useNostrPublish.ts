@@ -317,7 +317,7 @@ export function useNostrPublish() {
       : [];
     const relays = customRelays.length > 0
       ? [...new Set([...customRelays, ...recipientInboxRelays])]
-      : (event.kind === 3 || event.kind === 0)
+      : (event.kind === 3 || event.kind === 0 || event.kind === 10011)
         ? [...new Set([...CONTACT_PRIORITY_RELAYS, ...baseRelays])]
         : signed.kind === 24
           ? [...new Set([...baseRelays, ...recipientInboxRelays])]

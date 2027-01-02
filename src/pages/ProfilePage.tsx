@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { User, MapPin, Link as LinkIcon, Calendar, UserPlus, UserMinus, MessageCircle, Copy, Check, Shield, VolumeX, Volume2, Coins, ChevronDown, ChevronUp, Info, Loader2, Star, Music, Play, Pause, Heart, Disc3, TrendingUp, Settings2 } from 'lucide-react';
+import { User, MapPin, Link as LinkIcon, Calendar, UserPlus, UserMinus, MessageCircle, Copy, Check, Shield, VolumeX, Volume2, Coins, ChevronDown, ChevronUp, Info, Loader2, Star, Music, Play, Pause, Heart, Disc3, TrendingUp, Settings2, Cake } from 'lucide-react';
 import { nip19 } from 'nostr-tools';
-import { useNostrQuery, useNostrProfile } from '../hooks/useNostrQuery';
+import { useNostrQuery, useNostrProfile, useUserStatus } from '../hooks/useNostrQuery';
 import { useAppContext } from '../hooks/useAppContext';
 import { useFollows, useFollowers, useFollowMutation } from '../hooks/useFollows';
 import { useNostrPublish, getLocalEvents } from '../hooks/useNostrPublish';
@@ -37,6 +37,11 @@ import { useBCHPodcast, usePodcastFollowerCount } from '../hooks/usePodcast';
 import { podcastCategoryLabel, podcastPath } from '../lib/podcast';
 import { Store, Globe as GlobeIcon, Phone, Mail, Clock, Image as ImageIcon, Mic2 } from 'lucide-react';
 import PayBusinessButton from '../components/PayBusinessButton';
+import UserStatusPill from '../components/UserStatusPill';
+import BotBadge from '../components/BotBadge';
+import LinkedAccountsCard from '../components/LinkedAccountsCard';
+import { formatBirthday, isBotProfile, parseProfileMetadata } from '../lib/nip24';
+import { safeUrl } from '../lib/podcast';
 
 // ── Business profile (kind 30499) ────────────────────────────────
 // Shown for any account that has flipped on its Business Profile.
@@ -618,6 +623,7 @@ export default function ProfilePage() {
   const pubkey = useMemo(() => normalizeProfileParam(pubkeyParam), [pubkeyParam]);
   const { user, isMuted, mute, unmute } = useAppContext();
   const { profile: relayProfile, loading: profileLoading } = useNostrProfile(pubkey);
+  const { status: userStatus } = useUserStatus(pubkey);
 
   // Keep last known good relay profile — never flash back to null once we have data
   const [stableRelayProfile, setStableRelayProfile] = useState<any>(null);
@@ -640,12 +646,20 @@ export default function ProfilePage() {
   const profile = isOwnProfile && user ? {
     ...bestRelayProfile,
     name: user.name?.trim() || bestRelayProfile?.name,
-    display_name: user.name?.trim() || bestRelayProfile?.display_name,
+    display_name: user.display_name !== undefined
+      ? user.display_name.trim()
+      : bestRelayProfile?.display_name,
     picture: user.picture?.trim() || bestRelayProfile?.picture,
     banner: user.banner?.trim() || bestRelayProfile?.banner,
     about: user.about?.trim() || bestRelayProfile?.about,
     nip05: user.nip05?.trim() || bestRelayProfile?.nip05,
+    website: user.website !== undefined ? user.website.trim() : bestRelayProfile?.website,
+    bot: user.bot !== undefined ? user.bot : bestRelayProfile?.bot,
+    birthday: user.birthday !== undefined ? user.birthday : bestRelayProfile?.birthday,
   } : bestRelayProfile;
+  const safeProfile = parseProfileMetadata(profile);
+  const safeWebsite = safeProfile?.website ? safeUrl(safeProfile.website) : '';
+  const birthdayLabel = formatBirthday(safeProfile?.birthday);
   const { follows: myFollows } = useFollows(user?.pubkey);
   const { follows: theirFollows } = useFollows(pubkey);
   const { followerCount, followers, loading: followersLoading } = useFollowers(pubkey);
@@ -1052,8 +1066,14 @@ export default function ProfilePage() {
             <h1 className="text-xl font-bold">
               {profile?.display_name || profile?.name || verifiedHandleName || 'Anonymous'}
             </h1>
+            {isBotProfile(safeProfile) && <BotBadge size="md" />}
             {pubkey && <UserBadges pubkey={pubkey} size="md" recruiterCount={recruiterCount} />}
           </div>
+          {userStatus && (
+            <div className="mt-1">
+              <UserStatusPill status={userStatus} />
+            </div>
+          )}
           {(profile?.nip05 || verifiedHandle) && (
             <p className="text-sm text-muted-foreground flex items-center gap-1">
               <Shield className="w-3.5 h-3.5" /> {profile?.nip05 || verifiedHandle}
@@ -1068,6 +1088,24 @@ export default function ProfilePage() {
             >
               <Calendar className="w-3.5 h-3.5" />
               Joined {accountDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}
+            </p>
+          )}
+
+          {safeWebsite && (
+            <a
+              href={safeWebsite}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sm text-primary hover:underline flex items-center gap-1 break-all"
+            >
+              <LinkIcon className="w-3.5 h-3.5 shrink-0" />
+              {safeWebsite.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+            </a>
+          )}
+
+          {birthdayLabel && (
+            <p className="text-sm text-muted-foreground flex items-center gap-1" title="Birthday">
+              <Cake className="w-3.5 h-3.5" /> {birthdayLabel}
             </p>
           )}
 
@@ -1134,6 +1172,9 @@ export default function ProfilePage() {
         {profile?.about && (
           <p className="text-sm mt-2 whitespace-pre-wrap">{profile.about}</p>
         )}
+
+        {/* NIP-39 linked accounts — claims stay unverified until proof check */}
+        {pubkey && <LinkedAccountsCard pubkey={pubkey} />}
 
         {/* Business identity strip — full listing lives in the Business tab */}
         {pubkey && (
@@ -1329,20 +1370,20 @@ export default function ProfilePage() {
           )}
 
           {/* Links that were previously squeezed into the header */}
-          {(profile?.website || profile?.lud16) && (
+          {(safeProfile?.website || profile?.lud16) && (
             <div className="rounded-xl border border-border bg-card p-3 space-y-1.5">
               <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                 Links
               </h3>
-              {profile?.website && (
+              {safeProfile?.website && (
                 <a
-                  href={profile.website}
+                  href={safeProfile.website}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center gap-1.5 text-sm text-primary hover:underline break-all"
                 >
                   <LinkIcon className="w-3.5 h-3.5 shrink-0" />
-                  {profile.website.replace(/^https?:\/\//, '')}
+                  {safeProfile.website.replace(/^https?:\/\//, '').replace(/\/$/, '')}
                 </a>
               )}
               {profile?.lud16 && (

@@ -616,7 +616,7 @@ function SidebarContent({ user, login, logout, location, price, change24h, theme
             )}
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <p className="font-bold text-base truncate">{user.name || 'Anonymous'}</p>
+                <p className="font-bold text-base truncate">{user.display_name || user.name || 'Anonymous'}</p>
                 {user.isBusiness && (
                   <span className="shrink-0 text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-primary/15 text-primary">
                     Business

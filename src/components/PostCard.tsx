@@ -14,7 +14,7 @@ import VerifiedBadge from './VerifiedBadge';
 import { useDisplayName } from '../hooks/useNip05Verified';
 import { useAppContext } from '../hooks/useAppContext';
 import { useNostrPublish, getRelays } from '../hooks/useNostrPublish';
-import { useNostrProfile, useNostrEvent, useNostrQuery, getCachedProfile } from '../hooks/useNostrQuery';
+import { useNostrProfile, useNostrEvent, useNostrQuery, getCachedProfile, useUserStatus } from '../hooks/useNostrQuery';
 import { timeAgo } from '../lib/utils';
 import { qrDataUrl } from '../lib/qr';
 import BCHTipButton from './BCHTipButton';
@@ -34,6 +34,10 @@ import { buildReplySubjectTag } from '../lib/nip14';
 import { buildHighlightTemplate } from '../lib/nip84';
 import { pictureGalleryContent } from '../lib/nip68';
 import { NIP22_ROOT_KINDS, isNip22ReplyTarget, buildReplyToEventTemplate } from '../lib/nip22';
+import { isBotProfile } from '../lib/nip24';
+import UserStatusPill from './UserStatusPill';
+import BridgedBadge from './BridgedBadge';
+import BotBadge from './BotBadge';
 
 // Profile loading is now handled by the batched profile system in useNostrQuery
 // No more IntersectionObserver needed — profiles are fetched in bulk
@@ -250,6 +254,7 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
   const { user, isMuted, mute, unmute } = useAppContext();
   const { publish } = useNostrPublish();
   const { profile } = useNostrProfile(event.pubkey);
+  const { status: authorStatus } = useUserStatus(event.pubkey);
   const displayName = useDisplayName(event.pubkey, profile, event.pubkey.slice(0, 8) + '...');
   // Community gate: if this post belongs to a community, only members can reply
   const { isCommunityPost, isMember: isCommunityMember, communityId } = useCommunityGate(event, user?.pubkey);
@@ -819,8 +824,10 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
             <Link to={`/profile/${event.pubkey}`} className="font-semibold text-sm hover:underline truncate">
               {displayName}
             </Link>
+            {isBotProfile(profile) && <BotBadge />}
             <UserBadges pubkey={event.pubkey} size="sm" />
             <FollowButton pubkey={event.pubkey} size="sm" />
+            <UserStatusPill status={authorStatus} compact />
             <span className="text-xs text-muted-foreground shrink-0">{timeAgo(event.created_at)}</span>
 
             {isPinned && (
@@ -837,6 +844,8 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
 
             {/* NIP-32 content origin labels */}
             <ContentOriginBadges tags={event.tags} />
+            {/* NIP-48 bridged from another protocol */}
+            <BridgedBadge tags={event.tags} />
 
             <div className="ml-auto relative">
               <button onClick={() => setShowMenu(!showMenu)} className="p-1 rounded hover:bg-muted">
