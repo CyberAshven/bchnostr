@@ -8,7 +8,7 @@ export const STATUS_KIND = 30315;
 export const STATUS_TYPES = ['general', 'music', 'other'] as const;
 export type KnownStatusType = (typeof STATUS_TYPES)[number];
 
-const STATUS_TYPE_RE = /^[a-z0-9_-]{1,64}$/;
+const MAX_STATUS_TYPE_LENGTH = 64;
 const MAX_STATUS_CONTENT = 1000;
 const MAX_STATUS_URL = 2048;
 
@@ -53,10 +53,28 @@ export interface ResolveStatusOptions {
   now?: number;
 }
 
-function normalizeStatusType(value: string): string | null {
-  const clean = value.trim().toLowerCase();
-  if (!clean || clean.length > 64 || !STATUS_TYPE_RE.test(clean)) return null;
-  return clean;
+function stripStatusTypeControls(value: string): string {
+  let out = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    const isControl = code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+    out += isControl ? ' ' : char;
+  }
+  return out;
+}
+
+/**
+ * NIP-38 allows arbitrary `d` status types besides general/music/other.
+ * Preserve custom values instead of collapsing them to "general", while
+ * stripping control characters, collapsing whitespace and bounding length.
+ */
+function sanitizeStatusType(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const clean = stripStatusTypeControls(value)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return null;
+  return clean.slice(0, MAX_STATUS_TYPE_LENGTH).trim() || null;
 }
 
 /** Allow http(s) links or the Spotify URI form used by the NIP-38 examples. */
@@ -84,8 +102,10 @@ export function buildUserStatusTemplate(input: UserStatusInput): StatusTemplate 
   if (!input || typeof input.content !== 'string') {
     throw new Error('Status content must be a string');
   }
-  const type = input.type === undefined ? 'general' : normalizeStatusType(input.type);
-  if (!type) throw new Error('Invalid status type');
+  if (input.type !== undefined && typeof input.type !== 'string') {
+    throw new Error('Invalid status type');
+  }
+  const type = (typeof input.type === 'string' ? sanitizeStatusType(input.type) : null) || 'general';
 
   const content = input.content.trim();
   if (content.length > MAX_STATUS_CONTENT) throw new Error('Status content is too long');
@@ -137,7 +157,7 @@ export function parseUserStatus(event: RawStatusEvent | null | undefined): UserS
   }
 
   const dTag = tags.find((tag) => tag[0] === 'd');
-  const type = (dTag && normalizeStatusType(dTag[1] ?? '')) || 'general';
+  const type = sanitizeStatusType(dTag?.[1] ?? '') || 'general';
 
   let url: string | undefined;
   for (const tag of tags) {
@@ -197,7 +217,12 @@ export function isStatusActive(
 
 function newerStatus(a: UserStatus, b: UserStatus): boolean {
   if (a.createdAt !== b.createdAt) return a.createdAt > b.createdAt;
-  return (a.eventId ?? '') > (b.eventId ?? '');
+  // NIP-01 replaceable tie-break: lowest event id wins on equal created_at.
+  const aId = a.eventId ?? '';
+  const bId = b.eventId ?? '';
+  if (aId && bId) return aId < bId;
+  if (aId && !bId) return true;
+  return false;
 }
 
 /**

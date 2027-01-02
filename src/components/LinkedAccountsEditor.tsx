@@ -256,7 +256,6 @@ export default function LinkedAccountsEditor({ pubkey }: { pubkey: string }) {
                 <LinkedAccountVerificationBadge
                   account={{ platform: draft.platform, identity: draft.identity, proof: draft.proof }}
                   npub={npub}
-                  autoVerify={false}
                 />
                 {proofUrl && (
                   <a

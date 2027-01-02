@@ -61,7 +61,7 @@ export default function LinkedAccountsCard({ pubkey }: { pubkey: string }) {
         <span className="text-[10px] text-muted-foreground">NIP-39</span>
       </div>
       <div className="space-y-1.5">
-        {accounts.map((account: LinkedAccount, index: number) => (
+        {accounts.map((account: LinkedAccount) => (
           <div
             key={`${account.platform}:${account.identity}:${account.proof}`}
             className="flex items-center gap-2 min-w-0 rounded-lg border border-border/60 bg-background/50 px-2 py-1.5"
@@ -74,7 +74,7 @@ export default function LinkedAccountsCard({ pubkey }: { pubkey: string }) {
                 {account.identity}
               </p>
             </div>
-            <LinkedAccountVerificationBadge account={account} npub={npub} autoVerify={index < 6} />
+            <LinkedAccountVerificationBadge account={account} npub={npub} />
             {account.proofUrl && (
               <a
                 href={account.proofUrl}
