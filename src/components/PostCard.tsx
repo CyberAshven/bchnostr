@@ -33,6 +33,7 @@ import { isProtectedEvent } from '../lib/nip70';
 import { buildReplySubjectTag } from '../lib/nip14';
 import { buildHighlightTemplate } from '../lib/nip84';
 import { pictureGalleryContent } from '../lib/nip68';
+import { NIP22_ROOT_KINDS, isNip22ReplyTarget, buildReplyToEventTemplate } from '../lib/nip22';
 
 // Profile loading is now handled by the batched profile system in useNostrQuery
 // No more IntersectionObserver needed — profiles are fetched in bulk
@@ -343,8 +344,12 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
   // Fetch replies separately — use allRelays so comments from other clients are found.
   // Include kind 1111 so NIP-72 community comments count toward the reply total
   // (replies to community posts are published as community-tagged 1111 events).
+  const replyLimit = _postCardDataSaver ? 50 : 500;
   const { events: replyEvents } = useNostrQuery({
-    filters: [{ kinds: [1, 1111], '#e': [event.id], limit: _postCardDataSaver ? 50 : 500 }],
+    filters: [
+      { kinds: [1, 1111], '#e': [event.id], limit: replyLimit },
+      ...(NIP22_ROOT_KINDS.has(event.kind) ? [{ kinds: [1111], '#E': [event.id], limit: replyLimit }] : []),
+    ],
     enabled: true,
     allRelays: !_postCardDataSaver,
   });
@@ -570,46 +575,57 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
       const communityDTag = communityParts ? communityParts.slice(2).join(':') : '';
       const asCommunityComment = !!(isCommunityPost && communityCreator && communityDTag);
 
-      // NIP-10: determine root. If this post is itself a reply, find the root tag.
-      const rootTag = event.tags.find((t: string[]) => t[0] === 'e' && t[3] === 'root');
-      const rootId = rootTag ? rootTag[1] : event.id;
-      // If the root is different from this event, add the root tag
-      if (rootId !== event.id) {
-        tags.push(['e', rootId, '', 'root']);
-      }
-      tags.push(['e', event.id, '', 'reply']);
-      tags.push(['p', event.pubkey]);
-      const parentSubject = buildReplySubjectTag(event.tags);
-      if (parentSubject) tags.push(parentSubject);
-
-      if (asCommunityComment) {
-        const aTag = communityATag(communityCreator, communityDTag);
-        tags.push(['A', aTag]);
-        tags.push(['a', aTag]);
-        tags.push(['K', String(COMMUNITY_DEFINITION_KIND)]);
-        tags.push(['k', String(event.kind)]);
-      } else {
-        tags.push(['t', 'bch']);
-        tags.push(['t', 'bitcoincash']);
-      }
-
-      // Add imeta tags for attached images
-      replyImages.forEach(url => {
-        tags.push(['imeta', `url ${url}`]);
-      });
-
       // Build content: text + image URLs on separate lines
       const parts: string[] = [];
       if (replyText.trim()) parts.push(replyText.trim());
       replyImages.forEach(url => parts.push(url));
       const fullContent = parts.join('\n\n');
+      const imetaTags = replyImages.map(url => ['imeta', `url ${url}`]);
 
-      await publish({
-        kind: asCommunityComment ? COMMUNITY_POST_KIND : 1,
-        content: fullContent,
-        tags,
-        created_at: Math.floor(Date.now() / 1000),
-      });
+      // NIP-22: forum threads (kind 11), git roots (NIP-34) and NIP-22 comment
+      // threads publish kind 1111 replies. Kind 1 / community behavior stays NIP-10.
+      if (!asCommunityComment && isNip22ReplyTarget(event.kind)) {
+        const template = buildReplyToEventTemplate(event, fullContent, {
+          extraTags: imetaTags,
+          createdAt: Math.floor(Date.now() / 1000),
+        });
+        await publish(template);
+      } else {
+        // NIP-10: determine root. If this post is itself a reply, find the root tag.
+        const rootTag = event.tags.find((t: string[]) => t[0] === 'e' && t[3] === 'root');
+        const rootId = rootTag ? rootTag[1] : event.id;
+        // If the root is different from this event, add the root tag
+        if (rootId !== event.id) {
+          tags.push(['e', rootId, '', 'root']);
+        }
+        tags.push(['e', event.id, '', 'reply']);
+        tags.push(['p', event.pubkey]);
+        const parentSubject = buildReplySubjectTag(event.tags);
+        if (parentSubject) tags.push(parentSubject);
+
+        if (asCommunityComment) {
+          const aTag = communityATag(communityCreator, communityDTag);
+          tags.push(['A', aTag]);
+          tags.push(['a', aTag]);
+          tags.push(['K', String(COMMUNITY_DEFINITION_KIND)]);
+          tags.push(['k', String(event.kind)]);
+        } else {
+          tags.push(['t', 'bch']);
+          tags.push(['t', 'bitcoincash']);
+        }
+
+        // Add imeta tags for attached images
+        replyImages.forEach(url => {
+          tags.push(['imeta', `url ${url}`]);
+        });
+
+        await publish({
+          kind: asCommunityComment ? COMMUNITY_POST_KIND : 1,
+          content: fullContent,
+          tags,
+          created_at: Math.floor(Date.now() / 1000),
+        });
+      }
       setReplyText('');
       setReplyImages([]);
       setReplying(false);
@@ -1053,9 +1069,9 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
               ) : event.kind === 9802 ? (
                 <HighlightCard content={displayContent} tags={event.tags} />
               ) : event.kind === 20 ? (
-                <NoteContent content={pictureGalleryContent(event) ?? displayContent} tags={event.tags} kind={event.kind} collapsible collapseHeight={420} />
+                <NoteContent content={pictureGalleryContent(event) ?? displayContent} tags={event.tags} kind={event.kind} authorPubkey={event.pubkey} collapsible collapseHeight={420} />
               ) : (
-                <NoteContent content={displayContent} tags={event.tags} kind={event.kind} collapsible collapseHeight={420} />
+                <NoteContent content={displayContent} tags={event.tags} kind={event.kind} authorPubkey={event.pubkey} collapsible collapseHeight={420} />
               )}
               {isEdited && (
                 <span className="text-[10px] text-muted-foreground/60 italic mt-0.5 inline-block">
