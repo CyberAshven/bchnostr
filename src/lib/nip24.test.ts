@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PROFILE_STICKY_FIELDS,
   buildProfileMetadata,
   formatBirthday,
   isBotProfile,
+  mergeHydratedProfile,
   normalizeWebsiteInput,
   parseBirthday,
   parseProfileMetadata,
@@ -165,5 +167,91 @@ describe('NIP-24 profile metadata', () => {
     expect(isBotProfile({ bot: false })).toBe(false);
     expect(isBotProfile({})).toBe(false);
     expect(isBotProfile(null)).toBe(false);
+  });
+
+  it('only keeps identity fields sticky so website and banner deletions survive', () => {
+    expect(PROFILE_STICKY_FIELDS).toEqual(['name', 'display_name', 'nip05', 'picture']);
+    expect(PROFILE_STICKY_FIELDS).not.toContain('website');
+    expect(PROFILE_STICKY_FIELDS).not.toContain('banner');
+  });
+});
+
+describe('NIP-24 hydration cache merge', () => {
+  it('migrates a legacy cached name that was populated from display_name', () => {
+    const updated = mergeHydratedProfile(
+      { name: 'alice', display_name: 'Alice BCH' },
+      { name: 'Alice BCH' },
+    );
+    expect(updated.name).toBe('alice');
+    expect(updated.display_name).toBe('Alice BCH');
+  });
+
+  it('migrates when cached name equals either cached or relay display_name', () => {
+    expect(mergeHydratedProfile(
+      { name: 'alice', display_name: 'Alice BCH' },
+      { name: 'Alice BCH', display_name: 'Alice BCH' },
+    ).name).toBe('alice');
+
+    expect(mergeHydratedProfile(
+      { name: 'alice', display_name: 'Alice BCH' },
+      { name: 'Alice BCH' },
+    ).name).toBe('alice');
+
+    expect(mergeHydratedProfile(
+      { name: 'alice', display_name: 'Alice BCH' },
+      { name: 'alice_local', display_name: 'Alice BCH' },
+    ).name).toBe('alice_local');
+  });
+
+  it('never writes display_name into name when name is absent', () => {
+    const updated = mergeHydratedProfile(
+      { display_name: 'Alice BCH', picture: 'https://example.com/a.png' },
+      {},
+    );
+    expect(updated.display_name).toBe('Alice BCH');
+    expect(updated.name).toBeUndefined();
+    expect(updated.picture).toBe('https://example.com/a.png');
+  });
+
+  it('fills local blanks from relay while preserving local values and unknown fields', () => {
+    const updated = mergeHydratedProfile(
+      {
+        name: 'alice',
+        display_name: 'Alice',
+        about: 'relay bio',
+        website: 'https://relay.example.com',
+        bot: true,
+      },
+      {
+        name: 'alice_local',
+        picture: 'https://example.com/p.png',
+        bot: false,
+        custom_field: 'kept',
+      },
+    );
+    expect(updated.name).toBe('alice_local');
+    expect(updated.display_name).toBe('Alice');
+    expect(updated.about).toBe('relay bio');
+    expect(updated.picture).toBe('https://example.com/p.png');
+    expect(updated.website).toBe('https://relay.example.com/');
+    expect(updated.bot).toBe(false);
+    expect(updated.custom_field).toBe('kept');
+  });
+
+  it('keeps a cleared birthday marker over an older relay birthday', () => {
+    const relay = { name: 'alice', birthday: { year: 1990, month: 5, day: 14 } };
+    expect(mergeHydratedProfile(relay, { name: 'alice', birthday: null }).birthday).toBeNull();
+    expect(mergeHydratedProfile(
+      relay,
+      JSON.stringify({ name: 'alice', birthday: null }),
+    ).birthday).toBeNull();
+    expect(mergeHydratedProfile(relay, { name: 'alice' }).birthday)
+      .toEqual({ year: 1990, month: 5, day: 14 });
+  });
+
+  it('returns an empty merge when the relay profile has no usable fields', () => {
+    expect(mergeHydratedProfile({ custom: true }, { name: 'cached' })).toEqual({});
+    expect(mergeHydratedProfile('{bad', { name: 'cached' })).toEqual({});
+    expect(mergeHydratedProfile(null, { name: 'cached' })).toEqual({});
   });
 });

@@ -47,8 +47,21 @@ describe('NIP-38 user statuses', () => {
     expect(custom.tags).toEqual([['d', 'gaming']]);
   });
 
+  it('preserves arbitrary custom d types with sanitization and bounds', () => {
+    expect(buildUserStatusTemplate({ content: 'Busy', type: 'in a meeting' }).tags)
+      .toEqual([['d', 'in a meeting']]);
+    expect(buildUserStatusTemplate({ content: 'Busy', type: '  in\t a\nmeeting\u0000  ' }).tags)
+      .toEqual([['d', 'in a meeting']]);
+    expect(buildUserStatusTemplate({ content: 'x', type: '   ' }).tags).toEqual([['d', 'general']]);
+    expect(buildUserStatusTemplate({ content: 'x', type: 'Bad Type!' }).tags).toEqual([['d', 'Bad Type!']]);
+    expect(buildUserStatusTemplate({ content: 'x', type: 't'.repeat(100) }).tags)
+      .toEqual([['d', 't'.repeat(64)]]);
+    expect(buildClearStatusTemplate('in a meeting', 1).tags).toEqual([['d', 'in a meeting']]);
+    expect(buildClearStatusTemplate('', 1).tags).toEqual([['d', 'general']]);
+  });
+
   it('rejects invalid status inputs', () => {
-    expect(() => buildUserStatusTemplate({ content: 'x', type: 'Bad Type!' })).toThrow(/type/);
+    expect(() => buildUserStatusTemplate({ content: 'x', type: 123 as unknown as string })).toThrow(/type/);
     expect(() => buildUserStatusTemplate({ content: 'x', url: 'javascript:alert(1)' })).toThrow(/URL/);
     expect(() => buildUserStatusTemplate({ content: 'x', url: 'https://user:pass@example.com' })).toThrow(/URL/);
     expect(() => buildUserStatusTemplate({ content: 'x', expiration: 0 })).toThrow(/expiration/);
@@ -93,7 +106,13 @@ describe('NIP-38 user statuses', () => {
     expect(parseUserStatus({ kind: 1, content: 'x', tags: [] })).toBeNull();
     expect(parseUserStatus({ kind: STATUS_KIND, content: 123, tags: [] })).toBeNull();
     expect(parseUserStatus({ kind: STATUS_KIND, content: 'x', tags: [] })).toMatchObject({ type: 'general' });
-    expect(parseUserStatus({ kind: STATUS_KIND, content: 'x', tags: [['d', 'INVALID!']] })).toMatchObject({ type: 'general' });
+    expect(parseUserStatus({ kind: STATUS_KIND, content: 'x', tags: [['d', '   ']] })).toMatchObject({ type: 'general' });
+    expect(parseUserStatus({ kind: STATUS_KIND, content: 'x', tags: [['d', 'INVALID!']] })).toMatchObject({ type: 'INVALID!' });
+    expect(parseUserStatus({ kind: STATUS_KIND, content: 'x', tags: [['d', 'in a meeting']] })).toMatchObject({ type: 'in a meeting' });
+    expect(parseUserStatus({ kind: STATUS_KIND, content: 'x', tags: [['d', '  in\t a\nmeeting\u0000  ']] }))
+      .toMatchObject({ type: 'in a meeting' });
+    expect(parseUserStatus({ kind: STATUS_KIND, content: 'x', tags: [['d', 't'.repeat(100)]] })?.type)
+      .toHaveLength(64);
   });
 
   it('supports clearing via empty content', () => {
@@ -147,11 +166,43 @@ describe('NIP-38 user statuses', () => {
     expect(latestStatusesByType(expired, { pubkey, now: 200 }).size).toBe(0);
   });
 
-  it('breaks timestamp ties by event id', () => {
+  it('breaks timestamp ties by lowest event id per NIP-01', () => {
     const events = [
       { kind: STATUS_KIND, pubkey, id: 'aaa', content: 'First', created_at: 10, tags: [['d', 'general']] },
       { kind: STATUS_KIND, pubkey, id: 'zzz', content: 'Second', created_at: 10, tags: [['d', 'general']] },
     ];
-    expect(resolveDisplayStatus(events, { pubkey, now: 20 })?.content).toBe('Second');
+    expect(latestStatusesByType(events, { pubkey, now: 20 }).get('general')?.content).toBe('First');
+    expect(resolveDisplayStatus(events, { pubkey, now: 20 })?.content).toBe('First');
+
+    const acrossTypes = [
+      { kind: STATUS_KIND, pubkey, id: 'zzz', content: 'Music', created_at: 10, tags: [['d', 'music']] },
+      { kind: STATUS_KIND, pubkey, id: 'aaa', content: 'General', created_at: 10, tags: [['d', 'general']] },
+    ];
+    expect(resolveDisplayStatus(acrossTypes, { pubkey, now: 20 })?.content).toBe('General');
+  });
+
+  it('keeps custom d types distinct from general for clear and newest-per-d', () => {
+    const events = [
+      { kind: STATUS_KIND, pubkey, id: 'general', content: 'General', created_at: 10, tags: [['d', 'general']] },
+      { kind: STATUS_KIND, pubkey, id: 'meeting', content: 'In a meeting', created_at: 20, tags: [['d', 'in a meeting']] },
+      { kind: STATUS_KIND, pubkey, id: 'meeting-clear', content: '', created_at: 30, tags: [['d', 'in a meeting']] },
+    ];
+    const active = latestStatusesByType(events, { pubkey, now: 100 });
+    expect(active.has('in a meeting')).toBe(false);
+    expect(active.get('general')?.content).toBe('General');
+    expect(resolveDisplayStatus(events, { pubkey, now: 100 })?.type).toBe('general');
+
+    const generalCleared = [
+      { kind: STATUS_KIND, pubkey, id: 'general-clear', content: '', created_at: 30, tags: [['d', 'general']] },
+      { kind: STATUS_KIND, pubkey, id: 'meeting', content: 'In a meeting', created_at: 20, tags: [['d', 'in a meeting']] },
+    ];
+    expect(resolveDisplayStatus(generalCleared, { pubkey, now: 100 })?.type).toBe('in a meeting');
+
+    const customNewest = [
+      { kind: STATUS_KIND, pubkey, id: 'meeting-old', content: 'Old meeting', created_at: 10, tags: [['d', 'in a meeting']] },
+      { kind: STATUS_KIND, pubkey, id: 'meeting-new', content: 'New meeting', created_at: 20, tags: [['d', 'in a meeting']] },
+    ];
+    expect(latestStatusesByType(customNewest, { pubkey, now: 100 }).size).toBe(1);
+    expect(latestStatusesByType(customNewest, { pubkey, now: 100 }).get('in a meeting')?.content).toBe('New meeting');
   });
 });

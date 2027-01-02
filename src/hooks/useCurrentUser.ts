@@ -12,7 +12,7 @@ import {
   createWizardConnectNip06Signer,
 } from '../lib/wizardconnect/nip06';
 import { fetchProfile } from './useNostrQuery';
-import { parseProfileMetadata, type Birthday } from '../lib/nip24';
+import { mergeHydratedProfile, parseProfileMetadata, type Birthday } from '../lib/nip24';
 
 // When the user switches INTO a business Page, we stash the personal login
 // here so "switch back" can restore it without re-authenticating.
@@ -48,8 +48,19 @@ function readStoredUserProfile(pubkey: string): Partial<NostrUser> {
   try {
     const stored = localStorage.getItem('bchnostr:profile:' + pubkey);
     if (!stored) return {};
-    const parsed = parseProfileMetadata(stored);
-    return parsed ? (parsed as Partial<NostrUser>) : {};
+    const raw: unknown = JSON.parse(stored);
+    const parsed = parseProfileMetadata(raw);
+    if (!parsed) return {};
+    const profile = parsed as Partial<NostrUser>;
+    // parseProfileMetadata drops malformed/null birthdays; keep the explicit
+    // null clear marker so late hydration cannot restore an old birthday.
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const record = raw as Record<string, unknown>;
+      if (Object.prototype.hasOwnProperty.call(record, 'birthday') && record.birthday === null) {
+        profile.birthday = null;
+      }
+    }
+    return profile;
   } catch {
     return {};
   }
@@ -71,61 +82,42 @@ export function useCurrentUser() {
   const hydrateFromRelay = useCallback((pubkey: string, _loginMethod: 'extension' | 'nsec') => {
     fetchProfile(pubkey).then((relayProfile) => {
       if (!relayProfile) return;
-      const parsed = parseProfileMetadata(relayProfile);
-      if (!parsed) return;
-      const merged: Partial<NostrUser> = {};
-      if (parsed.name) merged.name = parsed.name;
-      if (parsed.display_name) merged.display_name = parsed.display_name;
-      if (parsed.picture) merged.picture = parsed.picture;
-      if (parsed.about) merged.about = parsed.about;
-      if (parsed.banner) merged.banner = parsed.banner;
-      if (parsed.nip05) merged.nip05 = parsed.nip05;
-      if (parsed.lud16) merged.lud16 = parsed.lud16;
-      if (parsed.website) merged.website = parsed.website;
-      if (typeof parsed.bot === 'boolean') merged.bot = parsed.bot;
-      if (parsed.birthday) merged.birthday = parsed.birthday;
-      // Also read bch_address from kind 0 profile if present
-      if (typeof parsed.bch_address === 'string') merged.bchAddress = parsed.bch_address;
-
-      if (Object.keys(merged).length === 0) return;
-
-      // Merge into local cache — relay data fills blanks, local data wins for non-empty fields
+      // Merge into local cache — relay data fills blanks, local data wins for
+      // non-empty fields, legacy display_name-as-name caches migrate back to
+      // the relay's short name, and cleared birthdays stay cleared.
       const existing = readStoredUserProfile(pubkey);
-      const updated: Partial<NostrUser> = { ...merged, ...existing };
-      const stringFields = [
-        'name', 'display_name', 'picture', 'about', 'banner',
-        'nip05', 'lud16', 'bchAddress', 'website',
-      ] as const;
-      for (const key of stringFields) {
-        const localValue = updated[key];
-        const relayValue = merged[key];
-        if (
-          (typeof localValue !== 'string' || localValue.trim() === '')
-          && typeof relayValue === 'string' && relayValue.trim() !== ''
-        ) {
-          updated[key] = relayValue;
-        }
-      }
-      if (updated.bot === undefined && merged.bot !== undefined) updated.bot = merged.bot;
-      if (updated.birthday === undefined && merged.birthday !== undefined) updated.birthday = merged.birthday;
+      const updated = mergeHydratedProfile(relayProfile, existing);
+      if (Object.keys(updated).length === 0) return;
       localStorage.setItem('bchnostr:profile:' + pubkey, JSON.stringify(updated));
 
-      // Update React state — only fill in fields not already set
+      const previousName = typeof existing.name === 'string' ? existing.name : undefined;
+      const previousNameTrimmed = previousName?.trim();
+      const migratedName = previousName
+        && typeof updated.name === 'string'
+        && updated.name !== previousName
+        ? updated.name
+        : undefined;
+
+      // Update React state — fill blanks, apply the name migration when the
+      // user has not already changed the name in this session.
       setUser(prev => {
         if (!prev || prev.pubkey !== pubkey) return prev;
+        const name = migratedName && previousNameTrimmed && prev.name?.trim() === previousNameTrimmed
+          ? migratedName
+          : (prev.name || updated.name);
         return {
           ...prev,
-          name: prev.name || merged.name,
-          display_name: prev.display_name ?? merged.display_name,
-          picture: prev.picture || merged.picture,
-          about: prev.about || merged.about,
-          banner: prev.banner || merged.banner,
-          nip05: prev.nip05 || merged.nip05,
-          lud16: prev.lud16 || merged.lud16,
-          bchAddress: prev.bchAddress || merged.bchAddress,
-          website: prev.website ?? merged.website,
-          bot: prev.bot ?? merged.bot,
-          birthday: prev.birthday ?? merged.birthday,
+          name,
+          display_name: prev.display_name ?? updated.display_name,
+          picture: prev.picture || updated.picture,
+          about: prev.about || updated.about,
+          banner: prev.banner || updated.banner,
+          nip05: prev.nip05 || updated.nip05,
+          lud16: prev.lud16 || updated.lud16,
+          bchAddress: prev.bchAddress || updated.bchAddress,
+          website: prev.website ?? updated.website,
+          bot: prev.bot ?? updated.bot,
+          birthday: prev.birthday ?? updated.birthday,
         };
       });
     }).catch(() => {});

@@ -9,15 +9,13 @@ import { normalizeLinkedAccount, type LinkedAccountInput } from '../lib/nip39';
 export default function LinkedAccountVerificationBadge({
   account,
   npub,
-  autoVerify = true,
   className = '',
 }: {
   account: LinkedAccountInput;
   npub: string | null;
-  autoVerify?: boolean;
   className?: string;
 }) {
-  const { result, loading, retry } = useLinkedAccountVerification(account, npub, autoVerify);
+  const { result, loading, retry } = useLinkedAccountVerification(account, npub);
   const normalized = normalizeLinkedAccount(account);
   if (!normalized) return null;
 
@@ -55,6 +53,10 @@ export default function LinkedAccountVerificationBadge({
     showRetry = true;
   }
 
+  const actionTitle = result?.status === 'unverified' || result?.status === 'error'
+    ? 'Retry verification'
+    : 'Verify proof';
+
   return (
     <span
       className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${classes} ${className}`}
@@ -70,7 +72,8 @@ export default function LinkedAccountVerificationBadge({
             retry();
           }}
           className="no-navigate ml-0.5 hover:underline"
-          title="Retry verification"
+          title={actionTitle}
+          aria-label={actionTitle}
         >
           <RefreshCw className="w-2.5 h-2.5" />
         </button>

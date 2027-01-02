@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   getCachedLinkedAccountVerification,
   normalizeLinkedAccount,
@@ -8,14 +8,15 @@ import {
 } from '../lib/nip39';
 
 /**
- * Verify one NIP-39 claim. Unsupported platforms resolve immediately as
- * `unsupported`; supported claims are checked once (cached across views) and
- * can be retried explicitly after an error.
+ * Verify one NIP-39 claim only when the user explicitly asks.
+ *
+ * Nothing is fetched during render, mount or profile view. A cached result is
+ * shown when present; otherwise the claim stays unverified until `retry()` is
+ * called from the manual verify button.
  */
 export function useLinkedAccountVerification(
   account: LinkedAccountInput,
   npub: string | null,
-  autoVerify = true,
 ) {
   const platform = account.platform;
   const identity = account.identity;
@@ -31,24 +32,6 @@ export function useLinkedAccountVerification(
 
   const [outcome, setOutcome] = useState<{ key: string; result: LinkedAccountVerification } | null>(null);
   const [retryingKey, setRetryingKey] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!autoVerify || !normalized || !npubValue) return;
-    if (normalized.verification === 'unsupported') return;
-    if (getCachedLinkedAccountVerification(normalized, npubValue)) return;
-    if (outcome && outcome.key === key) return;
-    let cancelled = false;
-    verifyLinkedAccount(normalized, npubValue)
-      .then((next) => {
-        if (!cancelled) setOutcome({ key, result: next });
-      })
-      .catch(() => {
-        if (!cancelled) setOutcome({ key, result: { status: 'error', reason: 'Verification failed' } });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [autoVerify, normalized, npubValue, key, outcome]);
 
   const retry = useCallback(() => {
     if (!normalized || !npubValue) return;
@@ -80,14 +63,7 @@ export function useLinkedAccountVerification(
   const currentOutcome = outcome && outcome.key === key ? outcome.result : null;
   const retrying = retryingKey !== null && retryingKey === key;
   const result = retrying ? null : (immediate ?? currentOutcome);
-  const loading = retrying || (
-    !immediate
-    && !!autoVerify
-    && !!normalized
-    && !!npubValue
-    && normalized.verification !== 'unsupported'
-    && !currentOutcome
-  );
+  const loading = retrying;
 
   return { result, loading, retry };
 }

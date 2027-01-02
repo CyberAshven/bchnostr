@@ -5,13 +5,13 @@ import { safeUrl, safeUrlLoose } from './podcast';
 export const PROFILE_DEPRECATED_FIELDS = ['displayName', 'username'] as const;
 
 // Identity fields that should survive a partial re-publish of kind 0.
+// Optional presentation fields such as website and banner are intentionally
+// NOT sticky so a remote deletion is respected.
 export const PROFILE_STICKY_FIELDS = [
   'name',
   'display_name',
   'nip05',
   'picture',
-  'website',
-  'banner',
 ] as const;
 
 export interface Birthday {
@@ -33,6 +33,21 @@ export interface ProfileMetadata {
   lud06?: string;
   lud16?: string;
   bch_address?: string;
+  [key: string]: unknown;
+}
+
+export interface HydratedProfileCache {
+  name?: string;
+  display_name?: string;
+  picture?: string;
+  about?: string;
+  banner?: string;
+  nip05?: string;
+  lud16?: string;
+  website?: string;
+  bot?: boolean;
+  birthday?: Birthday | null;
+  bchAddress?: string;
   [key: string]: unknown;
 }
 
@@ -256,6 +271,100 @@ export function validateProfileMetadata(input: unknown): boolean {
   if ('bot' in raw && typeof raw.bot !== 'boolean') return false;
   if ('birthday' in raw && !validateBirthday(raw.birthday)) return false;
   return true;
+}
+
+/**
+ * Merge a freshly fetched kind 0 record into the cached local user profile.
+ *
+ * - Relay values fill local blanks; local non-empty values win.
+ * - Legacy caches where `name` was populated with `display_name` are migrated
+ *   back to the relay's distinct short name.
+ * - `name` is never synthesized from `display_name`.
+ * - `birthday: null` is kept as a clear marker and blocks older relay values.
+ * - Unknown cached fields are preserved.
+ */
+export function mergeHydratedProfile(
+  relayProfile: unknown,
+  cachedProfile: unknown,
+): HydratedProfileCache {
+  const relay = parseProfileMetadata(relayProfile);
+  if (!relay) return {};
+
+  const relayFields: HydratedProfileCache = {};
+  if (relay.name) relayFields.name = relay.name;
+  if (relay.display_name) relayFields.display_name = relay.display_name;
+  if (relay.picture) relayFields.picture = relay.picture;
+  if (relay.about) relayFields.about = relay.about;
+  if (relay.banner) relayFields.banner = relay.banner;
+  if (relay.nip05) relayFields.nip05 = relay.nip05;
+  if (relay.lud16) relayFields.lud16 = relay.lud16;
+  if (relay.website) relayFields.website = relay.website;
+  if (typeof relay.bot === 'boolean') relayFields.bot = relay.bot;
+  if (relay.birthday) relayFields.birthday = relay.birthday;
+  if (typeof relay.bch_address === 'string') relayFields.bchAddress = relay.bch_address;
+  if (Object.keys(relayFields).length === 0) return {};
+
+  let rawCached: Record<string, unknown> | null = null;
+  if (typeof cachedProfile === 'string') {
+    try {
+      const parsed = JSON.parse(cachedProfile) as unknown;
+      if (isRecord(parsed)) rawCached = parsed;
+    } catch {
+      rawCached = null;
+    }
+  } else if (isRecord(cachedProfile)) {
+    rawCached = cachedProfile;
+  }
+
+  const sanitizedCached = rawCached ? (parseProfileMetadata(rawCached) ?? {}) : {};
+  const cachedFields: HydratedProfileCache = { ...sanitizedCached };
+  if (
+    rawCached
+    && Object.prototype.hasOwnProperty.call(rawCached, 'birthday')
+    && rawCached.birthday === null
+  ) {
+    cachedFields.birthday = null;
+  }
+  if (!cachedFields.bchAddress && typeof sanitizedCached.bch_address === 'string') {
+    cachedFields.bchAddress = sanitizedCached.bch_address;
+  }
+
+  const updated: HydratedProfileCache = { ...relayFields, ...cachedFields };
+  const stringFields = [
+    'display_name', 'picture', 'about', 'banner', 'nip05', 'lud16', 'bchAddress', 'website',
+  ] as const;
+  for (const key of stringFields) {
+    const localValue = updated[key];
+    const relayValue = relayFields[key];
+    if (
+      (typeof localValue !== 'string' || localValue.trim() === '')
+      && typeof relayValue === 'string' && relayValue.trim() !== ''
+    ) {
+      updated[key] = relayValue;
+    }
+  }
+
+  const cachedName = typeof cachedFields.name === 'string' ? cachedFields.name.trim() : '';
+  const cachedDisplay = typeof cachedFields.display_name === 'string' ? cachedFields.display_name.trim() : '';
+  const relayName = typeof relayFields.name === 'string' ? relayFields.name.trim() : '';
+  const relayDisplay = typeof relayFields.display_name === 'string' ? relayFields.display_name.trim() : '';
+  const cachedNameWasDisplay = !!cachedName && (
+    (!!cachedDisplay && cachedName === cachedDisplay)
+    || (!!relayDisplay && cachedName === relayDisplay)
+  );
+  if (cachedNameWasDisplay && relayName && relayName !== relayDisplay) {
+    updated.name = relayName;
+  } else if ((typeof updated.name !== 'string' || updated.name.trim() === '') && relayName) {
+    // Only ever fill `name` from the relay's own name field, never display_name.
+    updated.name = relayName;
+  }
+
+  if (updated.bot === undefined && relayFields.bot !== undefined) updated.bot = relayFields.bot;
+  if (updated.birthday === undefined && relayFields.birthday !== undefined) {
+    updated.birthday = relayFields.birthday;
+  }
+
+  return updated;
 }
 
 function setOptionalString(
