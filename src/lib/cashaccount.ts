@@ -669,6 +669,69 @@ function copyMigratableKeys(
   return copied;
 }
 
+function migrateGlobalOwnerReferences(
+  storage: CashAccountStorage,
+  fromPubkeys: string[],
+  toPubkey: string,
+): string[] {
+  const from = new Set(fromPubkeys);
+  const changed: string[] = [];
+
+  try {
+    const raw = storage.getItem('bchnostr:business-identities');
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        let updated = false;
+        const next = parsed.map((entry) => {
+          if (!isRecord(entry) || typeof entry.ownerPubkey !== 'string') return entry;
+          if (!from.has(entry.ownerPubkey.toLowerCase())) return entry;
+          updated = true;
+          return { ...entry, ownerPubkey: toPubkey };
+        });
+        if (updated) {
+          storage.setItem('bchnostr:business-identities', JSON.stringify(next));
+          changed.push('bchnostr:business-identities');
+        }
+      }
+    }
+  } catch { /* ignore malformed registry */ }
+
+  try {
+    const raw = storage.getItem('bchnostr:owner-session');
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (isRecord(parsed) && typeof parsed.pubkey === 'string' && from.has(parsed.pubkey.toLowerCase())) {
+        storage.setItem('bchnostr:owner-session', JSON.stringify({ ...parsed, pubkey: toPubkey }));
+        changed.push('bchnostr:owner-session');
+      }
+    }
+  } catch { /* ignore malformed stash */ }
+
+  try {
+    const raw = storage.getItem('bchnostr:profiles');
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (isRecord(parsed)) {
+        let updated = false;
+        const next: Record<string, unknown> = { ...parsed };
+        for (const oldPubkey of fromPubkeys) {
+          if (parsed[oldPubkey] !== undefined && next[toPubkey] === undefined) {
+            next[toPubkey] = parsed[oldPubkey];
+            updated = true;
+          }
+        }
+        if (updated) {
+          storage.setItem('bchnostr:profiles', JSON.stringify(next));
+          changed.push('bchnostr:profiles');
+        }
+      }
+    }
+  } catch { /* ignore malformed profile cache */ }
+
+  return changed;
+}
+
 function sameSpend(left: string | null, right: string | null): boolean {
   return !!left && !!right && left === right;
 }
@@ -740,7 +803,10 @@ export function migrateCashAccountLocalState(
 
   sourcePubkeys = uniquePubkeys(sourcePubkeys, verified.pubkey);
   const copiedKeys = sourcePubkeys.length > 0
-    ? copyMigratableKeys(storage, sourcePubkeys, verified.pubkey)
+    ? [
+        ...copyMigratableKeys(storage, sourcePubkeys, verified.pubkey),
+        ...migrateGlobalOwnerReferences(storage, sourcePubkeys, verified.pubkey),
+      ]
     : [];
 
   const record: CashAccountRecord = {

@@ -305,6 +305,31 @@ describe('CashAccount local migration', () => {
     expect(readCashAccountMigrationNotice(storage)).toBeNull();
   });
 
+  it('moves business ownership and owner-session references on same-owner rotation', () => {
+    const storage = memoryStorage();
+    storage.setItem(`bchnostr:profile:${PUBKEY_B}`, '{"name":"alice"}');
+    storage.setItem('bchnostr:business-identities', JSON.stringify([
+      { pubkey: '9'.repeat(64), ownerPubkey: PUBKEY_B, name: 'Cafe', picture: '', createdAt: 1 },
+      { pubkey: '8'.repeat(64), ownerPubkey: '7'.repeat(64), name: 'Other', picture: '', createdAt: 2 },
+    ]));
+    storage.setItem('bchnostr:owner-session', JSON.stringify({ pubkey: PUBKEY_B, method: 'wizardconnect' }));
+    storage.setItem('bchnostr:profiles', JSON.stringify({ [PUBKEY_B]: { name: 'alice' } }));
+    const result = migrateCashAccountLocalState(storage, binding(), 100);
+    expect(result.copiedKeys).toEqual(expect.arrayContaining([
+      'bchnostr:business-identities',
+      'bchnostr:owner-session',
+      'bchnostr:profiles',
+    ]));
+    const businesses = JSON.parse(storage.getItem('bchnostr:business-identities')!) as Array<{ ownerPubkey: string }>;
+    expect(businesses[0].ownerPubkey).toBe(PUBKEY_A);
+    expect(businesses[1].ownerPubkey).toBe('7'.repeat(64));
+    expect(JSON.parse(storage.getItem('bchnostr:owner-session')!)).toMatchObject({ pubkey: PUBKEY_A });
+    expect(JSON.parse(storage.getItem('bchnostr:profiles')!)).toMatchObject({
+      [PUBKEY_A]: { name: 'alice' },
+    });
+    expect(storage.getItem(`bchnostr:profile:${PUBKEY_A}`)).toBe('{"name":"alice"}');
+  });
+
   it('migrates from historical same-owner bindings when no local record exists', () => {
     const storage = memoryStorage();
     storage.setItem(`bchnostr:profile:${PUBKEY_B}`, '{"name":"alice"}');
