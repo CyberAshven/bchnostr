@@ -29,6 +29,7 @@ import { nip19 } from 'nostr-tools';
 import { COMMUNITY_POST_KIND, COMMUNITY_DEFINITION_KIND, communityATag } from '../lib/communities';
 import { getCommentParentIds, isNip22ReplyTargetEvent, buildReplyToEventTemplate } from '../lib/nip22';
 import { scoreReply } from '../lib/spamScore';
+import { addBchatCompatTag } from '../lib/bchat';
 import { getCachedProfile } from '../hooks/useNostrQuery';
 import { firstSeenCache } from '../components/UserBadges';
 import { useFollows } from '../hooks/useFollows';
@@ -369,6 +370,7 @@ export default function NotePage() {
         }
 
         tags.push(...mentionTags, ...attachmentTags);
+        addBchatCompatTag(tags, fullContent, event.tags);
 
         await publish({
           kind: asCommunityComment ? COMMUNITY_POST_KIND : 1,
@@ -888,6 +890,7 @@ function ReplyThread({
         }
 
         tags.push(...mentionTags, ...attachmentTags);
+        addBchatCompatTag(tags, fullContent, event.tags);
 
         await publish({
           kind: asCommunityComment ? COMMUNITY_POST_KIND : 1,
