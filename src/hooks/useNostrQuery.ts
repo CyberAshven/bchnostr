@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
-import { type Filter, type Event } from 'nostr-tools';
+import { verifyEvent, type Filter, type Event } from 'nostr-tools';
 import { getReadRelays, getLocalEvents, isRelayAllowed } from './useNostrPublish';
 import { getMaxRelays } from '../lib/platform';
 import { recordEvents, getCachedMatching } from '../lib/eventCache';
@@ -99,7 +99,7 @@ function deduplicateEvents(events: Event[]): Event[] {
       replaceableEventIds.add(ev.id);
       const existing = replaceableNewest.get(key);
       if (!existing || ev.created_at > existing.created_at ||
-          (ev.created_at === existing.created_at && ev.id > existing.id)) {
+          (ev.created_at === existing.created_at && ev.id < existing.id)) {
         replaceableNewest.set(key, ev);
       }
     } else if (isParamReplaceableKind(ev.kind)) {
@@ -108,7 +108,7 @@ function deduplicateEvents(events: Event[]): Event[] {
       replaceableEventIds.add(ev.id);
       const existing = replaceableNewest.get(key);
       if (!existing || ev.created_at > existing.created_at ||
-          (ev.created_at === existing.created_at && ev.id > existing.id)) {
+          (ev.created_at === existing.created_at && ev.id < existing.id)) {
         replaceableNewest.set(key, ev);
       }
     }
@@ -159,14 +159,31 @@ function routeMessage(_url: string, raw: string, ws?: WebSocket) {
       });
       return;
     }
-    // Sanitize EVENT payloads — ensure tags is always an array.
-    // Malformed relay events with missing/null tags would crash every
-    // .tags.find() / .tags.filter() call downstream.
-    if (data[0] === 'EVENT' && data[2]) {
-      const ev = data[2];
-      if (!ev.id || typeof ev.id !== 'string') return; // Skip broken events
-      if (!Array.isArray(ev.tags)) ev.tags = [];
-      if (typeof ev.content !== 'string') ev.content = '';
+    // Verify EVENT payloads before dispatch. Trust decisions downstream
+    // (NIP-34 statuses, NIP-54 merge accept reactions, NIP-39 claims) rely
+    // on event.pubkey, so unsigned or forged relay events must never reach
+    // handlers. Also reject malformed field types that would crash handlers.
+    if (data[0] === 'EVENT') {
+      if (typeof data[1] !== 'string' || !data[2] || typeof data[2] !== 'object') return;
+      const ev = data[2] as Event;
+      if (
+        typeof ev.id !== 'string'
+        || typeof ev.pubkey !== 'string'
+        || typeof ev.sig !== 'string'
+        || typeof ev.created_at !== 'number'
+        || typeof ev.kind !== 'number'
+        || !Array.isArray(ev.tags)
+        || typeof ev.content !== 'string'
+      ) {
+        return;
+      }
+      let valid = false;
+      try {
+        valid = verifyEvent(ev);
+      } catch {
+        valid = false;
+      }
+      if (!valid) return;
     }
     subHandlers.get(data[1])?.(data);
   } catch {}
@@ -929,8 +946,22 @@ const statusBatchQueue: string[] = [];
 let statusBatchTimer: ReturnType<typeof setTimeout> | null = null;
 const statusSubscribers: Map<string, Set<() => void>> = new Map();
 
+function pruneStatusCache(): void {
+  if (statusCache.size <= STATUS_MAX_STORED) return;
+  const keep = new Set(
+    [...statusCache.entries()]
+      .sort((a, b) => b[1].savedAt - a[1].savedAt)
+      .slice(0, STATUS_MAX_STORED)
+      .map(([pubkey]) => pubkey),
+  );
+  for (const pubkey of statusCache.keys()) {
+    if (!keep.has(pubkey) && !statusSubscribers.has(pubkey)) statusCache.delete(pubkey);
+  }
+}
+
 function saveStatusStore(): void {
   try {
+    pruneStatusCache();
     const entries = [...statusCache.entries()]
       .sort((a, b) => b[1].savedAt - a[1].savedAt)
       .slice(0, STATUS_MAX_STORED);
@@ -949,6 +980,7 @@ function getOrCreateStatusEntry(pubkey: string): StatusCacheEntry {
   if (!entry) {
     entry = { byType: new Map(), savedAt: 0 };
     statusCache.set(pubkey, entry);
+    pruneStatusCache();
   }
   return entry;
 }
@@ -961,7 +993,9 @@ function applyStatusEventToCache(pubkey: string, event: Event): void {
   if (
     !existing
     || parsed.createdAt > existing.createdAt
-    || (parsed.createdAt === existing.createdAt && (parsed.eventId ?? '') > (existing.eventId ?? ''))
+    || (parsed.createdAt === existing.createdAt
+      && existing.eventId !== undefined
+      && (parsed.eventId ?? '') < existing.eventId)
   ) {
     entry.byType.set(parsed.type, parsed);
   }
@@ -1121,7 +1155,7 @@ export function useUserStatus(pubkey: string | undefined) {
       Math.min(delay + 50, 2_147_483_000),
     );
     return () => clearTimeout(timer);
-  }, [pubkeyValue, expiration]);
+  }, [pubkeyValue, expiration, expiryTick]);
 
   return { status, loading };
 }
