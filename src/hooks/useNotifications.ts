@@ -159,6 +159,9 @@ function classifyNotification(event: Event, myPubkey: string): Notification | nu
     type = 'zap';
     relatedEventId = event.tags.find(t => t[0] === 'e')?.[1];
     tip = parseTipReceipt(event) ?? undefined;
+  } else if (event.kind === 24) {
+    // NIP-A4 public message: no threads, treat as a public mention.
+    type = 'mention';
   } else if (event.kind === 1 || event.kind === 1111) {
     // kind 1     — regular note reply / mention
     // kind 1111  — NIP-22 comment (community posts & their replies)
@@ -195,7 +198,7 @@ export function useNotifications(pubkey: string | undefined, follows?: string[])
       // kind 1111 is included so community comments (NIP-22) generate
       // reply notifications — previously only kind 1 replies did, which
       // meant comments inside Communities were never notified.
-      { kinds: [1, 6, 7, 9735, 1111], '#p': [pubkey], since, limit: 120 },
+      { kinds: [1, 6, 7, 24, 9735, 1111], '#p': [pubkey], since, limit: 120 },
     ] : [],
     enabled: !!pubkey,
     // Always consult the well-known relays (plus the user's own) so mentions

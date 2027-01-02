@@ -15,7 +15,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { Event } from 'nostr-tools';
 import { useNostrQuery } from './useNostrQuery';
 import {
-  STREAM_EVENT_KIND, LIVE_CHAT_KIND, parseStreamEvent, slog,
+  STREAM_EVENT_KIND, LIVE_CHAT_KINDS, parseStreamEvent, slog,
 } from '../lib/streamCredentials';
 import {
   toLiveStream, scoreStream, EMPTY_SIGNALS,
@@ -134,7 +134,7 @@ export function useStreamDiscovery(): UseStreamDiscoveryResult {
   const signalFilters = useMemo(() => {
     if (aTags.length === 0) return [];
     return [
-      { kinds: [LIVE_CHAT_KIND], '#a': aTags, limit: 500, since },
+      { kinds: [...LIVE_CHAT_KINDS], '#a': aTags, limit: 500, since },
       { kinds: [TIP_RECEIPT_KIND], '#a': aTags, limit: 300, since },
       { kinds: [REACTION_KIND], '#a': aTags, limit: 300, since },
       { kinds: [6, 16], '#a': aTags, limit: 100, since },
@@ -164,7 +164,7 @@ export function useStreamDiscovery(): UseStreamDiscoveryResult {
       if (!a) continue;
       const s = ensure(a);
 
-      if (ev.kind === LIVE_CHAT_KIND) {
+      if ((LIVE_CHAT_KINDS as readonly number[]).includes(ev.kind)) {
         s.chatCount++;
         let set = chatters.get(a);
         if (!set) { set = new Set(); chatters.set(a, set); }

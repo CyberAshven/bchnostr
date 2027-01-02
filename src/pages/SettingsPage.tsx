@@ -7,8 +7,12 @@ import { useTipWallet, type TipWallet } from '../hooks/useTipWallet';
 import { getBCHPrice } from '../hooks/useBCHPrice';
 import {
   loadStoredNsec, isNsecEncrypted, enableNsecEncryption,
-  disableNsecEncryption, changeNsecPin,
+  disableNsecEncryption, changeNsecPin, decodeNsec,
 } from '../lib/nsecSigner';
+import { exportNcryptsec } from '../lib/nip49';
+import { fetchRelayInfo, type RelayInfo } from '../lib/nip11';
+import { buildVanishTemplate, ALL_RELAYS, getVanishRelays } from '../lib/nip62';
+import { buildPaytoListTemplate } from '../lib/nipA3';
 import { validatePin } from '../lib/keyEncryption';
 import { uploadImage } from '../lib/imageUpload';
 import { qrDataUrl } from '../lib/qr';
@@ -418,6 +422,15 @@ function ProfileSettings({ user, updateProfile }: { user: any; updateProfile: (p
           created_at: Math.floor(Date.now() / 1000),
         });
       }
+
+      // NIP-A3 payment targets: publish the standard kind 10133 list for
+      // other clients alongside the app's legacy address lookup.
+      const paymentTargets: Array<{ type: string; address: string }> = [];
+      if (normalizedAddr) paymentTargets.push({ type: 'bitcoincash', address: normalizedAddr });
+      if (lud16.trim()) paymentTargets.push({ type: 'lightning', address: lud16.trim() });
+      // Always publish the replaceable list so clearing both fields clears the
+      // old kind 10133 event from relays.
+      await publish(buildPaytoListTemplate(paymentTargets));
 
       // Publish community wallet as kind 30078 with JSON content (address + split)
       if (normalizedCW) {
@@ -1668,6 +1681,107 @@ function SecuritySettings({ user }: { user: any }) {
 
       {/* BCH wallet key (WIF) PIN */}
       <WalletEncryptionSection tipWallet={tipWallet} variant="full" />
+
+      {/* NIP-62 request to vanish */}
+      <VanishSection />
+    </div>
+  );
+}
+
+// ── NIP-62 Request to Vanish ──────────────────────────────────────
+function VanishSection() {
+  const { publish } = useNostrPublish();
+  const [mode, setMode] = useState<'global' | 'relays'>('global');
+  const [selected, setSelected] = useState<string[]>([]);
+  const [reason, setReason] = useState('');
+  const [ack, setAck] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const configuredRelays = useMemo(() => {
+    try { return getRelays(); } catch { return []; }
+  }, []);
+
+  const toggleRelay = (url: string) => {
+    setSelected(prev => prev.includes(url) ? prev.filter(x => x !== url) : [...prev, url]);
+  };
+
+  const handleVanish = async () => {
+    setError(null);
+    setDone(null);
+    if (!ack) { setError('Confirm that you understand this requests permanent deletion from relays.'); return; }
+    const targets = mode === 'global' ? [ALL_RELAYS] : selected;
+    if (targets.length === 0) { setError('Select at least one relay.'); return; }
+    setBusy(true);
+    try {
+      const template = buildVanishTemplate({ relays: targets, reason });
+      if (getVanishRelays(template.tags).length === 0) throw new Error('No relay targets in vanish request');
+      await publish(template, mode === 'relays' ? { relays: selected } : undefined);
+      setDone(mode === 'global'
+        ? 'Global request to vanish published to your write relays.'
+        : `Request to vanish published to ${selected.length} relay${selected.length === 1 ? '' : 's'}.`);
+      setAck(false);
+      setReason('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not publish request to vanish.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/5 p-4">
+      <h3 className="font-semibold text-sm flex items-center gap-2 text-red-600 dark:text-red-400">
+        <AlertTriangle className="w-4 h-4" /> Request to Vanish (NIP-62)
+      </h3>
+      <p className="mt-1.5 text-xs text-muted-foreground leading-relaxed">
+        Ask relays to delete all your events and gift-wrapped messages. A global request uses the
+        special <code className="font-mono">ALL_RELAYS</code> tag and is broadcast to every configured
+        write relay. This cannot be undone on compliant relays.
+      </p>
+      <div className="mt-3 space-y-2">
+        <label className="flex items-center gap-2 text-xs cursor-pointer">
+          <input type="radio" checked={mode === 'global'} onChange={() => setMode('global')} />
+          All relays (broadcast)
+        </label>
+        <label className="flex items-center gap-2 text-xs cursor-pointer">
+          <input type="radio" checked={mode === 'relays'} onChange={() => setMode('relays')} />
+          Specific relays only
+        </label>
+        {mode === 'relays' && (
+          <div className="pl-5 space-y-1">
+            {configuredRelays.length === 0 && (
+              <p className="text-[11px] text-muted-foreground">No write relays configured.</p>
+            )}
+            {configuredRelays.map(url => (
+              <label key={url} className="flex items-center gap-2 text-[11px] font-mono cursor-pointer">
+                <input type="checkbox" checked={selected.includes(url)} onChange={() => toggleRelay(url)} />
+                <span className="truncate">{url}</span>
+              </label>
+            ))}
+          </div>
+        )}
+        <input
+          value={reason}
+          onChange={e => setReason(e.target.value)}
+          placeholder="Reason or legal notice (optional)"
+          className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-red-500/40"
+        />
+        <label className="flex items-start gap-2 text-[11px] text-muted-foreground cursor-pointer">
+          <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} className="mt-0.5" />
+          I understand this requests permanent deletion and relays may keep a bookkeeping record of the signed request.
+        </label>
+        {error && <p className="text-xs font-medium text-red-500">{error}</p>}
+        {done && <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">{done}</p>}
+        <button
+          onClick={handleVanish}
+          disabled={busy || !ack}
+          className="flex items-center gap-1.5 rounded-lg bg-red-500 px-3 py-2 text-xs font-bold text-white hover:bg-red-600 disabled:opacity-50"
+        >
+          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+          {busy ? 'Publishing…' : 'Publish request to vanish'}
+        </button>
+      </div>
     </div>
   );
 }
@@ -2203,9 +2317,33 @@ function WalletEncryptionSection({
 function YourKeys({ pubkey, loginMethod }: { pubkey: string; loginMethod?: string }) {
   const [showNsec, setShowNsec] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [ncryptPassword, setNcryptPassword] = useState('');
+  const [ncryptLogN, setNcryptLogN] = useState(16);
+  const [ncryptResult, setNcryptResult] = useState<string | null>(null);
+  const [ncryptError, setNcryptError] = useState<string | null>(null);
+  const [ncryptBusy, setNcryptBusy] = useState(false);
 
   const npub = nip19.npubEncode(pubkey);
   const storedNsec = loadStoredNsec();
+
+  const handleExportNcryptsec = async () => {
+    setNcryptError(null);
+    setNcryptResult(null);
+    if (!storedNsec) { setNcryptError('No local nsec to export.'); return; }
+    if (!ncryptPassword) { setNcryptError('Enter a password for the encrypted key.'); return; }
+    setNcryptBusy(true);
+    try {
+      // yield first so the spinner paints before scrypt runs
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      const encrypted = exportNcryptsec(decodeNsec(storedNsec), ncryptPassword, ncryptLogN, 2);
+      setNcryptResult(encrypted);
+      setNcryptPassword('');
+    } catch (e) {
+      setNcryptError(e instanceof Error ? e.message : 'Could not encrypt the key.');
+    } finally {
+      setNcryptBusy(false);
+    }
+  };
 
   const copyText = (text: string, field: string) => {
     navigator.clipboard.writeText(text).catch(() => {});
@@ -2272,6 +2410,58 @@ function YourKeys({ pubkey, loginMethod }: { pubkey: string; loginMethod?: strin
               This is your Nostr private key. Anyone who has it can control your account. Save it somewhere safe — a password manager, written down, or encrypted backup. If you lose it, your account is gone forever.
             </p>
           </div>
+
+          {/* NIP-49 password-encrypted key export */}
+          <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2">
+            <p className="text-xs font-semibold">Export password-encrypted key (NIP-49)</p>
+            <p className="text-[10px] text-muted-foreground">
+              Creates an <code className="font-mono">ncryptsec1…</code> key encrypted with scrypt and XChaCha20-Poly1305.
+              Keep the password separate from the backup.
+            </p>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={ncryptPassword}
+                onChange={e => { setNcryptPassword(e.target.value); setNcryptError(null); }}
+                placeholder="Backup password"
+                autoComplete="new-password"
+                className="flex-1 bg-background rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+              <select
+                value={ncryptLogN}
+                onChange={e => setNcryptLogN(Number(e.target.value))}
+                className="bg-background rounded-lg px-2 py-2 text-xs border border-border"
+                title="scrypt cost (higher is slower and stronger)"
+              >
+                <option value={16}>16 (64 MiB)</option>
+                <option value={17}>17 (128 MiB)</option>
+                <option value={18}>18 (256 MiB)</option>
+              </select>
+              <button
+                onClick={handleExportNcryptsec}
+                disabled={ncryptBusy || !ncryptPassword}
+                className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                {ncryptBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                {ncryptBusy ? 'Encrypting…' : 'Encrypt'}
+              </button>
+            </div>
+            {ncryptError && <p className="text-[11px] font-medium text-red-500">{ncryptError}</p>}
+            {ncryptResult && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">Encrypted backup</span>
+                  <button
+                    onClick={() => copyText(ncryptResult, 'ncryptsec')}
+                    className="text-[10px] text-primary hover:underline flex items-center gap-0.5"
+                  >
+                    {copiedField === 'ncryptsec' ? <><Check className="w-3 h-3" /> Copied</> : <><Copy className="w-3 h-3" /> Copy</>}
+                  </button>
+                </div>
+                <code className="block bg-background rounded-lg p-2 text-[10px] font-mono break-all">{ncryptResult}</code>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <div className="rounded-lg bg-muted/50 p-3">
@@ -2311,11 +2501,41 @@ function testRelayConnection(url: string): Promise<RelayStatus> {
   });
 }
 
+interface RelayInfoState {
+  loading: boolean;
+  info?: RelayInfo;
+  error?: string;
+}
+
 function RelaySettings() {
   const [relays, setRelays] = useState<{ url: string; read: boolean; write: boolean }[]>([]);
   const [newRelay, setNewRelay] = useState('');
   const [statuses, setStatuses] = useState<Record<string, RelayStatus>>({});
   const [testing, setTesting] = useState(false);
+  const [relayInfos, setRelayInfos] = useState<Record<string, RelayInfoState>>({});
+  const [openInfo, setOpenInfo] = useState<string | null>(null);
+
+  const loadRelayInfo = async (url: string, force = false) => {
+    setRelayInfos(prev => ({ ...prev, [url]: { ...prev[url], loading: true, error: undefined } }));
+    try {
+      const info = await fetchRelayInfo(url, force);
+      setRelayInfos(prev => ({ ...prev, [url]: { loading: false, info } }));
+    } catch (e) {
+      setRelayInfos(prev => ({
+        ...prev,
+        [url]: { loading: false, error: e instanceof Error ? e.message : 'Could not fetch relay information' },
+      }));
+    }
+  };
+
+  const toggleRelayInfo = (url: string) => {
+    if (openInfo === url) {
+      setOpenInfo(null);
+      return;
+    }
+    setOpenInfo(url);
+    if (!relayInfos[url]) void loadRelayInfo(url);
+  };
 
   useEffect(() => {
     try {
@@ -2464,10 +2684,22 @@ function RelaySettings() {
         {relays.length === 0 && (
           <p className="text-xs text-muted-foreground text-center py-4">No relays added yet.</p>
         )}
-        {relays.map(relay => (
-          <div key={relay.url} className="flex items-center gap-2 p-3 rounded-xl bg-muted/50 border border-border">
+        {relays.map(relay => {
+          const infoState = relayInfos[relay.url];
+          const info = infoState?.info;
+          const lim = info?.limitation;
+          return (
+          <React.Fragment key={relay.url}>
+          <div className="flex items-center gap-2 p-3 rounded-xl bg-muted/50 border border-border">
             {statusDot(relay.url) ?? <div className="w-2 h-2 rounded-full bg-muted-foreground/30 shrink-0" />}
             <span className="flex-1 text-xs font-mono truncate min-w-0" title={relay.url}>{relay.url}</span>
+            <button
+              onClick={() => toggleRelayInfo(relay.url)}
+              title="Relay information (NIP-11)"
+              className={`p-1.5 rounded-lg transition-colors ${openInfo === relay.url ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-primary hover:bg-primary/10'}`}
+            >
+              <Info className="w-3.5 h-3.5" />
+            </button>
             {/* R/W toggles */}
             <button
               onClick={() => toggleRead(relay.url)}
@@ -2483,7 +2715,77 @@ function RelaySettings() {
               <Trash2 className="w-3.5 h-3.5" />
             </button>
           </div>
-        ))}
+          {openInfo === relay.url && (
+            <div className="rounded-xl border border-border bg-background p-3 text-xs space-y-2">
+              {infoState?.loading && (
+                <p className="flex items-center gap-2 text-muted-foreground">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Fetching NIP-11 document…
+                </p>
+              )}
+              {infoState?.error && (
+                <div className="flex items-center gap-2 text-red-500">
+                  <span className="flex-1">{infoState.error}</span>
+                  <button onClick={() => loadRelayInfo(relay.url, true)} className="text-primary hover:underline">Retry</button>
+                </div>
+              )}
+              {info && !infoState?.loading && (
+                <>
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold text-sm">{info.name || relay.url.replace(/^wss:\/\//, '')}</p>
+                      {info.description && (
+                        <p className="text-[11px] text-muted-foreground whitespace-pre-line mt-0.5">{info.description}</p>
+                      )}
+                    </div>
+                    <button
+                      onClick={() => loadRelayInfo(relay.url, true)}
+                      title="Refresh relay information"
+                      className="p-1 rounded text-muted-foreground hover:text-primary"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
+                    {info.version && <span>Version: {info.version}</span>}
+                    {info.software && <span className="truncate max-w-full">Software: {info.software}</span>}
+                    {info.contact && <span className="truncate max-w-full">Contact: {info.contact}</span>}
+                    {lim?.auth_required && <span className="text-amber-600 dark:text-amber-400">Auth required</span>}
+                    {lim?.payment_required && <span className="text-amber-600 dark:text-amber-400">Payment required</span>}
+                    {lim?.max_limit !== undefined && <span>Max limit: {lim.max_limit}</span>}
+                    {lim?.min_pow_difficulty !== undefined && lim.min_pow_difficulty > 0 && <span>Min PoW: {lim.min_pow_difficulty}</span>}
+                  </div>
+                  {info.supported_nips && info.supported_nips.length > 0 && (
+                    <div>
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1">
+                        Supported NIPs ({info.supported_nips.length})
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {info.supported_nips.slice(0, 60).map(nip => (
+                          <span key={nip} className="px-1.5 py-0.5 rounded bg-muted text-[10px] font-mono">NIP-{nip}</span>
+                        ))}
+                        {info.supported_nips.length > 60 && (
+                          <span className="text-[10px] text-muted-foreground">+{info.supported_nips.length - 60} more</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {info.terms_of_service && (
+                    <a
+                      href={info.terms_of_service}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
+                    >
+                      Terms of service <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          </React.Fragment>
+          );
+        })}
       </div>
 
       {/* ── Test connections button ── */}

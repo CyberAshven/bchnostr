@@ -8,6 +8,11 @@ import { useAppContext } from '../hooks/useAppContext';
 import PostCard, { useCommunityGate, TipSocialProof, computeTipSummary } from '../components/PostCard';
 import { resolveTipTokens } from '../lib/tipTokens';
 import NoteContent from '../components/NoteContent';
+import ContentWarningGate from '../components/ContentWarningGate';
+import ChessPgnCard from '../components/ChessPgnCard';
+import CodeSnippetCard from '../components/CodeSnippetCard';
+import HighlightCard from '../components/HighlightCard';
+import { pictureGalleryContent } from '../lib/nip68';
 import BCHTipButton from '../components/BCHTipButton';
 import UserBadges from '../components/UserBadges';
 import EmojiPicker from '../components/EmojiPicker';
@@ -799,7 +804,7 @@ function ReplyThread({
     setLocalLiked(true);
     await publish({
       kind: 7, content: '+',
-      tags: [['e', event.id], ['p', event.pubkey]],
+      tags: [['e', event.id], ['p', event.pubkey], ['k', String(event.kind)]],
       created_at: Math.floor(Date.now() / 1000),
     });
   };
@@ -925,7 +930,19 @@ function ReplyThread({
           </div>
 
           {/* Post text */}
-          <NoteContent content={event.content} tags={event.tags} collapsible collapseHeight={560} />
+          <ContentWarningGate tags={event.tags}>
+            {event.kind === 64 ? (
+              <ChessPgnCard pgn={event.content} />
+            ) : event.kind === 1337 ? (
+              <CodeSnippetCard content={event.content} tags={event.tags} />
+            ) : event.kind === 9802 ? (
+              <HighlightCard content={event.content} tags={event.tags} />
+            ) : event.kind === 20 ? (
+              <NoteContent content={pictureGalleryContent(event) ?? event.content} tags={event.tags} kind={event.kind} collapsible collapseHeight={560} />
+            ) : (
+              <NoteContent content={event.content} tags={event.tags} kind={event.kind} collapsible collapseHeight={560} />
+            )}
+          </ContentWarningGate>
 
           {/* Translation */}
           {translation && (

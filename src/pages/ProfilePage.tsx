@@ -296,7 +296,7 @@ function BusinessProfilePanel({ pubkey }: { pubkey: string }) {
 
 function RepliesTab({ pubkey }: { pubkey: string }) {
   const { events: replies, loading } = useNostrQuery({
-    filters: [{ kinds: [1], authors: [pubkey], limit: 50 }],
+    filters: [{ kinds: [1, 20, 64, 1222, 1244, 1337, 9802], authors: [pubkey], limit: 50 }],
     enabled: true,
     allRelays: true,
   });
@@ -825,7 +825,7 @@ export default function ProfilePage() {
     // Include kind 1068 so the profile matches what the main feed shows
     // (the feed queries [1, 1068]); otherwise 1068 posts are visible in the
     // feed but missing on the author's own profile.
-    filters: pubkey ? [{ kinds: [1, 1068], authors: [pubkey], limit: PAGE_SIZE, ...(postUntil ? { until: postUntil } : {}) }] : [],
+    filters: pubkey ? [{ kinds: [1, 20, 64, 1068, 1222, 1244, 1337, 9802], authors: [pubkey], limit: PAGE_SIZE, ...(postUntil ? { until: postUntil } : {}) }] : [],
     enabled: !!pubkey,
     allRelays: true,
     extraRelays: authorWriteRelays,

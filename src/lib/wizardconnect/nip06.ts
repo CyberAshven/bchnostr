@@ -28,6 +28,7 @@
 
 import {
   initiateDappRelay,
+  type DappRelayOptions,
   type DappRelayResult,
   type Hdwalletv1Session,
   type ProtocolMessage,
@@ -219,11 +220,29 @@ const memoryStorage = (): StorageLike => {
   };
 };
 
+/** Comma-separated relay override for local interop tests and self-hosting. */
+function configuredRelayUrls(): string[] | undefined {
+  const raw = import.meta.env.VITE_WIZARDCONNECT_RELAY_URLS;
+  if (typeof raw !== 'string') return undefined;
+  const urls = raw
+    .split(',')
+    .map((url) => url.trim())
+    .filter((url) => /^wss?:\/\//i.test(url));
+  return urls.length > 0 ? urls : undefined;
+}
+
 function defaultDeps(): WizardConnectSessionDeps {
   return {
     createManager: (dappName, dappIcon) =>
       new DappConnectionManager(dappName, dappIcon, { session: false }),
-    initiateRelay: (callback, options) => initiateDappRelay(callback, options ?? {}),
+    initiateRelay: (callback, options) => {
+      const explicitRelayUrls = configuredRelayUrls();
+      const relayOptions: DappRelayOptions = {
+        ...(options ?? {}),
+        ...(explicitRelayUrls ? { explicitRelayUrls } : {}),
+      };
+      return initiateDappRelay(callback, relayOptions);
+    },
     storage: typeof localStorage !== 'undefined' ? localStorage : memoryStorage(),
     iconUrl: () =>
       typeof window === 'undefined' ? '' : `${window.location.origin}/icons/icon-512x512.png`,

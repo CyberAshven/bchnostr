@@ -19,7 +19,8 @@ standard kind.
 | 14 | NIP-17 | Private DMs (also used for P2P trade chat) |
 | 1063 | NIP-94 | File metadata |
 | 1111 | NIP-22 | Community posts (comments) |
-| 1311 | NIP-53 | Live chat messages |
+| 9 | NIP-C7 | Live chat messages (current standard) |
+| 1311 | NIP-53 | Legacy live chat messages (still read) |
 | 1808 | — | Music tracks (used for BCH Radio tracks) |
 | 1985 | NIP-32 | Labels (used for campaign ratings) |
 | 4550 | NIP-72 | Community post approvals |
@@ -56,11 +57,12 @@ a single-letter, relay-indexable **`["t", "bchnostr"]`** tag. **BCHNostr is
 about more than Bitcoin Cash**, so the main community feed does not require a BCH
 *topic* hashtag — it is built from the union of:
 
-- `{ kinds: [1, 1068], "#t": ["bchnostr"] }` — everything posted *from*
-  BCHNostr, regardless of topic (the primary community signal);
-- `{ kinds: [1, 1068], "#t": ["bch"|"bitcoincash"|"cashtokens"] }` — BCH-tagged
-  posts from *any* Nostr client, so the wider BCH conversation still surfaces
-  even when it originates outside BCHNostr;
+- `{ kinds: [1, 20, 64, 1068, 1222, 1244, 1337, 9802], "#t": ["bchnostr"] }` —
+  everything posted *from* BCHNostr, regardless of topic (the primary
+  community signal);
+- `{ kinds: [1, 20, 64, 1068, 1222, 1244, 1337, 9802], "#t": ["bch"|"bitcoincash"|"cashtokens"] }` —
+  BCH-tagged posts from *any* Nostr client, so the wider BCH conversation
+  still surfaces even when it originates outside BCHNostr;
 - the logged-in user's own recent posts, so they never disappear.
 
 Consequently the composer **no longer stamps `#bch` / `#bitcoincash` on every
@@ -2132,11 +2134,14 @@ client implements in this repository.
 | NIP-01 | Yes | Events, filters, subscriptions, OK/CLOSE/EOSE handling; `useNostrQuery`, `useNostrPublish`. |
 | NIP-02 | Yes | Kind 3 follow lists. |
 | NIP-04 | Legacy | Old kind 4 direct messages stay readable in Messages and are marked old kind 4 (NIP-04); WebRTC room signals still use NIP-04. New private messages never send kind 4. |
-| NIP-05 | Yes | Local directory verification, signed live grants, directory-only badge (`nip05verify.ts`). Search also resolves decentralized names directly from the browser: Namecoin `.bit`, ENS `.eth` (`nostr` text record and ENSIP-9 coinType 1237), Unstoppable Domains TLDs via UNS ProxyReader, and Handshake via `_nostr` and root TXT records (`src/lib/decentralizedNames.ts`). |
-| NIP-06 | Yes | WizardConnect `nostr_nip06` derives at `m/44'/1237'/0'/0/0`; the key stays in the wallet. |
+| NIP-05 | Yes | Local directory verification, signed live grants, directory-only badge (`nip05verify.ts`). Search also resolves decentralized names directly from the browser: Namecoin `.bit`, ENS `.eth` (`nostr` text record and ENSIP-9 coinType 1237), Unstoppable Domains TLDs via UNS ProxyReader, Handshake via `_nostr` and root TXT records, OpenNIC TLDs via DoH, Emercoin/EmerDNS zones via OpenNIC Tier2 DoH, and Solana Name Service `.sol` records via JSON-RPC (`src/lib/decentralizedNames.ts`, `src/lib/decentralized/dnsTxt.ts`, `opennic.ts`, `emercoin.ts`, `sns.ts`). |
+| NIP-06 | Yes | WizardConnect `nostr_nip06` derives at `m/44'/1237'/0'/0/0`; the key stays in the wallet. The local WizardConnect signer page (`test-wallet/`) exercises the extension in `npm run test:wizardconnect`: Chromium drives pairing, publish of the test note, and relay readback after reload. |
 | NIP-07 | Yes | `window.nostr` signer interface for nsec, extensions and business identities. |
 | NIP-09 | Yes | Kind 5 deletion requests. |
 | NIP-10 | Yes | Reply/root `e` tags and thread views. |
+| NIP-11 | Yes | Relay Settings fetches NIP-11 documents and shows name, description, supported NIPs, limits, minimum PoW and terms (`nip11.ts`). |
+| NIP-13 | Yes | Opt-in composer difficulty (8–16 bits). Mining runs in a Web Worker with progress and a 2 second timeout; the publisher refuses an unmet target. Relay minimum PoW is shown from NIP-11 (`nip13.ts`, `powWorker.ts`). |
+| NIP-14 | Yes | Subject tag in post options, shown above note content and copied on inline replies (`nip14.ts`). |
 | NIP-17 | Yes | 1:1 private messages in Messages and Exchange trade chat: kind 14 rumor in NIP-59 seal/gift wrap, NIP-44 v2 encryption, kind 10050 DM relay list, and the Paytaca discovery relay; old kind 4 messages stay readable and are marked old kind. Interop vectors and a local relay exchange with OPTN Wallet and Paytaca NIP-17 code pass (`src/lib/nip17.ts`, `src/lib/nip17Relay.ts`). |
 | NIP-18 | Yes | Kind 6 / 16 reposts. |
 | NIP-19 | Yes | `npub`, `nsec`, `note`, `nevent`, `nprofile`, `naddr` and cashaddr handling through nostr-tools. |
@@ -2145,25 +2150,40 @@ client implements in this repository.
 | NIP-23 | Yes | Kind 30023 long-form articles and drafts. |
 | NIP-25 | Yes | Kind 7 reactions. |
 | NIP-27 | Yes | `nostr:` mentions and event references in notes. |
+| NIP-30 | Yes | `emoji` tags parsed and `:shortcode:` replaced with custom emoji images in note content (`nip30.ts`). |
 | NIP-32 | Yes | Kind 1985 labels and NIP-32 content origin labels. |
+| NIP-36 | Yes | Content warning tag in post options, click-to-reveal gate on notes and sensitive preview markers (`nip36.ts`). |
+| NIP-37 | Yes | Kind 31234 draft wraps, kind 1234 checkpoints and kind 10013 private relay lists; composer can save an encrypted draft to relays (`nip37.ts`). |
 | NIP-40 | Yes | `expiration` tags for expiring ad/boost events. |
 | NIP-42 | Yes | Relay AUTH challenges (kind 22242) are signed and answered; auth-required publish and REQ flows resend after AUTH completes (`relayAuth.ts`, relay pool, publish sockets and MLS pool). |
 | NIP-44 | Yes | Versioned encrypted payloads through the active signer. |
+| NIP-45 | Yes | `COUNT` transport with approximate counts and HyperLogLog parsing, merging and offset helpers; follower totals use relay COUNT when available (`nip45.ts`, `nip45Client.ts`, `useNostrCount.ts`). |
 | NIP-46 | Yes | Bunker remote signer login and session signer. |
+| NIP-49 | Yes | `ncryptsec` export in Your Keys with NFKC password normalization and selectable scrypt cost 16–18 (`nip49.ts`). |
 | NIP-50 | Yes | Full-text profile and post search over NIP-50 relays. |
 | NIP-51 | Yes | Kind 10000 mute list, 10003 bookmarks, 30005 playlists. |
 | NIP-52 | Yes | Calendar date/time events (31922/31923) and RSVPs (31925). |
-| NIP-53 | Yes | Live streams (30311), live chat (1311), rooms (30312) and presence (10312). |
+| NIP-53 | Yes | Live streams (30311), legacy live chat (1311, still read), rooms (30312) and presence (10312); new chat messages use NIP-C7 kind 9. |
 | NIP-55 | Yes | Amber signing callbacks and Android signer flow. |
 | NIP-56 | Partial | Kind 1984 reports for operator moderation; community flags use the app's 7687 flags. |
 | NIP-57 | Partial | Kind 9735 receipts used for BCH tips/pledges; Lightning zaps are not offered. |
 | NIP-58 | Yes | Kind 8 / 30009 badge awards and definitions. |
 | NIP-59 | Yes | Gift wrap (kind 13 seal, 1059 wrap) for private messages, MLS welcomes and private MLS group events. |
+| NIP-62 | Yes | Kind 62 request to vanish in Security, with global `ALL_RELAYS` broadcast or selected relay targets and confirmation (`nip62.ts`). |
+| NIP-64 | Yes | Chess PGN events (kind 64) published from `/chess` and rendered by `ChessPgnCard` (`nip64.ts`). |
 | NIP-65 | Yes | Kind 10002 relay list read/write configuration. |
+| NIP-67 | Yes | EOSE completeness hints (`finish`, `more`, `auth`) parsed in the relay query hook; `hasMore` is exposed and unknown hints are ignored (`nip67.ts`). |
+| NIP-68 | Yes | Picture-first kind 20 composer option with validated image MIME types and `imeta` tags (`nip68.ts`). |
+| NIP-69 | Yes | Exchange mirrors P2P orders as kind 38383 peer-to-peer order events (`nip69.ts`). |
+| NIP-70 | Yes | Protected `["-"]` tag in post options. Publishing answers relay AUTH before resend, and reposts of protected events do not embed the event JSON (`nip70.ts`). |
 | NIP-71 | Yes | Addressable video events (34235 / 34236). |
 | NIP-72 | Yes | Kind 34550 communities and kind 4550 approvals/removals. |
 | NIP-73 | Yes | External content ids for podcasts, videos and merchant campaigns. |
+| NIP-77 | Yes | Negentropy v1 sync helpers (`negentropy.ts`, `nip77.ts`): in-memory set reconciliation and `NEG-OPEN`/`NEG-MSG`/`NEG-CLOSE` relay sync. |
 | NIP-78 | Yes | Kind 30078 application data (feature keys listed above), plus the best-effort legacy Paytaca MLS envelope and `paytaca:mls-key-package` lookup. Relays following the 2026-09 NIP-78 AUTH rule may serve 30078 only to the author; native chat and MLS use dedicated kinds. |
+| NIP-82 | Yes | Software application, release, asset, curation set, certificate identity proof and app relay list templates (`nip82.ts`). |
+| NIP-84 | Yes | Highlight action on posts (kind 9802) and `HighlightCard` rendering with source, author and comment metadata (`nip84.ts`). |
+| NIP-85 | Yes | Trusted assertions (30382/30383/30384/30385) and provider lists (kind 10040) including NIP-44 private entries (`nip85.ts`). |
 | NIP-88 | Yes | Polls (1068) and votes (1018). |
 | NIP-89 | Yes | `client` tag on authored content events. |
 | NIP-92 | Yes | `imeta` media attachments. |
@@ -2171,7 +2191,28 @@ client implements in this repository.
 | NIP-96 | Yes | HTTP file storage upload flow (kept beside Blossom). |
 | NIP-98 | Yes | Kind 27235 HTTP auth for uploads. |
 | NIP-99 | Yes | Kind 30402 classified listings. |
+| NIP-A0 | Yes | Voice messages (kind 1222 root, 1244 NIP-22 reply) in the composer, up to 60 seconds with a direct audio URL (`nipA0.ts`). |
+| NIP-A3 | Yes | Payment targets (kind 10133 `payto` tags) published on profile save alongside the app's existing address fields (`nipA3.ts`). |
+| NIP-A4 | Yes | Public messages (kind 24) composer option with recipient `p` tags and no `e` tags (`nipA4.ts`). |
 | NIP-B7 | Yes | Blossom uploads and blob URLs (BUD-02 kind 24242 auth). |
-| NIP-EE / Marmot | Yes | Open and private MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events for open groups, gift-wrapped kind 445 rumors to each member for private groups (capped at 8 members), unsigned kind 9 payloads with the NIP-01 id (inbound kind 15 payloads are parsed), OPTN 0xF2F1 account-identity proof generation (raw-key signers) and peer verification, current Paytaca NIP-44 exporter kind 445 and Paytaca text credentials, plus the legacy Paytaca kind 30078 envelope (30117/30118/30119) and both `paytaca:mls-key-package` / `paytaca:mls-kp` key package forms as best effort (`src/lib/mls/engine.ts`, `identityProof.ts`). Interop vectors and local relay tests with OPTN and Paytaca code pass. NIP-EE is now marked unrecommended in favor of the adopted Marmot profile; Marmot v2 proof 0x8009 and 442 PQ welcomes are not implemented yet. |
+| NIP-C0 | Yes | Code snippet events (kind 1337) composer option and `CodeSnippetCard` rendering of language, file and dependency metadata (`nipC0.ts`). |
+| NIP-C7 | Yes | Live chat publishes kind 9; replies quote the parent with a `q` tag and a `nostr:nevent` reference. Legacy kind 1311 messages stay readable (`streamCredentials.ts`, `LiveChatPanel.tsx`, `SuperChatModal.tsx`). |
+| NIP-F4 | Yes | Podcasts: kind 10154 show, kind 10064 authored shows, kind 54 episodes and kind 10054 favorites. Creator Studio mirrors show metadata and favorites, and discovery reads standard events alongside the legacy kind 30078 show (`nipF4.ts`, `usePodcast.ts`, `PodcastSetup.tsx`). |
+| NIP-EE / Marmot | Yes | Open and private MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events for open groups, gift-wrapped kind 445 rumors to each member for private groups (capped at 8 members), unsigned kind 9 payloads with the NIP-01 id (inbound kind 15 payloads are parsed), OPTN 0xF2F1 account-identity proof generation (raw-key signers) and peer verification, current Paytaca NIP-44 exporter kind 445 and Paytaca text credentials, plus the legacy Paytaca kind 30078 envelope (30117/30118/30119) and both `paytaca:mls-key-package` / `paytaca:mls-kp` key package forms as best effort (`src/lib/mls/engine.ts`, `identityProof.ts`). Marmot v2 adds the 0x8009 account-identity proof v2, hybrid 0x8011 ML-DSA-44 proof v3, 0x8014 MLKEM768-X25519 welcome-wrap keys, kind 442 HPKE post-quantum welcome rumour + NIP-59 wrap, 0x8004 routing component decode/encode, deterministic secondary suite slots and app-data-dictionary helpers. Engine selection uses 30443-only slots for v2, persists wrap keys, publishes/ingests kind 442 welcomes, requests the 0x8004 routing group context from `/groups`, and separates key-package, inbox and group relay pools (`marmotV2.ts`, `marmotV2.test.ts`, `marmotV2Engine.test.ts`). Interop vectors and local relay tests with OPTN and Paytaca code pass. NIP-EE is marked unrecommended in favor of the adopted Marmot profile. |
 
-Not implemented in this client: NIP-11 relay info UI, NIP-13 proof of work, NIP-14 subject, NIP-30 custom emoji, NIP-36 content warning, NIP-37 draft wraps, NIP-45 COUNT requests, NIP-47 Nostr Wallet Connect, NIP-49 `ncryptsec` export, NIP-60/61 Cashu, NIP-62 request to vanish, NIP-64 chess PGN events, NIP-67 EOSE hints, NIP-68 picture-first feeds, NIP-69 P2P order events, NIP-70 protected events, NIP-75 zap goals, NIP-77 negentropy, NIP-82 software applications, NIP-84 highlights, NIP-85 trusted assertions, NIP-87 Cashu/Fedimint discovery, NIP-A0 voice messages, NIP-A3 payto, NIP-A4 public messages, NIP-C0 code snippets, NIP-C7 chats and NIP-F4 podcasts.
+### Rust core and browser test
+
+- `rust/chat_core` is the bounded Marmot/NIP-EE chat state core: hex and
+  size validation (64 KiB content, 300 s future skew, 90-day age), dedupe by
+  event id, author-scoped kind 1009 edits, reactions keyed by target with a
+  256 cap, 512-message history eviction, thread lookup, kind 445 `h` /
+  `expiration` tag cardinality and kind 30443 slot validation, with 8 unit
+  tests. `npm run test:rust` runs it with `rust/missions_math` (15 tests).
+- `npm run test:wizardconnect` is the committed browser test for NIP-06 login
+  and publishing: it serves the app with Vite, runs a loopback TLS Nostr relay,
+  drives Chromium over CDP, connects the local WizardConnect signer page, signs
+  and publishes `Hello World from NIP-06 on BCHNostr using WizardConnect`, then
+  clears the local cache, reloads, and checks the note is rendered from the
+  relay.
+
+Intentionally not implemented because they do not fit BCH: NIP-47 Nostr Wallet Connect (Lightning), NIP-57 Lightning zaps (kind 9735 receipts are still used for BCH tips and pledges), NIP-60/61 Cashu wallets and nutzaps (Bitcoin ecash), NIP-75 zap goals (Lightning) and NIP-87 Cashu/Fedimint discovery (Bitcoin ecash).

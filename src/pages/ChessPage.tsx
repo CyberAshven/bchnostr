@@ -16,6 +16,7 @@ import {
   isInCheck, sqToAlg, moveToUCI, parseUCI, pieceSymbol, file, rank, sq,
   toFEN,
 } from '../lib/chess';
+import { buildPgn, type PgnResult } from '../lib/nip64';
 
 // ── Nostr event kinds for chess ─────────────────────────────────
 // We use kind 1 with specific hashtags so games are discoverable
@@ -49,6 +50,44 @@ interface ActiveGame {
   state: GameState;
   result: GameResult;
   myColor: Color;
+}
+
+function chessPgnResult(result: GameResult, winner?: Color): PgnResult {
+  if (result === 'resign' || result === 'checkmate' || result === 'timeout') {
+    if (winner === 'w') return '1-0';
+    if (winner === 'b') return '0-1';
+  }
+  if (result === 'stalemate' || result === 'draw-50' || result === 'draw-repetition' || result === 'draw-material') {
+    return '1/2-1/2';
+  }
+  return '*';
+}
+
+function buildChessEvent(game: ActiveGame, state: GameState, pgnResult: PgnResult) {
+  const date = new Date(state.moves.length > 0 ? Date.now() : Date.now()).toISOString().slice(0, 10).replace(/-/g, '.');
+  const pgn = buildPgn({
+    headers: {
+      Event: 'BCH Chess',
+      Site: 'https://bchnostr.com/chess',
+      Date: date,
+      White: game.white,
+      Black: game.black,
+      Result: pgnResult,
+    },
+    moves: state.moves.map((m) => m.san || '').filter(Boolean),
+    result: pgnResult,
+  });
+  return {
+    kind: 64,
+    content: pgn,
+    tags: [
+      ['alt', `Chess game: ${game.white.slice(0, 8)} vs ${game.black.slice(0, 8)} (${pgnResult})`],
+      ['p', game.white],
+      ['p', game.black],
+      ['e', game.challengeId],
+    ],
+    created_at: Math.floor(Date.now() / 1000),
+  };
 }
 
 // ── Main Page ──────────────────────────────────────────────────
@@ -602,6 +641,13 @@ function GameView({ game, setGame, onBack }: {
         ],
         created_at: Math.floor(Date.now() / 1000),
       });
+      if (result) {
+        const winner: Color | undefined = result === 'checkmate' ? (newState.turn === 'w' ? 'b' : 'w') : undefined;
+        const pgnResult = chessPgnResult(result, winner);
+        if (pgnResult !== '*') {
+          await publish(buildChessEvent(game, newState, pgnResult));
+        }
+      }
 
       // Refetch after a short delay so the move propagates to relays
       // and the opponent's polling picks it up faster
@@ -633,6 +679,8 @@ function GameView({ game, setGame, onBack }: {
         ],
         created_at: Math.floor(Date.now() / 1000),
       });
+      const winner: Color = game.myColor === 'w' ? 'b' : 'w';
+      await publish(buildChessEvent(game, game.state, chessPgnResult('resign', winner)));
       setTimeout(() => refetchResign(), 1000);
     } catch {}
   };

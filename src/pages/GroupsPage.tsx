@@ -96,6 +96,7 @@ export default function GroupsPage() {
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupMembers, setNewGroupMembers] = useState('');
   const [newGroupVisibility, setNewGroupVisibility] = useState<'private' | 'open'>('private');
+  const [newGroupLegacyCompatible, setNewGroupLegacyCompatible] = useState(false);
   const [inviteInput, setInviteInput] = useState('');
   const [messageText, setMessageText] = useState('');
   const [membersOpen, setMembersOpen] = useState(false);
@@ -223,7 +224,10 @@ export default function GroupsPage() {
     setError('');
     setNotice('');
     try {
-      const record = await createMlsGroup(user.pubkey, name, '', [], { visibility: newGroupVisibility });
+      const record = await createMlsGroup(user.pubkey, name, '', [], {
+        visibility: newGroupVisibility,
+        marmotV2: !newGroupLegacyCompatible,
+      });
       setGroups(await loadMlsGroups(user.pubkey));
       setSelectedId(record.nostrGroupIdHex);
       setNewGroupName('');
@@ -394,6 +398,17 @@ export default function GroupsPage() {
                   ? 'Gift-wrapped to each member; relays do not see a group id.'
                   : 'Group events are published on relays with an opaque h tag.'}
               </p>
+              <label className="flex items-start gap-2 text-[10px] text-muted-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newGroupLegacyCompatible}
+                  onChange={(e) => setNewGroupLegacyCompatible(e.target.checked)}
+                  className="rounded border-border mt-0.5"
+                />
+                <span>
+                  Legacy-compatible group (for Paytaca/OPTN members; omits the Marmot v2 app-data extension)
+                </span>
+              </label>
               <textarea
                 value={newGroupMembers}
                 onChange={(e) => setNewGroupMembers(e.target.value)}

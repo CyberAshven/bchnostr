@@ -1,5 +1,5 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
-import { Image, Send, X, Smile, BarChart3, Film, Loader2, Camera, AlertCircle, User, AtSign, Share2, Mic, MicOff, Play, Pause, Music, Shield, Clock, CalendarClock, Link2, MoreHorizontal, Sparkles, PenTool, CameraIcon, Tag, Check } from 'lucide-react';
+import { Image, Send, X, Smile, BarChart3, Film, Loader2, Camera, AlertCircle, User, AtSign, Share2, Mic, MicOff, Play, Pause, Music, Shield, Clock, CalendarClock, Link2, MoreHorizontal, Sparkles, PenTool, CameraIcon, Tag, Check, Settings2 } from 'lucide-react';
 import { nip19, getEventHash } from 'nostr-tools';
 
 import { useAppContext } from '../hooks/useAppContext';
@@ -14,9 +14,25 @@ import CrossPostModal from './CrossPostModal';
 import EmojiPicker from './EmojiPicker';
 import GifPicker from './GifPicker';
 import { schedulePost, formatScheduledTime, getSchedulePresets } from '../lib/scheduledPosts';
+import { buildSubjectTag } from '../lib/nip14';
+import { buildContentWarningTags } from '../lib/nip36';
+import { buildProtectedTag } from '../lib/nip70';
+import { createDraftWrap } from '../lib/nip37';
+import type { Nip44Signer } from '../lib/giftwrap';
+import { buildVoiceEventTemplate, VOICE_MAX_DURATION_SECONDS } from '../lib/nipA0';
+import { buildPictureEventTemplate, PICTURE_MIME_TYPES, type PictureMimeType } from '../lib/nip68';
+import { buildCodeSnippetTemplate, defaultSnippetExtension } from '../lib/nipC0';
+import { buildPublicMessageTemplate } from '../lib/nipA4';
 
 interface ComposerProps {
-  replyTo?: { id: string; pubkey: string; rootId?: string };
+  replyTo?: {
+    id: string;
+    pubkey: string;
+    kind?: number;
+    rootId?: string;
+    rootPubkey?: string;
+    rootKind?: number;
+  };
   onPublished?: () => void;
   placeholder?: string;
 }
@@ -124,6 +140,25 @@ function looksLikeCameraFile(file: File): boolean {
 /** Source type for each attachment — helps with auto-labeling */
 type AttachmentSource = 'camera' | 'file-picker' | 'gif-picker' | 'clipboard' | 'recording' | 'unknown';
 
+function guessedPictureMime(url: string, mime?: string): PictureMimeType {
+  // Uploaded URLs carry the processed extension (compression turns large
+  // PNG/GIF/WebP images into JPEG), so prefer that over the original file type.
+  const lower = url.toLowerCase().split(/[?#]/)[0];
+  const byUrl = lower.endsWith('.png') ? 'image/png'
+    : lower.endsWith('.gif') ? 'image/gif'
+      : lower.endsWith('.webp') ? 'image/webp'
+        : lower.endsWith('.avif') ? 'image/avif'
+          : lower.endsWith('.apng') ? 'image/apng'
+            : lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg'
+              : undefined;
+  if (byUrl) return byUrl;
+  const declared = mime?.toLowerCase().split(';')[0].trim();
+  if (declared && (PICTURE_MIME_TYPES as readonly string[]).includes(declared)) {
+    return declared as PictureMimeType;
+  }
+  return 'image/jpeg';
+}
+
 /** Detect the origin of a media file */
 async function detectMediaSource(file: File): Promise<AttachmentSource> {
   // Check EXIF first — most reliable signal
@@ -149,6 +184,16 @@ interface DraftData {
   pollOptions?: string[];
   showPoll?: boolean;
   contentLabels?: ContentLabel[];
+  subject?: string;
+  contentWarning?: string;
+  hasContentWarning?: boolean;
+  powDifficulty?: number;
+  protectedEvent?: boolean;
+  pictureFirst?: boolean;
+  codeSnippet?: boolean;
+  snippetLanguage?: string;
+  snippetName?: string;
+  publicMessage?: boolean;
   savedAt: number; // timestamp for staleness checks
 }
 
@@ -204,13 +249,83 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
   const [draftRestored, setDraftRestored] = useState(() => !!initialDraft?.text?.trim() || !!(initialDraft?.attachments?.length));
   const [publishing, setPublishing] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
-  const [attachments, setAttachments] = useState<{ url: string; type: 'image' | 'video' | 'audio'; name?: string }[]>(
+  const [attachments, setAttachments] = useState<{ url: string; type: 'image' | 'video' | 'audio'; name?: string; mime?: string }[]>(
     () => initialDraft?.attachments || []
   );
   const [showGifPicker, setShowGifPicker] = useState(false);
   const [showPollCreator, setShowPollCreator] = useState(() => !!initialDraft?.showPoll);
   const [contentLabels, setContentLabels] = useState<ContentLabel[]>(() => initialDraft?.contentLabels || []);
   const [showLabelPicker, setShowLabelPicker] = useState(false);
+  const [showPostOptions, setShowPostOptions] = useState(false);
+  const [subject, setSubject] = useState(() => initialDraft?.subject || '');
+  const [hasContentWarning, setHasContentWarning] = useState(() => !!initialDraft?.hasContentWarning);
+  const [contentWarning, setContentWarning] = useState(() => initialDraft?.contentWarning || '');
+  const [powDifficulty, setPowDifficulty] = useState(() => Math.min(16, initialDraft?.powDifficulty ?? 0));
+  const [protectedEvent, setProtectedEvent] = useState(() => !!initialDraft?.protectedEvent);
+  const [draftWrapBusy, setDraftWrapBusy] = useState(false);
+  const [draftWrapStatus, setDraftWrapStatus] = useState<string | null>(null);
+  const [pictureFirst, setPictureFirst] = useState(() => !!initialDraft?.pictureFirst);
+  const [codeSnippet, setCodeSnippet] = useState(() => !!initialDraft?.codeSnippet);
+  const [snippetLanguage, setSnippetLanguage] = useState(() => initialDraft?.snippetLanguage || 'javascript');
+  const [snippetName, setSnippetName] = useState(() => initialDraft?.snippetName || '');
+  const [publicMessage, setPublicMessage] = useState(() => !!initialDraft?.publicMessage);
+  const [voiceAttachmentUrl, setVoiceAttachmentUrl] = useState<string | null>(null);
+  const [voiceDuration, setVoiceDuration] = useState(0);
+  const resetPostOptions = useCallback(() => {
+    setSubject('');
+    setHasContentWarning(false);
+    setContentWarning('');
+    setPowDifficulty(0);
+    setProtectedEvent(false);
+    setShowPostOptions(false);
+    setDraftWrapStatus(null);
+    setPictureFirst(false);
+    setCodeSnippet(false);
+    setSnippetName('');
+    setPublicMessage(false);
+    setVoiceAttachmentUrl(null);
+    setVoiceDuration(0);
+  }, []);
+
+  const handleSaveDraftWrap = async () => {
+    if (!user || (!content.trim() && attachments.length === 0)) return;
+    const signer = (window as unknown as { nostr?: Nip44Signer }).nostr;
+    if (!signer?.nip44?.encrypt) {
+      setDraftWrapStatus('This signer does not support NIP-44 encryption.');
+      return;
+    }
+    setDraftWrapBusy(true);
+    setDraftWrapStatus(null);
+    try {
+      const draftTags: string[][] = [];
+      if (replyTo) {
+        draftTags.push(['e', replyTo.id, '', 'reply']);
+        draftTags.push(['p', replyTo.pubkey]);
+      }
+      const subjectTag = buildSubjectTag(subject);
+      if (subjectTag) draftTags.push(subjectTag);
+      if (hasContentWarning) draftTags.push(...buildContentWarningTags(contentWarning));
+      if (protectedEvent) draftTags.push(buildProtectedTag());
+      attachments.forEach(att => draftTags.push(['imeta', `url ${att.url}`]));
+      const mediaUrls = attachments.map(att => att.url).join('\n');
+      const draftContent = content.trim() && mediaUrls ? `${content}\n\n${mediaUrls}` : (content || mediaUrls);
+      const draft = {
+        kind: 1,
+        pubkey: user.pubkey,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: draftTags,
+        content: draftContent,
+      };
+      const identifier = replyTo ? `reply-${replyTo.id}` : 'compose';
+      const wrap = await createDraftWrap(draft, signer, { identifier });
+      await publish(wrap);
+      setDraftWrapStatus('Encrypted draft saved to relays (NIP-37).');
+    } catch (e) {
+      setDraftWrapStatus(e instanceof Error ? e.message : 'Could not save encrypted draft.');
+    } finally {
+      setDraftWrapBusy(false);
+    }
+  };
   // Track where attachments came from for auto-labeling
   const [attachmentSources, setAttachmentSources] = useState<AttachmentSource[]>([]);
   // Auto-suggestion banner state: shown once when a camera photo is detected
@@ -298,14 +413,24 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
       pollOptions: showPollRef.current ? pollOptionsRef.current : undefined,
       showPoll: showPollRef.current || undefined,
       contentLabels: contentLabelsRef.current.length > 0 ? contentLabelsRef.current : undefined,
+      subject: subject.trim() || undefined,
+      hasContentWarning: hasContentWarning || undefined,
+      contentWarning: hasContentWarning ? contentWarning : undefined,
+      powDifficulty: powDifficulty > 0 ? powDifficulty : undefined,
+      protectedEvent: protectedEvent || undefined,
+      pictureFirst: pictureFirst || undefined,
+      codeSnippet: codeSnippet || undefined,
+      snippetLanguage: codeSnippet ? snippetLanguage : undefined,
+      snippetName: codeSnippet && snippetName.trim() ? snippetName.trim() : undefined,
+      publicMessage: publicMessage || undefined,
       savedAt: Date.now(),
     }, replyTo?.id);
-  }, [replyTo?.id]);
+  }, [replyTo?.id, subject, hasContentWarning, contentWarning, powDifficulty, protectedEvent, pictureFirst, codeSnippet, snippetLanguage, snippetName, publicMessage]);
 
   useEffect(() => {
     const timer = setTimeout(saveDraftNow, 500);
     return () => clearTimeout(timer);
-  }, [content, attachments, pollOptions, showPollCreator, contentLabels, saveDraftNow]);
+  }, [content, attachments, pollOptions, showPollCreator, contentLabels, subject, hasContentWarning, contentWarning, powDifficulty, protectedEvent, pictureFirst, codeSnippet, snippetLanguage, snippetName, publicMessage, saveDraftNow]);
 
   // Immediate save on unmount — prevents losing the last edit if the user
   // navigates away within the 500ms debounce window.
@@ -680,6 +805,17 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
   }, [linkUrl, linkText, content]);
 
   // ── Mic recording ─────────────────────────────────────────────────
+  const recordSecondsRef = useRef(0);
+  const stopRecording = () => {
+    if (recordSecondsRef.current > 0) setVoiceDuration(recordSecondsRef.current);
+    recordSecondsRef.current = 0;
+    mediaRecorderRef.current?.stop();
+    mediaRecorderRef.current = null;
+    if (recordTimerRef.current) { clearInterval(recordTimerRef.current); recordTimerRef.current = null; }
+    setRecording(false);
+    setRecordSeconds(0);
+  };
+
   const startRecording = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -697,7 +833,8 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
         setUploadProgress(0);
         try {
           const url = await uploadAudio(file, setUploadProgress);
-          setAttachments(prev => [...prev, { url, type: 'audio', name: file.name }]);
+          setAttachments(prev => [...prev, { url, type: 'audio', name: file.name, mime: mimeType }]);
+          setVoiceAttachmentUrl(url);
         } catch (err) {
           setUploadError(err instanceof UploadSizeError
             ? { message: err.message, upgradeUrl: err.upgradeUrl }
@@ -710,19 +847,17 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
       mr.start();
       mediaRecorderRef.current = mr;
       setRecording(true);
+      recordSecondsRef.current = 0;
       setRecordSeconds(0);
-      recordTimerRef.current = setInterval(() => setRecordSeconds(s => s + 1), 1000);
+      recordTimerRef.current = setInterval(() => {
+        const next = recordSecondsRef.current + 1;
+        recordSecondsRef.current = next;
+        setRecordSeconds(next);
+        if (next >= VOICE_MAX_DURATION_SECONDS) stopRecording();
+      }, 1000);
     } catch (err) {
       setUploadError({ message: 'Microphone access denied. Please allow microphone permissions.' });
     }
-  };
-
-  const stopRecording = () => {
-    mediaRecorderRef.current?.stop();
-    mediaRecorderRef.current = null;
-    if (recordTimerRef.current) { clearInterval(recordTimerRef.current); recordTimerRef.current = null; }
-    setRecording(false);
-    setRecordSeconds(0);
   };
 
   const fmtRecordTime = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -752,6 +887,10 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
   const handleSchedule = async () => {
     if (!user || (!content.trim() && attachments.length === 0) || !scheduledTimestamp) return;
     if (scheduling) return;
+    if (voiceAttachmentUrl || publicMessage || pictureFirst || codeSnippet) {
+      setScheduleError('Scheduling is not available for this post type. Publish it now instead.');
+      return;
+    }
 
     const signer = (window as any).nostr;
     if (!signer) {
@@ -818,6 +957,10 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
           tags.push(['l', label, 'content-origin']);
         }
       }
+      const scheduledSubjectTag = buildSubjectTag(subject);
+      if (scheduledSubjectTag) tags.push(scheduledSubjectTag);
+      if (hasContentWarning) tags.push(...buildContentWarningTags(contentWarning));
+      if (protectedEvent) tags.push(buildProtectedTag());
       const mediaUrls = attachments.map(att => att.url).join('\n');
       const fullContent = mediaUrls ? (content.trim() ? content + '\n\n' + mediaUrls : mediaUrls) : content;
 
@@ -883,6 +1026,7 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
       setShowPollCreator(false);
       setPollOptions(['', '']);
       setMentionedPubkeys([]);
+      resetPostOptions();
       setShowScheduler(false);
       setScheduleDate('');
       setScheduleTime('');
@@ -929,6 +1073,7 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
         setShowPollCreator(false);
         setPollOptions(['', '']);
         setMentionedPubkeys([]);
+        resetPostOptions();
         setShowScheduler(false);
         setScheduleDate('');
         setScheduleTime('');
@@ -1064,11 +1209,84 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
         }
       }
 
+      // ── NIP-14 subject ──────────────────────────────────────────
+      const subjectTag = buildSubjectTag(subject);
+      if (subjectTag) tags.push(subjectTag);
+
+      // ── NIP-36 content warning ──────────────────────────────────
+      if (hasContentWarning) tags.push(...buildContentWarningTags(contentWarning));
+
+      // ── NIP-70 protected event (relay AUTH required to publish) ──
+      if (protectedEvent) tags.push(buildProtectedTag());
+
+      // ── NIP-13 proof of work target ─────────────────────────────
+      // useNostrPublish mines the event id to this target before signing.
+      if (powDifficulty > 0) tags.push(['nonce', '0', String(powDifficulty)]);
+
       // Append media URLs to content so other clients can render them
       const mediaUrls = attachments.map(att => att.url).join('\n');
       const fullContent = mediaUrls ? (postContent.trim() ? postContent + '\n\n' + mediaUrls : mediaUrls) : postContent;
+      const nowSec = Math.floor(Date.now() / 1000);
 
-      if (showPollCreator && pollOptions.filter(o => o.trim()).length >= 2) {
+      if (voiceAttachmentUrl && attachments.length === 1 && attachments[0].type === 'audio' && !content.trim() && !showPollCreator) {
+        // NIP-A0: voice-only note. content MUST be the direct audio URL.
+        const replyRootId = replyTo ? (replyTo.rootId || replyTo.id) : undefined;
+        const replyIsNested = !!replyTo && replyRootId !== replyTo.id;
+        const voice = buildVoiceEventTemplate({
+          audioUrl: voiceAttachmentUrl,
+          duration: voiceDuration > 0 ? voiceDuration : undefined,
+          mimeType: attachments[0].mime,
+          extraTags: tags.filter(t => ['t', 'p', 'subject', 'content-warning', '-', 'nonce'].includes(t[0])),
+          replyTo: replyTo ? {
+            id: replyTo.id,
+            pubkey: replyTo.pubkey,
+            kind: replyTo.kind ?? 1,
+            rootId: replyRootId,
+            rootPubkey: replyTo.rootPubkey || (replyIsNested ? undefined : replyTo.pubkey),
+            rootKind: replyTo.rootKind ?? (replyIsNested ? 1 : (replyTo.kind ?? 1)),
+          } : undefined,
+        });
+        await publish(voice);
+      } else if (publicMessage) {
+        const recipients = [...new Set(
+          tags.filter(t => t[0] === 'p' && /^[0-9a-f]{64}$/i.test(t[1] || '')).map(t => t[1]),
+        )];
+        if (recipients.length === 0) throw new Error('A public message needs at least one mentioned recipient.');
+        const template = buildPublicMessageTemplate({
+          content: postContent,
+          recipients,
+          expiration: nowSec + 7 * 24 * 60 * 60,
+          imeta: tags.filter(t => t[0] === 'imeta'),
+        });
+        template.tags.push(...tags.filter(t => ['subject', 'content-warning', '-', 'nonce'].includes(t[0])));
+        await publish(template);
+      } else if (pictureFirst) {
+        if (attachments.length === 0 || !attachments.every(att => att.type === 'image')) {
+          throw new Error('Picture-first posts need one or more image attachments.');
+        }
+        const picture = buildPictureEventTemplate({
+          description: postContent,
+          images: attachments.map(att => ({ url: att.url, mime: guessedPictureMime(att.url, att.mime) })),
+          contentWarning: hasContentWarning ? contentWarning : undefined,
+          hashtags: tags.filter(t => t[0] === 't').map(t => t[1]),
+          taggedPubkeys: tags.filter(t => t[0] === 'p').map(t => t[1]),
+        });
+        picture.tags.push(...tags.filter(t => !['imeta', 'm', 'x', 'content-warning', 'p', 't'].includes(t[0])));
+        await publish(picture);
+      } else if (codeSnippet) {
+        if (!content.trim()) throw new Error('Code snippet is empty.');
+        const snippet = buildCodeSnippetTemplate({
+          code: content,
+          language: snippetLanguage,
+          name: snippetName.trim() || undefined,
+          extension: defaultSnippetExtension(snippetLanguage) || undefined,
+        });
+        snippet.tags.push(
+          ['t', 'bchnostr'], ['t', 'bch'],
+          ...tags.filter(t => ['e', 'p', 'q', 'subject', 'content-warning', '-', 'nonce'].includes(t[0])),
+        );
+        await publish(snippet);
+      } else if (showPollCreator && pollOptions.filter(o => o.trim()).length >= 2) {
         // Publish as poll (kind 1068)
         const validOptions = pollOptions.filter(o => o.trim());
         validOptions.forEach((opt, i) => tags.push(['option', String(i), opt]));
@@ -1103,6 +1321,7 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
       setShowPollCreator(false);
       setPollOptions(['', '']);
       setMentionedPubkeys([]);
+      resetPostOptions();
 
       // Bump local counter so rate limit kicks in immediately
       if (!replyTo) {
@@ -1280,7 +1499,13 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
                     <img src={att.url} alt="" className="w-20 h-20 rounded-lg object-cover" />
                   )}
                   <button
-                    onClick={() => setAttachments(prev => prev.filter((_, idx) => idx !== i))}
+                    onClick={() => {
+                      if (att.url === voiceAttachmentUrl) {
+                        setVoiceAttachmentUrl(null);
+                        setVoiceDuration(0);
+                      }
+                      setAttachments(prev => prev.filter((_, idx) => idx !== i));
+                    }}
                     className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
                   >
                     <X className="w-3 h-3" />
@@ -1476,6 +1701,177 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
                 >
                   <Link2 className="w-3 h-3" /> Add Link
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* Post options (NIP-14, NIP-36, NIP-70, NIP-13) */}
+          {showPostOptions && (
+            <div className="mt-3 p-3 border border-border rounded-lg space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-medium flex items-center gap-1.5">
+                  <Settings2 className="w-4 h-4 text-primary" /> Post Options
+                </span>
+                <button onClick={() => setShowPostOptions(false)} className="text-muted-foreground hover:text-foreground" aria-label="Close post options">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1">Subject (NIP-14)</label>
+                <input
+                  value={subject}
+                  onChange={e => setSubject(e.target.value)}
+                  maxLength={80}
+                  placeholder="Optional subject line"
+                  className="w-full bg-muted rounded-lg px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hasContentWarning}
+                    onChange={e => setHasContentWarning(e.target.checked)}
+                    className="rounded border-border"
+                  />
+                  Content warning (NIP-36)
+                </label>
+                {hasContentWarning && (
+                  <input
+                    value={contentWarning}
+                    onChange={e => setContentWarning(e.target.value)}
+                    maxLength={200}
+                    placeholder="Optional reason shown before revealing"
+                    className="w-full bg-muted rounded-lg px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                  />
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label htmlFor="composer-pow" className="text-xs font-medium text-muted-foreground">Proof of Work (NIP-13)</label>
+                <select
+                  id="composer-pow"
+                  value={powDifficulty}
+                  onChange={e => setPowDifficulty(Number(e.target.value))}
+                  className="text-xs bg-muted rounded px-2 py-1 focus:outline-none"
+                >
+                  <option value={0}>Off</option>
+                  <option value={8}>8 bits</option>
+                  <option value={10}>10 bits</option>
+                  <option value={12}>12 bits</option>
+                  <option value={16}>16 bits</option>
+                </select>
+                {powDifficulty > 0 && (
+                  <span className="text-[10px] text-muted-foreground">Worker, 2 s timeout</span>
+                )}
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                Optional spam cost. Keep it low (8–12 bits) and use it when a relay requires it or an account is rate-limited.
+                Mining runs in a Web Worker and stops after 2 seconds rather than publishing an unmet target.
+              </p>
+              {powDifficulty === 0 && maturity.isNewbie && (
+                <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                  New account tip: 8 bits can help PoW-friendly relays accept posts.
+                </p>
+              )}
+
+              <label className="flex items-start gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={protectedEvent}
+                  onChange={e => setProtectedEvent(e.target.checked)}
+                  className="rounded border-border mt-0.5"
+                />
+                <span>
+                  <span className="font-medium">Protected event (NIP-70)</span>
+                  <span className="block text-[10px] text-muted-foreground">
+                    Relays only accept this from your authenticated key and should not let others re-broadcast it.
+                  </span>
+                </span>
+              </label>
+
+              <div className="space-y-1.5 pt-1 border-t border-border">
+                <label className="flex items-start gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pictureFirst}
+                    onChange={e => setPictureFirst(e.target.checked)}
+                    className="rounded border-border mt-0.5"
+                  />
+                  <span>
+                    <span className="font-medium">Picture-first post (NIP-68)</span>
+                    <span className="block text-[10px] text-muted-foreground">
+                      Publish image attachments as kind 20 with NIP-92 image metadata.
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={codeSnippet}
+                    onChange={e => setCodeSnippet(e.target.checked)}
+                    className="rounded border-border mt-0.5"
+                  />
+                  <span>
+                    <span className="font-medium">Code snippet (NIP-C0)</span>
+                    <span className="block text-[10px] text-muted-foreground">
+                      Publish the post text as kind 1337 with language and file metadata.
+                    </span>
+                  </span>
+                </label>
+                {codeSnippet && (
+                  <div className="flex gap-2 pl-5">
+                    <select
+                      value={snippetLanguage}
+                      onChange={e => setSnippetLanguage(e.target.value)}
+                      className="text-xs bg-muted rounded px-2 py-1"
+                      aria-label="Snippet language"
+                    >
+                      {['javascript', 'typescript', 'python', 'rust', 'go', 'java', 'c', 'cpp', 'csharp', 'ruby', 'php', 'shell', 'html', 'css', 'json', 'yaml', 'sql', 'kotlin', 'swift'].map(lang => (
+                        <option key={lang} value={lang}>{lang}</option>
+                      ))}
+                    </select>
+                    <input
+                      value={snippetName}
+                      onChange={e => setSnippetName(e.target.value)}
+                      placeholder="filename (optional)"
+                      className="flex-1 min-w-0 bg-muted rounded px-2 py-1 text-xs"
+                    />
+                  </div>
+                )}
+
+                <label className="flex items-start gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={publicMessage}
+                    onChange={e => setPublicMessage(e.target.checked)}
+                    className="rounded border-border mt-0.5"
+                  />
+                  <span>
+                    <span className="font-medium">Public message (NIP-A4)</span>
+                    <span className="block text-[10px] text-muted-foreground">
+                      Kind 24 message to mentioned recipients with 7-day expiration; not shown in feeds.
+                    </span>
+                  </span>
+                </label>
+              </div>
+
+              <div className="pt-2 border-t border-border space-y-1">
+                <button
+                  type="button"
+                  onClick={handleSaveDraftWrap}
+                  disabled={draftWrapBusy || (!content.trim() && attachments.length === 0)}
+                  className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-border text-xs font-medium hover:bg-muted disabled:opacity-50"
+                >
+                  {draftWrapBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Shield className="w-3.5 h-3.5" />}
+                  {draftWrapBusy ? 'Encrypting…' : 'Save encrypted draft to relays (NIP-37)'}
+                </button>
+                {draftWrapStatus && (
+                  <p className="text-[10px] text-muted-foreground">{draftWrapStatus}</p>
+                )}
               </div>
             </div>
           )}
@@ -1679,6 +2075,7 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
                   setLabelSuggestion(null);
                   setShowPollCreator(false);
                   setPollOptions(['', '']);
+                  resetPostOptions();
                   setDraftRestored(false);
                 }}
                 className="ml-auto text-[10px] font-medium text-red-400 hover:text-red-500 transition-colors"
@@ -1756,6 +2153,22 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
                 title="Create poll"
               >
                 <BarChart3 className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
+              </button>
+
+              {/* Post options toggle */}
+              <button
+                onClick={() => setShowPostOptions(!showPostOptions)}
+                className={`relative p-1.5 sm:p-2 rounded-lg transition-colors ${
+                  showPostOptions || subject.trim() || hasContentWarning || powDifficulty > 0 || protectedEvent || pictureFirst || codeSnippet || publicMessage
+                    ? 'text-primary bg-primary/10'
+                    : 'text-muted-foreground hover:text-primary hover:bg-primary/5'
+                }`}
+                title="Post options: subject, content warning, proof of work, protected event, picture/code/public message"
+              >
+                <Settings2 className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
+                {(subject.trim() || hasContentWarning || powDifficulty > 0 || protectedEvent || pictureFirst || codeSnippet || publicMessage) && (
+                  <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-primary rounded-full" />
+                )}
               </button>
 
               {/* Content label toggle */}
@@ -1839,7 +2252,7 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
                   setUploadProgress(0);
                   try {
                     const url = await uploadAudio(file, setUploadProgress);
-                    setAttachments(prev => [...prev, { url, type: 'audio', name: file.name }]);
+                    setAttachments(prev => [...prev, { url, type: 'audio', name: file.name, mime: file.type || undefined }]);
                   } catch (err) {
                     setUploadError(err instanceof UploadSizeError
                       ? { message: err.message, upgradeUrl: err.upgradeUrl }
@@ -1937,8 +2350,8 @@ export default function Composer({ replyTo, onPublished, placeholder }: Composer
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
-              {/* Schedule button — for original posts */}
-              {!replyTo && (
+              {/* Schedule button — for original standard posts */}
+              {!replyTo && !pictureFirst && !codeSnippet && !publicMessage && !voiceAttachmentUrl && (
                 <button
                   onClick={() => setShowScheduler(!showScheduler)}
                   className={`p-1.5 sm:p-2 rounded-full border transition-colors ${

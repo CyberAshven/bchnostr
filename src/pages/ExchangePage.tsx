@@ -20,6 +20,7 @@ import {
 import UserBadges from '../components/UserBadges';
 import { timeAgo } from '../lib/utils';
 import { getActiveNip44Signer, sendNip17DirectMessage } from '../lib/nip17Relay';
+import { buildP2POrderTemplate } from '../lib/nip69';
 
 type Tab = 'buy' | 'sell' | 'my';
 
@@ -434,6 +435,33 @@ function PostOfferModal({ bchPriceUSD, onClose, onPosted, publish, user }: {
         ],
         created_at: Math.floor(Date.now() / 1000),
       });
+
+      // NIP-69 public order mirror so standard P2P clients can discover the
+      // order alongside the legacy kind 30100 offer event.
+      const nowSec = Math.floor(Date.now() / 1000);
+      try {
+        const order = buildP2POrderTemplate({
+          orderId: dTag,
+          type: side,
+          fiatCurrency,
+          status: 'pending',
+          amountSats: maxSats,
+          fiatMin: Math.round(minU),
+          fiatMax: Math.round(maxU),
+          paymentMethods: paymentMethods.map(pm => PAYMENT_METHOD_LABELS[pm] || pm),
+          premiumPct,
+          source: `${window.location.origin}/exchange?offer=${encodeURIComponent(dTag)}`,
+          network: 'mainnet',
+          layer: 'onchain',
+          makerName: user.name || user.pubkey.slice(0, 8),
+          expiresAt: nowSec + 7 * 86400,
+          expiration: nowSec + 8 * 86400,
+          platform: 'BCHNostr',
+        });
+        await publish(order);
+      } catch (orderError) {
+        console.warn('NIP-69 order mirror skipped:', orderError);
+      }
       onPosted();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to post offer');

@@ -860,20 +860,20 @@ export default function Index() {
     // Composer), and unlike the `client` tag this is a single-letter `t`
     // tag that relays actually index and can filter on. This is the primary
     // community signal, so it gets the full feed limit.
-    { kinds: [1, 1068], '#t': ['bchnostr'], limit: feedLimit, since },
+    { kinds: [1, 20, 64, 1068, 1222, 1244, 1337, 9802], '#t': ['bchnostr'], limit: feedLimit, since },
     // BCH-tagged posts from any Nostr client, so the wider BCH conversation
     // still shows up even when it originates outside BCH Nostr.
-    { kinds: [1, 1068], '#t': ['bch'], limit: feedLimit, since },
-    { kinds: [1, 1068], '#t': ['bitcoincash'], limit: feedLimit, since },
-    { kinds: [1, 1068], '#t': ['cashtokens'], limit: smallLimit, since },
+    { kinds: [1, 20, 64, 1068, 1222, 1244, 1337, 9802], '#t': ['bch'], limit: feedLimit, since },
+    { kinds: [1, 20, 64, 1068, 1222, 1244, 1337, 9802], '#t': ['bitcoincash'], limit: feedLimit, since },
+    { kinds: [1, 20, 64, 1068, 1222, 1244, 1337, 9802], '#t': ['cashtokens'], limit: smallLimit, since },
     // Always fetch the logged-in user's own posts so they never disappear
-    ...(user ? [{ kinds: [1, 1068], authors: [user.pubkey], limit: 30, since }] : []),
+    ...(user ? [{ kinds: [1, 20, 64, 1068, 1222, 1244, 1337, 9802], authors: [user.pubkey], limit: 30, since }] : []),
   ], [since, user?.pubkey, feedLimit, smallLimit]);
 
   // Following feed: posts from people you follow only.
   const followFilter = useMemo(() =>
     follows.length > 0
-      ? [{ kinds: [1, 1068], authors: follows, limit: feedLimit, since }]
+      ? [{ kinds: [1, 20, 64, 1068, 1222, 1244, 1337, 9802], authors: follows, limit: feedLimit, since }]
       : [],
     [follows, since, feedLimit],
   );
@@ -886,7 +886,7 @@ export default function Index() {
   const topicsFilter = useMemo(() => {
     if (feedType !== 'topics' || subscribedTopics.length === 0) return [];
     const activeTopics = subscribedTopics.slice(0, 20);
-    return [{ kinds: [1, 1068, 6], '#t': activeTopics, limit: feedLimit, since }];
+    return [{ kinds: [1, 20, 64, 1068, 1222, 1244, 1337, 9802, 6], '#t': activeTopics, limit: feedLimit, since }];
   }, [feedType, subscribedTopics, since, feedLimit]);
 
   // Reposts (NIP-18 kind 6) so that hitting repost actually surfaces the

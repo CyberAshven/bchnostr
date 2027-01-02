@@ -18,7 +18,7 @@ import { useAppContext } from '../hooks/useAppContext';
 import { useNostrProfile } from '../hooks/useNostrQuery';
 import { useBCHAddress } from '../hooks/useBCHAddress';
 import {
-  useBCHPodcast, usePodcastFeed, usePodcastFollows, usePodcastFollowerCount,
+  useBCHPodcast, usePodcastFeed, useNipF4Episodes, usePodcastFollows, usePodcastFollowerCount,
   usePodcastBoosts,
 } from '../hooks/usePodcast';
 import {
@@ -238,8 +238,15 @@ export default function PodcastPage() {
   const { user } = useAppContext();
   const { podcast, loading: showLoading } = useBCHPodcast(pubkey);
   const { profile } = useNostrProfile(pubkey);
-  const { episodes, loading: feedLoading, error, refreshing, refresh, updatedAt } =
-    usePodcastFeed(podcast?.feedUrl);
+  const {
+    episodes: feedEpisodes, loading: feedLoading, error, refreshing, refresh, updatedAt,
+  } = usePodcastFeed(podcast?.feedUrl);
+  const {
+    episodes: standardEpisodes,
+    loading: standardLoading,
+  } = useNipF4Episodes(podcast && !podcast.feedUrl ? pubkey : undefined);
+  const episodes = feedEpisodes.length > 0 ? feedEpisodes : standardEpisodes;
+  const episodesLoading = feedLoading || standardLoading;
   const { count: followerCount } = usePodcastFollowerCount(pubkey);
   const { address: creatorAddress } = useBCHAddress(pubkey);
   const { price: bchPrice } = useBCHPrice();
@@ -434,7 +441,7 @@ export default function PodcastPage() {
               goals, and crowdfunding. No separate podcast payment system. */}
           <CreatorSupportPanel pubkey={podcast.pubkey} bchPrice={bchPrice} />
         </div>
-      ) : feedLoading && episodes.length === 0 ? (
+      ) : episodesLoading && episodes.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 gap-3">
           <div className="w-6 h-6 border-2 border-primary/20 border-t-primary rounded-full animate-spin" />
           <p className="text-sm text-muted-foreground">Importing episodes…</p>

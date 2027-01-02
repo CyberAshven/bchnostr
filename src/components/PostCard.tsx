@@ -4,6 +4,10 @@ import { type Event, nip19 } from 'nostr-tools';
 import { Heart, MessageCircle, Repeat2, Share, MoreHorizontal, Coins, User, VolumeX, Volume2, Flag, BarChart3, CornerDownRight, Pencil, Trash2, X, Send, Quote, Rocket, Bookmark, Copy, Share2, QrCode, Check, ShieldAlert, Languages, Pin, Image as ImageIcon, Loader2, Tag, Eye } from 'lucide-react';
 import CrossPostModal from './CrossPostModal';
 import NoteContent from './NoteContent';
+import ContentWarningGate from './ContentWarningGate';
+import ChessPgnCard from './ChessPgnCard';
+import CodeSnippetCard from './CodeSnippetCard';
+import HighlightCard from './HighlightCard';
 import FollowButton from './FollowButton';
 import UserBadges from './UserBadges';
 import VerifiedBadge from './VerifiedBadge';
@@ -25,6 +29,10 @@ import { OPERATOR_PUBKEY, isDataSaverEnabled } from '../lib/platform';
 import { MEMBERSHIP_KIND, membershipDTag, parseMembership, COMMUNITY_DEFINITION_KIND, COMMUNITY_POST_KIND, communityATag } from '../lib/communities';
 import { getBCHPrice } from '../hooks/useBCHPrice';
 import { resolveTipTokens, findTipToken, findTipTokenByCategory, baseUnitsToWhole } from '../lib/tipTokens';
+import { isProtectedEvent } from '../lib/nip70';
+import { buildReplySubjectTag } from '../lib/nip14';
+import { buildHighlightTemplate } from '../lib/nip84';
+import { pictureGalleryContent } from '../lib/nip68';
 
 // Profile loading is now handled by the batched profile system in useNostrQuery
 // No more IntersectionObserver needed — profiles are fetched in bulk
@@ -495,7 +503,7 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
     await publish({
       kind: 7,
       content: emoji,
-      tags: [['e', event.id], ['p', event.pubkey]],
+      tags: [['e', event.id], ['p', event.pubkey], ['k', String(event.kind)]],
       created_at: Math.floor(Date.now() / 1000),
     });
   };
@@ -511,7 +519,8 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
       const relayHint = getRelays()[0] || '';
       await publish({
         kind: 6,
-        content: JSON.stringify(event),
+        // NIP-70: reposts of protected events must not embed the event JSON.
+        content: isProtectedEvent(event.tags) ? '' : JSON.stringify(event),
         tags: [['e', event.id, relayHint], ['p', event.pubkey]],
         created_at: Math.floor(Date.now() / 1000),
       });
@@ -570,6 +579,8 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
       }
       tags.push(['e', event.id, '', 'reply']);
       tags.push(['p', event.pubkey]);
+      const parentSubject = buildReplySubjectTag(event.tags);
+      if (parentSubject) tags.push(parentSubject);
 
       if (asCommunityComment) {
         const aTag = communityATag(communityCreator, communityDTag);
@@ -609,6 +620,28 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
       console.error('Reply failed:', e);
     } finally {
       setReplySending(false);
+    }
+  };
+
+  const handleHighlight = async () => {
+    if (!user) return;
+    const selection = window.getSelection?.()?.toString().trim() || '';
+    const highlighted = (selection || displayContent.trim()).slice(0, 1000);
+    if (!highlighted) return;
+    try {
+      const template = buildHighlightTemplate({
+        content: highlighted,
+        source: {
+          eventId: event.id,
+          eventRelay: getRelays()[0] || '',
+          url: `${window.location.origin}/note/${event.id}`,
+        },
+        authors: [{ pubkey: event.pubkey, role: 'author' }],
+      });
+      await publish(template);
+      setShowMenu(false);
+    } catch (e) {
+      console.error('Highlight failed:', e);
     }
   };
 
@@ -832,6 +865,14 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
                       <QrCode className="w-4 h-4" /> Tip with BCH wallet
                     </button>
                   )}
+                  {user && (
+                    <button
+                      onClick={handleHighlight}
+                      className="w-full text-left px-3 py-2 text-sm hover:bg-muted flex items-center gap-2 text-primary"
+                    >
+                      <Tag className="w-4 h-4" /> Highlight selected text (NIP-84)
+                    </button>
+                  )}
                   {/* Label as Activity — operator only */}
                   {isOperator && (
                     <button
@@ -1003,8 +1044,19 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
               <p className="text-[10px] text-muted-foreground">Tip: Ctrl+Enter to save · Esc to cancel</p>
             </div>
           ) : (
+            <ContentWarningGate tags={event.tags}>
             <>
-              <NoteContent content={displayContent} tags={event.tags} collapsible collapseHeight={420} />
+              {event.kind === 64 ? (
+                <ChessPgnCard pgn={displayContent} />
+              ) : event.kind === 1337 ? (
+                <CodeSnippetCard content={displayContent} tags={event.tags} />
+              ) : event.kind === 9802 ? (
+                <HighlightCard content={displayContent} tags={event.tags} />
+              ) : event.kind === 20 ? (
+                <NoteContent content={pictureGalleryContent(event) ?? displayContent} tags={event.tags} kind={event.kind} collapsible collapseHeight={420} />
+              ) : (
+                <NoteContent content={displayContent} tags={event.tags} kind={event.kind} collapsible collapseHeight={420} />
+              )}
               {isEdited && (
                 <span className="text-[10px] text-muted-foreground/60 italic mt-0.5 inline-block">
                   (edited)
@@ -1060,7 +1112,6 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
                 </button>
               )}
             </>
-          )}
 
           {/* Quoted note */}
           <QuotedNote event={event} />
@@ -1091,6 +1142,8 @@ const PostCard = React.memo(function PostCard({ event: rawEvent, showReplyTo = t
           {/* Poll */}
           {isPoll && pollOptions.length > 0 && (
             <PollDisplay options={pollOptions} eventId={event.id} eventPubkey={event.pubkey} tags={event.tags} />
+          )}
+            </ContentWarningGate>
           )}
 
           {/* Actions */}
