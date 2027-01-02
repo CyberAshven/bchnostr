@@ -133,10 +133,13 @@ describe('RelayGroupsPage migration accept lifecycle', () => {
     newConnection = 'connected';
     rerender(<RelayGroupsPage />);
     await waitFor(() => expect(mockSaveMyGroups).toHaveBeenCalledTimes(1));
-    expect(mockSaveMyGroups).toHaveBeenCalledWith([
-      { groupId: 'tea', relayUrl: OLD_RELAY, name: 'Tea' },
-      { groupId: 'pizza', relayUrl: NEW_RELAY, name: 'Pizza' },
-    ]);
+    expect(mockSaveMyGroups).toHaveBeenCalledWith(
+      [
+        { groupId: 'tea', relayUrl: OLD_RELAY, name: 'Tea' },
+        { groupId: 'pizza', relayUrl: NEW_RELAY, name: 'Pizza' },
+      ],
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(screen.queryByText(/Switched to/i)).not.toBeInTheDocument();
 
     act(() => {
@@ -145,5 +148,34 @@ describe('RelayGroupsPage migration accept lifecycle', () => {
     await waitFor(() => {
       expect(screen.getByText(/Switched to wss:\/\/new\.example\.com\/ and saved kind 10009 for pizza/i)).toBeInTheDocument();
     });
+  });
+
+  it('aborts an in-flight save on timeout and ignores a late accepted result', async () => {
+    vi.useFakeTimers();
+    let resolveSave: ((result: GroupPublishResult) => void) | null = null;
+    let signalSeen: AbortSignal | undefined;
+    mockSaveMyGroups.mockImplementation((_entries: unknown, options?: { signal?: AbortSignal }) => {
+      signalSeen = options?.signal;
+      return new Promise<GroupPublishResult>((resolve) => { resolveSave = resolve; });
+    });
+    const { rerender } = render(<RelayGroupsPage />);
+    fireEvent.click(screen.getByRole('button', { name: /Accept and switch relay/i }));
+    newConnection = 'connected';
+    rerender(<RelayGroupsPage />);
+    await act(async () => { await Promise.resolve(); });
+    expect(mockSaveMyGroups).toHaveBeenCalledTimes(1);
+    expect(signalSeen?.aborted).toBe(false);
+
+    act(() => {
+      vi.advanceTimersByTime(12000);
+    });
+    expect(signalSeen?.aborted).toBe(true);
+    expect(screen.getByText(/Timed out waiting for wss:\/\/new\.example\.com\/ and saving kind 10009/i)).toBeInTheDocument();
+
+    act(() => {
+      resolveSave?.({ accepted: true, message: 'late accepted', errorKind: null, eventId: 'e'.repeat(64) });
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText(/Switched to/i)).not.toBeInTheDocument();
   });
 });

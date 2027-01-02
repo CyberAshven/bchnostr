@@ -243,7 +243,7 @@ export function useRelayGroups({
     : null;
 
   const [connection, setConnection] = useState<RelayGroupConnectionStatus>('idle');
-  const [connectedRelayUrl, setConnectedRelayUrl] = useState<string | null>(null);
+  const [connectionRelayUrl, setConnectionRelayUrl] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [relaySelfPubkey, setRelaySelfPubkey] = useState<string | null>(null);
   const [relayInfoError, setRelayInfoError] = useState<string | null>(null);
@@ -288,7 +288,12 @@ export function useRelayGroups({
   const relaySelfMismatch = isNip29RelaySelfMismatch(normalizedExpectedSelf, relaySelfPubkey);
   const relaySelfUnverified = Boolean(normalizedExpectedSelf && !relaySelfPubkey);
   const relaySelfMatchesExpected = !normalizedExpectedSelf || relaySelfPubkey === normalizedExpectedSelf;
-  const pinnedUnavailable = !normalizedRelay || connection === 'disconnected' || connection === 'error';
+  const connectionForCurrentRelay: RelayGroupConnectionStatus = normalizedRelay
+    ? (connectionRelayUrl === normalizedRelay ? connection : 'connecting')
+    : connection;
+  const pinnedUnavailable = !normalizedRelay
+    || connectionForCurrentRelay === 'disconnected'
+    || connectionForCurrentRelay === 'error';
 
   const selectGroup = useCallback((id: string | null) => {
     const next = id && isValidNip29GroupId(id) ? id : null;
@@ -313,7 +318,7 @@ export function useRelayGroups({
     let relaySelf: string | null = null;
     const pendingMetaQueue = createNip29PendingQueue<Event>();
     let metaEventsReceived = 0;
-    let nonMetaEventsReceived = 0;
+    const nonMetaCountBySub = new Map<string, number>();
     let subCounter = 0;
     let groupSub: { id: string; groupId: string } | null = null;
     let migrationSub: { id: string; key: string } | null = null;
@@ -338,6 +343,7 @@ export function useRelayGroups({
       setRelaySelfPubkey(null);
       setRelayInfoError(null);
       setConnection('connecting');
+      setConnectionRelayUrl(relayUrl);
       setConnectionError(null);
       setLastNotice(null);
       setLoading(true);
@@ -373,6 +379,7 @@ export function useRelayGroups({
     const closeSub = (subId: string) => {
       if (!activeSubsRef.current.has(subId)) return;
       activeSubsRef.current.delete(subId);
+      nonMetaCountBySub.delete(subId);
       if (ws?.readyState === WebSocket.OPEN) sendJson(['CLOSE', subId]);
     };
 
@@ -609,6 +616,7 @@ export function useRelayGroups({
       queueMicrotask(() => {
         if (cancelled || generation !== generationRef.current) return;
         setConnection('error');
+        setConnectionRelayUrl(relayUrl);
         setConnectionError(message);
         setLoading(false);
       });
@@ -669,8 +677,9 @@ export function useRelayGroups({
         processMetaEvent(event);
         return;
       }
-      if (!canProcessNip29Event(nonMetaEventsReceived)) return;
-      nonMetaEventsReceived += 1;
+      const received = nonMetaCountBySub.get(subId) ?? 0;
+      if (!canProcessNip29Event(received)) return;
+      nonMetaCountBySub.set(subId, received + 1);
 
       if (event.kind === NIP29_GROUP_LIST_KIND) {
         const isSelf = normalizedUser !== null && event.pubkey === normalizedUser;
@@ -731,7 +740,7 @@ export function useRelayGroups({
     ws.onopen = () => {
       if (cancelled || generation !== generationRef.current) return;
       setConnection('connected');
-      setConnectedRelayUrl(relayUrl);
+      setConnectionRelayUrl(relayUrl);
       setConnectionError(null);
       resendSubs();
       updateMigrationSub();
@@ -817,7 +826,7 @@ export function useRelayGroups({
     ws.onclose = (event) => {
       if (cancelled || generation !== generationRef.current) return;
       setConnection('disconnected');
-      setConnectedRelayUrl(null);
+      setConnectionRelayUrl(relayUrl);
       setConnectionError(`Relay connection closed${event.code ? ` (${event.code})` : ''}`);
       setLoading(false);
       for (const pending of [...pendingMap.values()]) {
@@ -968,7 +977,17 @@ export function useRelayGroups({
     };
   }, [normalizedRelay, normalizedUser, friendPubkeys, cachedAdminRecords, pinnedUnavailable, refreshNonce]);
 
-  const publishTemplate = useCallback(async (template: Nip29Template): Promise<GroupPublishResult> => {
+  const publishTemplate = useCallback(async (
+    template: Nip29Template,
+    options?: { signal?: AbortSignal },
+  ): Promise<GroupPublishResult> => {
+    const signal = options?.signal;
+    const cancelledResult = (): GroupPublishResult => ({
+      accepted: false,
+      message: 'Publish cancelled',
+      errorKind: 'offline',
+    });
+    if (signal?.aborted) return cancelledResult();
     if (!NIP29_CLIENT_WRITABLE_KINDS.has(template.kind)) {
       return { accepted: false, message: 'This event kind is relay-generated and cannot be published by a client', errorKind: 'invalid' };
     }
@@ -1005,6 +1024,7 @@ export function useRelayGroups({
     }
     try {
       const pubkey = await signer.getPublicKey();
+      if (signal?.aborted) return cancelledResult();
       if (!/^[0-9a-f]{64}$/i.test(pubkey)) {
         return { accepted: false, message: 'Signer returned an invalid public key', errorKind: 'signer' };
       }
@@ -1019,7 +1039,9 @@ export function useRelayGroups({
         pubkey: pubkey.toLowerCase(),
       };
       const id = getEventHash(unsigned);
+      if (signal?.aborted) return cancelledResult();
       const signed = await signer.signEvent({ ...unsigned, id });
+      if (signal?.aborted) return cancelledResult();
       if (!signed || !verifyEvent(signed)) {
         return { accepted: false, message: 'Signer returned an invalid event signature', errorKind: 'invalid' };
       }
@@ -1030,6 +1052,7 @@ export function useRelayGroups({
       if (!send) {
         return { accepted: false, message: 'Relay is not connected to the pinned relay', errorKind: 'offline' };
       }
+      if (signal?.aborted) return cancelledResult();
       return await send(signed);
     } catch (error) {
       return {
@@ -1087,7 +1110,13 @@ export function useRelayGroups({
     return publishTemplate(template);
   }, [publishTemplate]);
 
-  const saveMyGroups = useCallback(async (entries: GroupListEntry[]): Promise<GroupPublishResult> => {
+  const saveMyGroups = useCallback(async (
+    entries: GroupListEntry[],
+    options?: { signal?: AbortSignal },
+  ): Promise<GroupPublishResult> => {
+    if (options?.signal?.aborted) {
+      return { accepted: false, message: 'Publish cancelled', errorKind: 'offline' };
+    }
     let template: Nip29Template;
     try {
       template = buildGroupListTemplate({ entries });
@@ -1098,7 +1127,7 @@ export function useRelayGroups({
         errorKind: 'invalid',
       };
     }
-    return publishTemplate(template);
+    return publishTemplate(template, options);
   }, [publishTemplate]);
 
   const refresh = useCallback(() => {
@@ -1200,17 +1229,13 @@ export function useRelayGroups({
   const selectedSubgroups = selectedGroupId
     ? groupTree.byId.get(selectedGroupId)?.children ?? []
     : [];
-  const connectionForCurrentRelay: RelayGroupConnectionStatus = connection === 'connected'
-    && connectedRelayUrl !== normalizedRelay
-    ? 'connecting'
-    : connection;
   const effectiveConnection: RelayGroupConnectionStatus = normalizedRelay
     ? connectionForCurrentRelay
     : relayInputPresent
       ? 'invalid'
       : 'idle';
   const effectiveConnectionError = normalizedRelay
-    ? connectionError
+    ? (connectionRelayUrl === normalizedRelay ? connectionError : null)
     : relayInputPresent
       ? 'Relay URL must be an allowed wss:// relay'
       : null;

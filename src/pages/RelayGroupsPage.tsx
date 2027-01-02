@@ -477,6 +477,17 @@ export default function RelayGroupsPage() {
   const migrationTokenRef = useRef(0);
   const activeMigrationTokenRef = useRef<number | null>(null);
   const startedMigrationTokenRef = useRef<number | null>(null);
+  const migrationAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      migrationAbortRef.current?.abort();
+      migrationAbortRef.current = null;
+    };
+  }, []);
 
   const {
     relayUrl,
@@ -630,6 +641,8 @@ export default function RelayGroupsPage() {
       });
       return;
     }
+    migrationAbortRef.current?.abort();
+    migrationAbortRef.current = null;
     const token = ++migrationTokenRef.current;
     activeMigrationTokenRef.current = token;
     setPendingMigration({ warning, entries, relayUrl: normalizedRelay, token });
@@ -644,6 +657,8 @@ export default function RelayGroupsPage() {
     let cancelled = false;
     const timeout = setTimeout(() => {
       if (cancelled || activeMigrationTokenRef.current !== token) return;
+      migrationAbortRef.current?.abort();
+      migrationAbortRef.current = null;
       activeMigrationTokenRef.current = null;
       setMigrationResult({
         accepted: false,
@@ -668,6 +683,8 @@ export default function RelayGroupsPage() {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled || activeMigrationTokenRef.current !== token) return;
+      migrationAbortRef.current?.abort();
+      migrationAbortRef.current = null;
       activeMigrationTokenRef.current = null;
       setMigrationResult({
         accepted: false,
@@ -688,10 +705,16 @@ export default function RelayGroupsPage() {
     const inFlight = pendingMigration;
     if (startedMigrationTokenRef.current === inFlight.token) return;
     startedMigrationTokenRef.current = inFlight.token;
+    migrationAbortRef.current?.abort();
+    const controller = new AbortController();
+    migrationAbortRef.current = controller;
+    const isCurrent = () => !controller.signal.aborted
+      && mountedRef.current
+      && activeMigrationTokenRef.current === inFlight.token;
     void (async () => {
       try {
-        const result = await saveMyGroups(inFlight.entries);
-        if (activeMigrationTokenRef.current !== inFlight.token) return;
+        const result = await saveMyGroups(inFlight.entries, { signal: controller.signal });
+        if (!isCurrent()) return;
         activeMigrationTokenRef.current = null;
         if (result.accepted) {
           setMigrationResult({
@@ -704,7 +727,7 @@ export default function RelayGroupsPage() {
         setPendingMigration(null);
         setMigrationBusy(false);
       } catch (error) {
-        if (activeMigrationTokenRef.current !== inFlight.token) return;
+        if (!isCurrent()) return;
         activeMigrationTokenRef.current = null;
         setMigrationResult({
           accepted: false,
@@ -714,6 +737,9 @@ export default function RelayGroupsPage() {
         setPendingMigration(null);
         setMigrationBusy(false);
       } finally {
+        if (migrationAbortRef.current === controller) {
+          migrationAbortRef.current = null;
+        }
         if (startedMigrationTokenRef.current === inFlight.token) {
           startedMigrationTokenRef.current = null;
         }
