@@ -41,10 +41,25 @@ const CACHEABLE_KINDS = new Set<number>([
   1,     // short text note
   6,     // repost (NIP-18)
   7,     // reaction
+  11,    // NIP-7D forum thread
   16,    // generic repost
+  818,   // NIP-54 wiki merge request
   1068,  // (app) poll/quote variant used in feeds
   1111,  // NIP-22 comment
+  1617,  // NIP-34 patch
+  1618,  // NIP-34 pull request
+  1619,  // NIP-34 PR update
+  1621,  // NIP-34 issue
+  1630,  // NIP-34 status open
+  1631,  // NIP-34 status applied
+  1632,  // NIP-34 status closed
+  1633,  // NIP-34 status draft
   9735,  // zap receipt
+  30617, // NIP-34 repository announcement
+  30618, // NIP-34 repository state
+  30818, // NIP-54 wiki article
+  30819, // NIP-54 wiki redirect
+  31992, // NIP-CD slash command definition
   30023, // long-form article
 ]);
 

@@ -1,18 +1,25 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, useContext } from 'react';
 import { Link } from 'react-router-dom';
 import { ExternalLink, Globe, Play, Pause, Volume2, X, ZoomIn, Download, ChevronLeft, ChevronRight, ChevronDown, ChevronUp } from 'lucide-react';
 import { nip19 } from 'nostr-tools';
 import { useNostrProfile, useNostrEvent, findProfileByName } from '../hooks/useNostrQuery';
 import TokenCard from './TokenCard';
+import SlashInvocation from './SlashInvocation';
+import { AppContext } from '../contexts/AppContext';
+import { useSlashCommands } from '../hooks/useSlashCommands';
+import { parseSlashInvocations } from '../lib/nipCD';
 import { getSubject } from '../lib/nip14';
 import { parseCustomEmojiTags } from '../lib/nip30';
 import { isSensitiveContent } from '../lib/nip36';
+import { FORUM_THREAD_KIND, getForumTitle } from '../lib/nip22';
 
 interface NoteContentProps {
   content: string;
   tags?: string[][];
   /** Event kind, when known, helps disambiguate NIP-A0 audio from video extensions. */
   kind?: number;
+  /** Author pubkey, used for NIP-CD slash-command scope matching. */
+  authorPubkey?: string;
   /** When true, tall content is collapsed behind a "Show more" toggle. */
   collapsible?: boolean;
   /** Collapsed height in px (default 480). Ignored unless `collapsible`. */
@@ -22,9 +29,21 @@ interface NoteContentProps {
   fadeFromClass?: string;
 }
 
-export default function NoteContent({ content, tags = [], kind, collapsible = false, collapseHeight = 480, fadeFromClass = 'from-background' }: NoteContentProps) {
+export default function NoteContent({ content, tags = [], kind, authorPubkey, collapsible = false, collapseHeight = 480, fadeFromClass = 'from-background' }: NoteContentProps) {
   const parts = parseContent(content, tags, kind);
   const subject = getSubject(tags);
+  const forumTitle = kind === FORUM_THREAD_KIND ? getForumTitle(tags) : null;
+  const heading = forumTitle || subject;
+  const appContext = useContext(AppContext);
+  const installedUserPubkey = appContext?.user?.pubkey;
+  const { definitions: slashDefinitions, installed: installedSlash } = useSlashCommands(installedUserPubkey);
+  const slashInvocations = useMemo(() => {
+    if (!content.startsWith('/') || slashDefinitions.length === 0) return [];
+    return parseSlashInvocations(content, slashDefinitions, {
+      context: { kind: kind ?? 1, pubkey: authorPubkey, tags },
+      installed: installedSlash,
+    });
+  }, [content, slashDefinitions, installedSlash, kind, authorPubkey, tags]);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
   // ── Collapse tall content behind a "Show more" toggle ──────────────
@@ -102,10 +121,26 @@ export default function NoteContent({ content, tags = [], kind, collapsible = fa
     return groups;
   }, [parts]);
 
+  // Recognized NIP-CD slash invocation — render chip(s) instead of plain text.
+  if (slashInvocations.length > 0) {
+    return (
+      <div className="text-sm leading-relaxed">
+        {heading && (
+          <div className={`${forumTitle ? 'text-base font-bold' : 'font-semibold text-sm'} mb-1 break-words`}>{heading}</div>
+        )}
+        <div className="flex flex-wrap gap-1.5">
+          {slashInvocations.map((invocation, i) => (
+            <SlashInvocation key={`${invocation.definition.address}-${i}`} invocation={invocation} />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="text-sm leading-relaxed">
-      {subject && (
-        <div className="font-semibold text-sm mb-1 break-words">{subject}</div>
+      {heading && (
+        <div className={`${forumTitle ? 'text-base font-bold' : 'font-semibold text-sm'} mb-1 break-words`}>{heading}</div>
       )}
       <div
         ref={collapseRef}

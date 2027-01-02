@@ -18,7 +18,15 @@ standard kind.
 | 8 / 30009 | NIP-58 | Badge awards / badge definitions |
 | 14 | NIP-17 | Private DMs (also used for P2P trade chat) |
 | 1063 | NIP-94 | File metadata |
-| 1111 | NIP-22 | Community posts (comments) |
+| 11 | NIP-7D | Forum threads |
+| 1111 | NIP-22 | Comments (communities, forums, git roots, videos, podcasts, external ids) |
+| 818 | NIP-54 | Wiki merge requests |
+| 1617 / 1618 / 1619 / 1621 | NIP-34 | Git patches / pull requests / PR updates / issues |
+| 1630–1633 | NIP-34 | Git issue/patch/PR statuses (open, applied/merged/resolved, closed, draft) |
+| 30617 / 30618 | NIP-34 | Git repository announcement / repository state |
+| 10317 | NIP-34 | User grasp list |
+| 30818 / 30819 | NIP-54 | Wiki articles / redirects |
+| 31992 / 10992 | NIP-CD | Slash command definitions / installed command list |
 | 9 | NIP-C7 | Live chat messages (current standard) |
 | 1311 | NIP-53 | Legacy live chat messages (still read) |
 | 1808 | — | Music tracks (used for BCH Radio tracks) |
@@ -2146,7 +2154,7 @@ client implements in this repository.
 | NIP-18 | Yes | Kind 6 / 16 reposts. |
 | NIP-19 | Yes | `npub`, `nsec`, `note`, `nevent`, `nprofile`, `naddr` and cashaddr handling through nostr-tools. |
 | NIP-21 | Yes | `nostr:` URI references in note content. |
-| NIP-22 | Yes | Kind 1111 comments on communities, videos, podcasts and external ids. |
+| NIP-22 | Yes | Kind 1111 comments on communities, forums, git roots, videos, podcasts and external ids, via the shared `nip22.ts` builder/parser. |
 | NIP-23 | Yes | Kind 30023 long-form articles and drafts. |
 | NIP-25 | Yes | Kind 7 reactions. |
 | NIP-27 | Yes | `nostr:` mentions and event references in notes. |
@@ -2196,6 +2204,10 @@ client implements in this repository.
 | NIP-A4 | Yes | Public messages (kind 24) composer option with recipient `p` tags and no `e` tags (`nipA4.ts`). |
 | NIP-B7 | Yes | Blossom uploads and blob URLs (BUD-02 kind 24242 auth). |
 | NIP-C0 | Yes | Code snippet events (kind 1337) composer option and `CodeSnippetCard` rendering of language, file and dependency metadata (`nipC0.ts`). |
+| NIP-7D | Yes | Forum threads use kind 11 with a bounded required `title` and flat NIP-22 kind 1111 replies (`/forums`, `ForumsPage.tsx`, `nip22.ts`). |
+| NIP-34 | Yes | Git repository announcements (30617), state/refs (30618), patches (1617, ≤ 60 KiB), PRs (1618), PR updates (1619), issues (1621), statuses (1630–1633 with author/maintainer and revision resolution), grasp lists (10317), and `nostr://` clone URL helpers (`/git`, `/git/:owner/:dTag`, `nip34.ts`). Replies use NIP-22 comments. |
+| NIP-54 | Yes | Wiki articles (30818, normalized `d`, title/summary, fork/defer markers), redirects (30819, loop-safe resolution), merge requests (818 with destination author ± reactions), and a safe React-only Djot subset renderer (`/wiki`, `/wiki/:dTag`, `/wiki/u/:pubkey/:dTag`, `nip54.ts`, `djot.ts`, `DjotContent.tsx`). |
+| NIP-CD | Yes | Slash command definitions (31992) with argument/scopes validation, installed list (10992), scope matching, index-0 invocation and typed argument parsing, cached hook, chips in `NoteContent`, directory/tester page (`/commands`, `nipCD.ts`, `useSlashCommands.ts`, `CommandsPage.tsx`). Parsing/display only; commands are never executed. |
 | NIP-C7 | Yes | Live chat publishes kind 9; replies quote the parent with a `q` tag and a `nostr:nevent` reference. Legacy kind 1311 messages stay readable (`streamCredentials.ts`, `LiveChatPanel.tsx`, `SuperChatModal.tsx`). |
 | NIP-F4 | Yes | Podcasts: kind 10154 show, kind 10064 authored shows, kind 54 episodes and kind 10054 favorites. Creator Studio mirrors show metadata and favorites, and discovery reads standard events alongside the legacy kind 30078 show (`nipF4.ts`, `usePodcast.ts`, `PodcastSetup.tsx`). |
 | NIP-EE / Marmot | Yes | Open and private MLS groups in `/groups`: ts-mls Marmot engine from OPTN Wallet, key packages (443 / 30443), gift-wrapped welcomes (444), kind 445 group events for open groups, gift-wrapped kind 445 rumors to each member for private groups (capped at 8 members), unsigned kind 9 payloads with the NIP-01 id (inbound kind 15 payloads are parsed), OPTN 0xF2F1 account-identity proof generation (raw-key signers) and peer verification, current Paytaca NIP-44 exporter kind 445 and Paytaca text credentials, plus the legacy Paytaca kind 30078 envelope (30117/30118/30119) and both `paytaca:mls-key-package` / `paytaca:mls-kp` key package forms as best effort (`src/lib/mls/engine.ts`, `identityProof.ts`). Marmot v2 adds the 0x8009 account-identity proof v2, hybrid 0x8011 ML-DSA-44 proof v3, 0x8014 MLKEM768-X25519 welcome-wrap keys, kind 442 HPKE post-quantum welcome rumour + NIP-59 wrap, 0x8004 routing component decode/encode, deterministic secondary suite slots and app-data-dictionary helpers. Engine selection uses 30443-only slots for v2, persists wrap keys, publishes/ingests kind 442 welcomes, requests the 0x8004 routing group context from `/groups`, and separates key-package, inbox and group relay pools (`marmotV2.ts`, `marmotV2.test.ts`, `marmotV2Engine.test.ts`). Interop vectors and local relay tests with OPTN and Paytaca code pass. NIP-EE is marked unrecommended in favor of the adopted Marmot profile. |

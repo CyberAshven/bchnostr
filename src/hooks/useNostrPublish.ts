@@ -20,17 +20,27 @@ const CLIENT_TAG = [
 // and utility addressable events (30078 — boosts, referrals, faucet, etc.).
 const CLIENT_TAG_KINDS = new Set([
   1,      // Short text note (posts, replies)
+  11,     // NIP-7D forum thread
   20,     // Picture-first event (NIP-68)
   24,     // Public message (NIP-A4)
   54,     // Podcast episode (NIP-F4)
   64,     // Chess PGN (NIP-64)
   22,     // Short video (Cash Clips)
   21,     // Video event
+  818,    // NIP-54 wiki merge request
   1068,   // Poll
-  1111,   // Community post
+  1111,   // NIP-22 comment / community post
   1222,   // Voice message root (NIP-A0)
   1244,   // Voice message reply (NIP-A0)
   1337,   // Code snippet (NIP-C0)
+  1617,   // NIP-34 patch
+  1618,   // NIP-34 pull request
+  1619,   // NIP-34 PR update
+  1621,   // NIP-34 issue
+  1630,   // NIP-34 status open
+  1631,   // NIP-34 status applied/merged/resolved
+  1632,   // NIP-34 status closed
+  1633,   // NIP-34 status draft
   9802,   // Highlight (NIP-84)
   38383,  // P2P order (NIP-69)
   30023,  // Long-form article / blog / job listing / merchant listing
@@ -39,6 +49,11 @@ const CLIENT_TAG_KINDS = new Set([
   30311,  // Live stream
   30312,  // Audio space
   30402,  // Marketplace listing (classifieds)
+  30617,  // NIP-34 repository announcement
+  30618,  // NIP-34 repository state
+  30818,  // NIP-54 wiki article
+  30819,  // NIP-54 wiki redirect
+  31992,  // NIP-CD slash command definition
   34235,  // Addressable video
   34236,  // Addressable short video
   34550,  // Community definition

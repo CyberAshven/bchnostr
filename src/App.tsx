@@ -247,6 +247,12 @@ const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
 const StampsPage = lazy(() => import('./pages/StampsPage'));
 const CommunitiesPage = lazy(() => import('./pages/CommunitiesPage'));
 const CommunityViewPage = lazy(() => import('./pages/CommunityViewPage'));
+const ForumsPage = lazy(() => import('./pages/ForumsPage'));
+const WikiPage = lazy(() => import('./pages/WikiPage'));
+const WikiArticlePage = lazy(() => import('./pages/WikiArticlePage'));
+const GitPage = lazy(() => import('./pages/GitPage'));
+const GitRepoPage = lazy(() => import('./pages/GitRepoPage'));
+const CommandsPage = lazy(() => import('./pages/CommandsPage'));
 const CashClipsPage = lazy(() => import('./pages/CashClipsPage'));
 const ClipsTestPage = lazy(() => import('./pages/ClipsTestPage'));
 const MetricsPage = lazy(() => import('./pages/MetricsPage'));
@@ -640,6 +646,13 @@ export default function App() {
               <Route path="/stamps" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><StampsPage /></Suspense></ErrorBoundary>} />
               <Route path="/communities" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><CommunitiesPage /></Suspense></ErrorBoundary>} />
               <Route path="/community/:communityId" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><CommunityViewPage /></Suspense></ErrorBoundary>} />
+              <Route path="/forums" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><ForumsPage /></Suspense></ErrorBoundary>} />
+              <Route path="/wiki" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><WikiPage /></Suspense></ErrorBoundary>} />
+              <Route path="/wiki/u/:pubkey/:dTag" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><WikiArticlePage /></Suspense></ErrorBoundary>} />
+              <Route path="/wiki/:dTag" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><WikiArticlePage /></Suspense></ErrorBoundary>} />
+              <Route path="/git" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><GitPage /></Suspense></ErrorBoundary>} />
+              <Route path="/git/:owner/:dTag" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><GitRepoPage /></Suspense></ErrorBoundary>} />
+              <Route path="/commands" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><CommandsPage /></Suspense></ErrorBoundary>} />
               <Route path="/notifications" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><NotificationsPage /></Suspense></ErrorBoundary>} />
               <Route path="/clips" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><CashClipsPage /></Suspense></ErrorBoundary>} />
               <Route path="/clips-test" element={<ErrorBoundary level="page"><Suspense fallback={<Loading />}><ClipsTestPage /></Suspense></ErrorBoundary>} />
